@@ -1,15 +1,88 @@
 #!/bin/sh
-# Builds the program and the plugin into build/. With "install", puts them where the desktop and hosts look.
+# Builds the programs and the plugins into build/ for the system that it runs on.
+#   ./build.sh install    also puts them where the desktop and the hosts look
+#   ./build.sh windows    on Linux: builds for Windows into build/windows
+# For Windows and on a Mac, run tools/libs.sh once before.
 set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
-bundle=build/synth-80.vst3/Contents/x86_64-linux
-mkdir -p "$bundle"
-blood build synthin.app.main -o build/synth-80
-blood build vst3 --emit cdylib -o "$bundle/synth-80.so"
-[ "${1:-}" = install ] || exit 0
-data="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -Dm755 build/synth-80 "$HOME/.local/bin/synth-80"
-install -Dm755 "$bundle/synth-80.so" "$HOME/.vst3/synth-80.vst3/Contents/x86_64-linux/synth-80.so"
-install -Dm644 packaging/synth-80.desktop "$data/applications/synth-80.desktop"
-echo "installed: ~/.local/bin/synth-80 and ~/.vst3/synth-80.vst3"
+version=0.1.0
+# Each synth: its folder, which is also its name, and its package.
+synths="synth-80:synth80 juniper:juniper"
+
+# Writes the description that macOS wants in a bundle: file, name, kind.
+plist() {
+    cat > "$1" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>$2</string>
+<key>CFBundleIdentifier</key><string>io.github.binpas.$2.$3</string>
+<key>CFBundleName</key><string>$2</string>
+<key>CFBundlePackageType</key><string>$3</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+XML
+}
+
+on_linux() {
+    inside=$name.vst3/Contents/x86_64-linux/$name.so
+    mkdir -p "build/${inside%/*}"
+    blood build "$package.app.main" -o "build/$name"
+    blood build "$package.vst3" --emit cdylib -o "build/$inside"
+    [ "$1" = install ] || return 0
+    install -Dm755 "build/$name" "$HOME/.local/bin/$name"
+    install -Dm755 "build/$inside" "$HOME/.vst3/$inside"
+    install -Dm644 "$name/$name.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/$name.desktop"
+    echo "installed: ~/.local/bin/$name and ~/.vst3/$name.vst3"
+}
+
+on_mac() {
+    app=build/$name.app/Contents
+    plug=build/$name.vst3/Contents
+    rm -rf "build/$name.app" "build/$name.vst3"
+    mkdir -p "$app/MacOS" "$app/Frameworks" "$plug/MacOS"
+    blood build "$package.app.main" -o "$app/MacOS/$name"
+    blood build "$package.vst3" --emit cdylib -o "$plug/MacOS/$name"
+    cp shared/app/lib/macos/libSDL3.dylib "$app/Frameworks/"
+    plist "$app/Info.plist" "$name" APPL
+    plist "$plug/Info.plist" "$name" BNDL
+    printf 'BNDL????' > "$plug/PkgInfo"
+    # Without a developer account: signed for this Mac only.
+    codesign --force --deep -s - "build/$name.app" "build/$name.vst3" 2>/dev/null
+    [ "$1" = install ] || return 0
+    mkdir -p "$HOME/Applications" "$HOME/Library/Audio/Plug-Ins/VST3"
+    rm -rf "$HOME/Applications/$name.app" "$HOME/Library/Audio/Plug-Ins/VST3/$name.vst3"
+    cp -R "build/$name.app" "$HOME/Applications/"
+    cp -R "build/$name.vst3" "$HOME/Library/Audio/Plug-Ins/VST3/"
+    echo "installed: ~/Applications/$name.app and ~/Library/Audio/Plug-Ins/VST3/$name.vst3"
+}
+
+for_windows() {
+    x=${XWIN:-$HOME/.cache/cargo-xwin/xwin}
+    export LIB="$x/crt/lib/x86_64;$x/sdk/lib/um/x86_64;$x/sdk/lib/ucrt/x86_64"
+    out=build/windows
+    inside=$out/$name.vst3/Contents/x86_64-win
+    mkdir -p "$inside"
+    blood build "$package.app.main" --target x86_64-pc-windows-msvc -o "$out/$name.exe"
+    blood build "$package.vst3" --target x86_64-pc-windows-msvc --emit cdylib -o "$inside/$name.dll"
+    mv "$inside/$name.dll" "$inside/$name.vst3"
+    rm -f "$inside/$name.lib"
+    cp shared/app/lib/windows/SDL3.dll "$out/"
+    # A program with a window, and not one that opens a console: 2 in the header instead of 3.
+    header=$(od -An -tu4 -j60 -N4 "$out/$name.exe" | tr -d ' ')
+    printf '\002' | dd of="$out/$name.exe" bs=1 seek=$((header + 92)) conv=notrunc 2>/dev/null
+}
+
+for synth in $synths; do
+    name=${synth%:*}
+    package=${synth#*:}
+    case ${1:-} in
+    windows) for_windows ;;
+    *) if [ "$(uname)" = Darwin ]; then on_mac "${1:-}"; else on_linux "${1:-}"; fi ;;
+    esac
+done

@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.20"
-    members: ["core", "io", "app", "vst3"]
+    members: ["shared/kit", "shared/io", "shared/app", "shared/vst3", "synth-80/core", "synth-80/app", "synth-80/vst3", "juniper/core", "juniper/app", "juniper/vst3"]
 }

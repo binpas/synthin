@@ -1,0 +1,124 @@
+/// What makes one synth different from another, as a table: its controls, its sounds, and what the
+/// Push 2 shows. The rest of the kit works from this table alone.
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Unit { Percent, Signed, Hertz, Seconds, Cents, Semitones, Names }
+
+/// A control. It is a number from 0 to 1, and this says what the number means.
+pub struct Spec {
+    /// The name in preset files, such as `1.lpf` or `mix`.
+    key: str
+    /// The short name, and the section that tells it from others of the same name, such as `VCF `.
+    name: str, section: str = ""
+    unit: Unit, lo: f32 = 0.0, hi: f32 = 1.0, init: f32 = 0.0, steps: u32 = 0
+    /// The names of the positions, as in `OFF|ON`.
+    choices: str = ""
+}
+pub struct Factory { name: str, text: str }
+/// A MIDI controller number and the control that it moves at first.
+@derive(Copy) pub struct Wiring { cc: u64, id: u64 }
+@derive(Copy) pub struct Paint { index: u8, ink: u32 }
+/// What the Push 2 shows and which controls its encoders move.
+pub struct Desk {
+    tabs: [str; 8], pages: [[u64; 8]; 8]
+    /// How many pages belong to one voice. On the others, the controls are for both.
+    own: u64
+    /// Colours of the first voice, the second one, and what both share.
+    inks: [u32; 3], palette: [Paint; 8]
+    voices: (str, str)
+    /// The controls of the master encoder and of the one beside the tempo.
+    master: u64, swing: u64
+}
+pub struct Model {
+    /// The name of the program, the plugin and the folder of presets.
+    name: str
+    /// Hosts know the plugin by these 16 bytes. They never change.
+    class: (u64, u64)
+    /// Hosts and presets know controls by index and key: add new ones at the end, never between.
+    controls: Vec<Spec>
+    /// How many controls one voice has. Voice I comes first, then voice II, then what both share.
+    layer: u64
+    /// What stands before the name of a control of either voice, such as `II `.
+    prefix: (str, str)
+    factory: Vec<Factory>, first: u64, wiring: Vec<Wiring>, desk: Desk
+}
+
+pub fn Model.find(m: Model, key: str) -> Option<u64> {
+    for i in 0..m.controls.len() { if m.controls[i].key == key { return .Some(i) } }
+    .None
+}
+/// The name in a host, where nothing else tells the two voices apart.
+pub fn Model.long_name(m: Model, id: u64) -> str {
+    let head = if id < m.layer { m.prefix.0.clone() } else if id < m.layer * 2 { m.prefix.1.clone() } else { "" }
+    "$head${m.section_name(id)}"
+}
+/// The name with the section of the control, but without its voice.
+pub fn Model.section_name(m: Model, id: u64) -> str { "${m.controls[id].section}${m.controls[id].name}" }
+
+@inline fn Spec.bent(s: Spec) -> bool { s.unit == .Hertz || s.unit == .Seconds }
+/// What a position from 0 to 1 means in the unit of the control.
+pub fn Spec.plain(s: Spec, at: f32) -> f32 {
+    let x = std.f32.clamp(at, 0.0, 1.0)
+    if s.steps > 0 { return s.lo + std.f32.round(x * s.steps.to_f32()) * (s.hi - s.lo) / s.steps.to_f32() }
+    if s.bent() { s.lo * std.f32.pow(s.hi / s.lo, x) } else { s.lo + (s.hi - s.lo) * x }
+}
+/// The position from 0 to 1 of a value in the unit of the control.
+pub fn Spec.position(s: Spec, value: f32) -> f32 {
+    let v = std.f32.clamp(value, s.lo, s.hi)
+    if s.bent() { std.f32.log2(v / s.lo) / std.f32.log2(s.hi / s.lo) } else { (v - s.lo) / (s.hi - s.lo) }
+}
+pub fn Spec.initial(s: Spec) -> f32 { s.position(s.init) }
+/// The name of position `i`.
+pub fn Spec.choice(s: Spec, i: u64) -> str {
+    let names = s.choices.split("|")
+    names[std.num.min(i, names.len() - 1)].clone()
+}
+
+fn fixed(x: f32, decimals: u64) -> str { std.text.fmt_f32_fixed(x, decimals) }
+fn signed(x: f32) -> str { if x > 0.05 { "+${fixed(x, 0)}" } else if x > -0.5 { "0" } else { fixed(x, 0) } }
+
+/// The value as a person reads it.
+pub fn Spec.reading(s: Spec, at: f32) -> str {
+    let v = s.plain(at)
+    let i = std.f32.round(std.f32.max(v, 0.0)).to_u64()
+    match s.unit {
+        .Percent => "${fixed(v * 100.0, 0)}%"
+        .Signed => signed(v * 100.0)
+        .Cents => "${signed(v)} C"
+        .Hertz => if v >= 1000.0 { "${fixed(v / 1000.0, 2)} KHZ" } else if v >= 100.0 { "${fixed(v, 0)} HZ" } else { "${fixed(v, 2)} HZ" }
+        .Seconds => if v >= 1.0 { "${fixed(v, 2)} S" } else if v <= 0.00101 { "OFF" } else { "${fixed(v * 1000.0, if v < 0.01 { 1 } else { 0 })} MS" }
+        .Semitones => if s.lo < 0.0 { "${signed(v)} ST" } else { "$i ST" }
+        .Names => s.choice(i)
+    }
+}
+/// A reading short enough to stand under a slider, with its unit as it is written.
+pub fn Spec.short_reading(s: Spec, at: f32) -> str {
+    let text = s.reading(at)
+    match s.unit {
+        .Hertz => text.replace("KHZ", "kHz").replace("HZ", "Hz")
+        .Seconds => text.replace("MS", "ms").replace(" S", " s")
+        .Cents => text.replace(" C", " ct")
+        _ => text
+    }
+}
+
+/// The position that a typed value such as `1.2 kHz`, `300 ms`, `45%` or `MONO` stands for.
+pub fn Spec.understand(s: Spec, text: str) -> Option<f32> {
+    let up = ""
+    let bytes: [u8] = text
+    for c in bytes { if c != ' ' && c < 128 { std.text.push_byte(mut up, if c >= 'a' && c <= 'z' { c - 32 } else { c }) } }
+    if s.steps > 0 {
+        for i in 0..s.steps.to_u64() + 1 { let at = i.to_f32() / s.steps.to_f32(); if s.reading(at).replace(" ", "") == up { return .Some(at) } }
+    }
+    if up == "OFF" { return .Some(0.0) }
+    let end: u64 = 0
+    let digits: [u8] = up
+    while end < digits.len() && ((digits[end] >= '0' && digits[end] <= '9') || digits[end] == '.' || digits[end] == '-' || digits[end] == '+') { end += 1 }
+    let from: u64 = if end > 0 && digits[0] == '+' { 1 } else { 0 }
+    let v = (std.num.parse_f64(up[from..end]) ?? std.f64.NAN).to_f32()
+    if !v.is_finite() { return .None }
+    let unit = up[end..up.len()].clone()
+    let scale = match s.unit { .Percent | .Signed => 0.01, .Hertz => if unit.starts_with("K") { 1000.0 } else { 1.0 }, .Seconds => if unit.starts_with("M") { 0.001 } else { 1.0 }, _ => 1.0 }
+    .Some(s.position(v * scale))
+}

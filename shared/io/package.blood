@@ -1,0 +1,12 @@
+/// The devices: MIDI, and the Push 2 with its display on USB. A backend for each system does the rest.
+Package {
+    name: "kit.io"
+    version: "0.1.0"
+    deps: [Dep { name: "kit" }]
+    ffi: Ffi {
+        symbols: ["snd_seq_*", "libusb_*", "MIDI*", "midi*", "CFRelease", "CFRunLoopRunInMode", "CFStringCreateWithCString", "CFStringGetCString", "CloseHandle", "CreateThread", "GetCurrentThreadId", "MsgWaitForMultipleObjects", "PeekMessageW", "WaitForSingleObject", "calloc", "free", "kit_midi_packets", "kit_midi_thread", "kit_push_thread", "poll", "usleep", "pthread_create", "pthread_join"]
+        linux: Link { libs: ["asound", "usb-1.0", "pthread"] }
+        macos: Link { libs: ["usb-1.0"], lib_dirs: ["lib/macos"], frameworks: ["CoreMIDI", "CoreFoundation", "IOKit", "Security"] }
+        windows: Link { libs: ["winmm", "user32", "libusb-1.0"], lib_dirs: ["lib/windows"] }
+    }
+}

@@ -1,0 +1,17 @@
+/// A synth as a VST3 plugin: COM objects, tables of functions and a window, all from Blood.
+Package {
+    name: "kit.vst3"
+    version: "0.1.0"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "calloc", "free", "memcpy", "syn_*", "X*", "dladdr", "dlopen"
+            "GetModuleHandleExW", "RegisterClassExW", "UnregisterClassW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "SetWindowLongPtrW", "GetWindowLongPtrW", "SetTimer", "KillTimer"
+            "SetWindowPos", "SetFocus", "SetCapture", "ReleaseCapture", "ScreenToClient", "LoadCursorW", "GetStockObject", "GetDC", "ReleaseDC", "StretchDIBits"
+            "objc_*", "sel_registerName", "class_*", "object_*", "CF*", "CG*",
+        ]
+        linux: Link { libs: ["X11"] }
+        macos: Link { frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation"] }
+        windows: Link { libs: ["user32", "gdi32"] }
+    }
+}

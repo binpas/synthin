@@ -1,0 +1,8 @@
+/// synth-80 as a program.
+Package {
+    name: "synth80.app"
+    version: "0.1.0"
+    entry: "synth80.app.main"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "synth80" }]
+    ffi: Ffi { symbols: ["synth_audio"] }
+}

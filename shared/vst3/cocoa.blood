@@ -1,0 +1,132 @@
+/// The window of a plugin on the Mac: a view of our own class, made at run time.
+namespace kit.vst3
+
+fn core_text(text: std.ffi.CStr) -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    Screens.text(0, text, 0x08000100)
+}
+
+/// The class of our view. Each plugin has its own, named after the address of its code.
+fn view_class() -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let call = Screens.event().raw()
+    let name = "KitView$call"
+    provide { std.mem.Arena } {
+        let title = std.ffi.CStr.from_str(name) ?? c"KitView"
+        let old = Screens.class(title)
+        if old != 0 { return old }
+        let c = Screens.new_class(Screens.class(c"NSView"), title, 0)
+        if c == 0 { return 0 }
+        let _ = Screens.add_field(c, c"block", 8, 3, c"^v")
+        let yes = Screens.yes().raw()
+        let _ = Screens.add_method(c, Screens.sel(c"isFlipped"), yes, c"B@:")
+        let _ = Screens.add_method(c, Screens.sel(c"acceptsFirstResponder"), yes, c"B@:")
+        let _ = Screens.add_method(c, Screens.sel(c"acceptsFirstMouse:"), yes, c"B@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"mouseDown:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"mouseUp:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"mouseDragged:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"mouseMoved:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"rightMouseDown:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"scrollWheel:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"keyDown:"), call, c"v@:@")
+        let _ = Screens.add_method(c, Screens.sel(c"kitTick:"), Screens.tick().raw(), c"v@:@")
+        Screens.finish_class(c)
+        c
+    }
+}
+fn cocoa_open(parent: u64, w: u32, h: u32, tick: u64, owner: u64) -> Option<Window> needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let class = view_class()
+    let block = new_block(tick, owner)
+    if class == 0 || block == 0 { return .None }
+    let area = Frame { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }
+    let view = Screens.send_frame(Screens.send(class, Screens.sel(c"alloc")), Screens.sel(c"initWithFrame:"), area)
+    if view == 0 { Mem.free(block); return .None }
+    let _ = Screens.set_field(view, c"block", block)
+    let _ = Screens.send_flag(view, Screens.sel(c"setWantsLayer:"), 1)
+    let layer = Screens.send(view, Screens.sel(c"layer"))
+    let gravity = core_text(c"resizeAspect")
+    let _ = Screens.send1(layer, Screens.sel(c"setContentsGravity:"), gravity)
+    Screens.release(gravity)
+    // Moves of the mouse, always, in all of the view.
+    let tracking = Screens.send_area(Screens.send(Screens.class(c"NSTrackingArea"), Screens.sel(c"alloc")), Screens.sel(c"initWithRect:options:owner:userInfo:"), area, 0x282, view, 0)
+    let _ = Screens.send1(view, Screens.sel(c"addTrackingArea:"), tracking)
+    Screens.release(tracking)
+    let _ = Screens.send1(parent, Screens.sel(c"addSubview:"), view)
+    // The timer also runs while a menu is open or a window is moved.
+    let timer = Screens.send_timer(Screens.class(c"NSTimer"), Screens.sel(c"timerWithTimeInterval:target:selector:userInfo:repeats:"), 1.0 / 60.0, view, Screens.sel(c"kitTick:"), 0, 1)
+    let modes = core_text(c"kCFRunLoopCommonModes")
+    let _ = Screens.send2(Screens.send(Screens.class(c"NSRunLoop"), Screens.sel(c"mainRunLoop")), Screens.sel(c"addTimer:forMode:"), timer, modes)
+    Screens.release(modes)
+    poke(block + B_TIMER, timer)
+    let srgb = core_text(c"kCGColorSpaceSRGB")
+    let colours = Screens.colours(srgb)
+    Screens.release(srgb)
+    .Some(Window { display: block, window: view, gc: layer, visual: colours })
+}
+fn cocoa_close(w: Window) needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .MacOs) { return }
+    // The timer keeps the view alive until this.
+    let _ = Screens.send(peek(w.display + B_TIMER), Screens.sel(c"invalidate"))
+    let _ = Screens.set_field(w.window, c"block", 0)
+    let _ = Screens.send(w.window, Screens.sel(c"removeFromSuperview"))
+    Screens.release(w.window)
+    Screens.release(w.visual)
+    Mem.free(w.display)
+}
+fn cocoa_show(w: Window, pic: kit.Canvas) needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .MacOs) { return }
+    let data = Screens.data(0, pic.px, (pic.w * pic.h * 4).to_i64())
+    if data == 0 { return }
+    let from = Screens.provider(data)
+    // Blue first, and the fourth byte is not used.
+    let image = Screens.image(pic.w, pic.h, 8, 32, pic.w * 4, w.visual, 0x2006, from, 0, 0, 0)
+    let pass = Screens.class(c"CATransaction")
+    let _ = Screens.send(pass, Screens.sel(c"begin"))
+    let _ = Screens.send_flag(pass, Screens.sel(c"setDisableActions:"), 1)
+    let _ = Screens.send1(w.gc, Screens.sel(c"setContents:"), image)
+    let _ = Screens.send(pass, Screens.sel(c"commit"))
+    if image != 0 { Screens.release(image) }
+    if from != 0 { Screens.release(from) }
+    Screens.release(data)
+}
+
+@target(os: "macos") @c_fn("syn_view_yes") pub fn on_yes(view: u64, sel: u64) -> u8 { 1 }
+@target(os: "macos") @c_fn("syn_view_tick") pub fn on_cocoa_tick(view: u64, sel: u64, timer: u64) {
+    provide { std.Unsafe } { provide { Screens, Call } { let block = block_of(view); if block != 0 { Call.tick(peek(block + B_TICK), peek(block + B_OWNER)) } } }
+}
+@target(os: "macos") @c_fn("syn_view_event") pub fn on_cocoa_event(view: u64, sel: u64, event: u64) { provide { std.Unsafe } { provide { Screens } { view_event(view, sel, event) } } }
+fn block_of(view: u64) -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let block: u64 = 0; let _ = Screens.get_field(view, c"block", mut block); block
+}
+fn view_event(view: u64, sel: u64, event: u64) needs { std.Unsafe, Screens } {
+    if !(std.os.target() is .MacOs) { return }
+    let block = block_of(view)
+    if block == 0 { return }
+    let host = Screens.send(view, Screens.sel(c"window"))
+    let dense = if host == 0 { 1.0 } else { Screens.get_number(host, Screens.sel(c"backingScaleFactor")) }
+    let shift: u32 = if Screens.send(event, Screens.sel(c"modifierFlags")) & 0x20000 != 0 { 16 } else { 0 }
+    if sel == Screens.sel(c"keyDown:") {
+        let bytes = Screens.send(Screens.send(event, Screens.sel(c"characters")), Screens.sel(c"UTF8String"))
+        let c = if bytes == 0 { 0u8 } else { std.ffi.Ptr.from_raw<u8>(bytes).read() }
+        // The Mac calls the backspace 127.
+        if c > 0 && c < 128 { put_act(block, 6, if c == 127 { 8.0 } else { c.to_f32() }, 0.0) }
+        return
+    }
+    let at = Screens.turn_point(view, Screens.sel(c"convertPoint:fromView:"), Screens.get_point(event, Screens.sel(c"locationInWindow")), 0)
+    let x = (at.x * dense).to_f32()
+    let y = (at.y * dense).to_f32()
+    if sel == Screens.sel(c"mouseDown:") { put_act(block, 1 + shift, x, y) }
+    else if sel == Screens.sel(c"rightMouseDown:") { put_act(block, 2 + shift, x, y) }
+    else if sel == Screens.sel(c"mouseUp:") { put_act(block, 3, x, y) }
+    else if sel == Screens.sel(c"scrollWheel:") {
+        // A trackpad sends many small steps: they add up to whole ones.
+        let by = Screens.get_number(event, Screens.sel(c"scrollingDeltaY")).to_f32() / (if Screens.get_flag(event, Screens.sel(c"hasPreciseScrollingDeltas")) != 0 { 14.0 } else { 1.0 })
+        let sum = peek_f32(block + B_TURN + 4) + by
+        let whole = std.f32.trunc(sum)
+        poke_f32(block + B_TURN + 4, (sum - whole))
+        if whole != 0.0 { poke_f32(block + B_TURN, whole); put_act(block, 5 + shift, x, y) }
+    }
+    else { put_act(block, 4 + shift, x, y) }
+}

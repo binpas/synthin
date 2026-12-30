@@ -1,0 +1,119 @@
+/// Where everything is on the panel of synth-80, and the tablets that only it has.
+namespace synth80
+
+/// A run of controls under one printed heading.
+struct Section { title: str, first: u64, count: u64 }
+priv const VOICE_SECTIONS: [Section; 4] = [
+    Section { title: "VCO", first: 0, count: 7 }, Section { title: "VCF", first: 7, count: 9 }
+    Section { title: "VCA", first: 16, count: 7 }, Section { title: "TOUCH RESPONSE", first: 23, count: 4 },
+]
+priv const SHARED_SECTIONS: [Section; 4] = [
+    Section { title: "SUB OSCILLATOR", first: SUB_WAVE, count: 6 }, Section { title: "RING MODULATOR", first: RING_SPEED, count: 5 }
+    Section { title: "KEYBOARD", first: KEY_BRIGHT_LOW, count: 12 }, Section { title: "EFFECTS", first: CHORUS, count: 10 },
+]
+/// The levers beside the tablets, in the order of the panel.
+priv const PERFORM: [u64; 5] = [MIX, DETUNE, BRILLIANCE, RESONANCE, TUNE]
+
+priv const FRAME_X: f32 = 14.0
+priv const FRAME_W: f32 = 1372.0
+priv const VOICES_Y: f32 = 14.0
+priv const VOICES_H: f32 = 384.0
+priv const ROW_ONE: f32 = 31.0
+priv const ROW_TWO: f32 = 226.0
+priv const SHARED_Y: f32 = 408.0
+priv const SHARED_H: f32 = 132.0
+priv const PLAY_Y: f32 = 550.0
+priv const PLAY_H: f32 = 148.0
+priv const PITCH: f32 = 45.4
+priv const PITCH_SMALL: f32 = 36.4
+priv const PITCH_CHOICE: f32 = 64.0
+priv const PITCH_SWITCH: f32 = 46.0
+
+priv const TABLETS: kit.Spot = kit.Spot { x: 366.0, y: 584.0, w: 612.0, h: 90.0 }
+priv const TABLET_PITCH: f32 = 51.0
+pub const SIZE: (f32, f32) = (1400.0, 880.0)
+priv const PLACES: kit.Places = kit.Places {
+    w: 1400.0, h: 880.0, keys: kit.Keybed { x: 14.0, y: 744.0, w: 1372.0, foot: 872.0, black: 80.0 }
+    glass: kit.Spot { x: 28.0, y: 562.0, w: 306.0, h: 124.0 }, ribbon: kit.Spot { x: 150.0, y: 711.0, w: 1236.0, h: 14.0 }
+    lamps: [kit.Spot { x: 988.0, y: 626.0, w: 60.0, h: 36.0 }, kit.Spot { x: 146.0, y: 707.0, w: 1244.0, h: 22.0 }, kit.Spot { x: 988.0, y: 626.0, w: 1.0, h: 1.0 }]
+    store: kit.Spot { x: 993.0, y: 574.0, w: 48.0, h: 23.0 }, memory: kit.Spot { x: 993.0, y: 603.0, w: 48.0, h: 23.0 }
+    push: kit.Spot { x: 993.0, y: 632.0, w: 48.0, h: 23.0 }, off: kit.Spot { x: 993.0, y: 661.0, w: 48.0, h: 23.0 }
+}
+/// How far the long sliders and the short levers go, and the way between two positions of a switch.
+priv const SLIDE: f32 = 96.0
+priv const THROW: f32 = 46.0
+priv const CHOICE_STEP: f32 = 11.6
+priv const SHARED_GAP: f32 = 16.0
+
+/// A row of tone tablets for each voice.
+fn tablet(layer: u64, tone: u64) -> kit.Spot { kit.Spot { x: TABLETS.x + tone.to_f32() * TABLET_PITCH, y: TABLETS.y + layer.to_f32() * 46.0, w: TABLET_PITCH - 3.0, h: 42.0 } }
+/// The left side of slider `i` of a voice. The sections stand a little apart.
+fn slider_x(i: u64) -> f32 {
+    let gaps: f32 = 0.0
+    for s in VOICE_SECTIONS { if s.first > 0 && i >= s.first { gaps += 1.0 } }
+    52.0 + i.to_f32() * PITCH + gaps * 32.0
+}
+fn lever(id: u64, x: f32, y: f32, w: f32) -> kit.Control { kit.Control { id, look: .Lever, x, y, w, h: SHARED_H - 26.0, slot: 12.0, long: THROW } }
+
+pub struct Face {
+    /// Where each tone puts its voice, 27 numbers for each: this tells which tablet is lit.
+    priv tones: Vec<f32>
+}
+pub fn Face.new(b: kit.Board) -> Face {
+    let tones: Vec<f32> = Vec.with_capacity(TONE_COUNT * LAYER_COUNT)
+    for i in 0..TONE_COUNT { let goal = tone_goal(b, i); for v in goal { tones.push(v) } }
+    Face { tones }
+}
+/// Whether the controls of a voice stand where a tone puts them.
+fn Face.plays_tone(f: Face, seen: [f32], layer: u64, tone: u64) -> bool {
+    // A stored sound comes back through text, which rounds a little.
+    for i in 0..LAYER_COUNT { if (seen[layer * LAYER_COUNT + i] - f.tones[tone * LAYER_COUNT + i]).abs() > 0.002 { return false } }
+    true
+}
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for layer in 0..2u64 {
+            let top = if layer == 0 { ROW_ONE } else { ROW_TWO }
+            for i in 0..LAYER_COUNT { out.push(kit.Control { id: layer * LAYER_COUNT + i, look: .Slider, x: slider_x(i), y: top, w: PITCH, h: 164.0, slot: 22.0, long: SLIDE }) }
+        }
+        let x = FRAME_X + 12.0
+        for s in SHARED_SECTIONS {
+            for id in s.first..s.first + s.count {
+                // Controls with a few named positions are switches.
+                let steps = b.spec(id).steps
+                let w = if steps == 0 || steps > 4 { PITCH_SMALL } else if steps == 1 { PITCH_SWITCH } else { PITCH_CHOICE }
+                if steps == 0 || steps > 4 { out.push(lever(id, x, SHARED_Y + 22.0, w)) }
+                else { out.push(kit.Control { id, look: .Choice, x, y: SHARED_Y + 22.0, w, h: SHARED_H - 26.0, slot: 6.0, long: CHOICE_STEP }) }
+                x += w
+            }
+            x += SHARED_GAP
+        }
+        for i in 0..PERFORM.len() { out.push(lever(PERFORM[i], 1046.0 + i.to_f32() * 50.0, PLAY_Y + 32.0, 50.0)) }
+        out.push(kit.Control { id: VOLUME, look: .Knob, x: 1297.0, y: PLAY_Y + 32.0, w: 82.0, h: SHARED_H - 26.0 })
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        for layer in 0..2u64 { for tone in 0..TONE_COUNT { if tablet(layer, tone).has(x, y) { load_tone(b, layer, tone); return .Done } } }
+        .Missed
+    }
+    /// `--tones 3,1` gives voice I the third tone and voice II the first.
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool {
+        if name != "--tones" { return false }
+        let tones = value.split(",")
+        for layer in 0..std.num.min(tones.len(), 2) {
+            let n = std.num.parse_u64(tones[layer]) ?? 0
+            if n >= 1 && n <= TONE_COUNT { load_tone(b, layer, n - 1) }
+        }
+        true
+    }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {
+        for layer in 0..2u64 { for tone in 0..TONE_COUNT { draw_tablet(mut c, layer, tone, f.plays_tone(seen, layer, tone)) } }
+    }
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

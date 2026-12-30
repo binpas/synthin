@@ -1,0 +1,115 @@
+namespace juniper
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+
+test "every control has a place of its own, inside the panel" {
+    let b = board()
+    for shown in 0..2u64 {
+        let p = kit.panel(Face { shown }, b)
+        assert p.controls.len() == LAYER_COUNT + CONTROL_COUNT - MODE
+        for id in 0..CONTROL_COUNT {
+            let times: u64 = 0
+            for k in p.controls { if k.id == id { times += 1 } }
+            assert times == (if id < MODE && id / LAYER_COUNT != shown { 0u64 } else { 1 })
+        }
+        for i in 0..p.controls.len() {
+            let a = p.controls[i]
+            assert a.x >= 6.0 && a.x + a.w <= SIZE.0 - 6.0 && a.y + a.h <= SIZE.1
+            for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y || o.y + o.h <= a.y }
+        }
+        for i in 0..16u64 { let s = patch_button(i); assert p.control_at(s.x + 5.0, s.y + 5.0) is .None }
+    }
+}
+
+test "the panel buttons choose which sound the sliders move" {
+    let b = board()
+    let p = panel(b)
+    let x = sound_x(b, CUTOFF) + 16.0
+    let y = SOUND_Y + 48.0 + 20.0
+    for lower in [0u64, 1, 0] {
+        let s = shown_button(1 - lower)
+        p.press(b, s.x + 10.0, s.y + 20.0, .Left, false)
+        p.release(b)
+        let id = lower * LAYER_COUNT + CUTOFF
+        let other = (1 - lower) * LAYER_COUNT + CUTOFF
+        let (mine, theirs) = (b.param(id), b.param(other))
+        p.press(b, x, y, .Left, false)
+        p.drag(b, x, y + SLIDE * 0.25, false)
+        p.release(b)
+        assert (b.param(id) - (mine - 0.25)).abs() < 0.001 && b.param(other) == theirs
+    }
+}
+
+test "buttons in a row set what is printed under them, and patches load their sound" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = board()
+        let p = panel(b)
+        for r in BANKS {
+            if r.id == HOLD { continue }
+            for i in 0..b.spec(r.id).steps.to_u64() + 1 {
+                p.press(b, r.x + i.to_f32() * BUTTON + 14.0, BUTTONS_Y + 10.0, .Left, false)
+                p.release(b)
+                assert b.reading(r.id) == b.spec(r.id).choice(i)
+            }
+        }
+        for want in ["ON", "OFF"] { p.press(b, 575.0, BUTTONS_Y + 10.0, .Left, false); p.release(b); assert b.reading(HOLD) == want }
+        for i in 0..16u64 {
+            let s = patch_button(i)
+            p.press(b, s.x + 10.0, s.y + 20.0, .Left, false)
+            p.tend(b)
+            assert b.name() == FACTORY[i].name
+        }
+    }
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        for k in [LFO_WAVE, PWM, WAVE_2, RES, S1, S2] { let at = sound_x(b, k) + 10.0; p.drag(b, at, SOUND_Y + 60.0, false); p.draw(b, mut c, 0.016) }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 1)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 440, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 3)
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        // The other panel starts from an empty canvas each time.
+        q.whole = true
+        let d = kit.Canvas.new(700, 440, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

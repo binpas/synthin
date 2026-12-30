@@ -1,0 +1,76 @@
+/// The keyboard of a panel: five octaves from the C below the bass clef.
+namespace kit
+
+@derive(Copy) pub struct Keybed {
+    x: f32, y: f32, w: f32, foot: f32
+    /// How long the black keys are.
+    black: f32
+    /// A white key at its rear and at its front.
+    rear: u32 = 0xCECABD, front: u32 = 0xECE9DE
+}
+pub const KEY_FIRST: u32 = 36
+pub const KEY_WHITES: u32 = 36
+@inline pub fn Keybed.wide(k: Keybed) -> f32 { k.w / KEY_WHITES.to_f32() }
+
+/// The key under a point.
+pub fn Keybed.at(k: Keybed, x: f32, y: f32) -> Option<u32> {
+    if y < k.y || y > k.foot || x < k.x || x >= k.x + k.w { return .None }
+    if y < k.y + k.black {
+        for n in KEY_FIRST..KEY_FIRST + 61 { if is_black(n) && (x - k.key_x(n)).abs() < k.wide() * 0.3 { return .Some(n) } }
+    }
+    let white = std.num.min(((x - k.x) / k.wide()).to_u32(), KEY_WHITES - 1)
+    let steps: [u32; 7] = [0, 2, 4, 5, 7, 9, 11]
+    .Some(KEY_FIRST + white / 7 * 12 + steps[(white % 7).to_u64()])
+}
+/// A key plays louder the nearer to its front edge it is hit.
+pub fn Keybed.force(k: Keybed, n: u32, y: f32) -> u32 {
+    let h = if is_black(n) { k.black } else { k.foot - k.y }
+    (45.0 + 82.0 * std.f32.clamp((y - k.y) / h, 0.0, 1.0)).to_u32()
+}
+pub fn is_black(n: u32) -> bool { let k = n % 12; k == 1 || k == 3 || k == 6 || k == 8 || k == 10 }
+/// The middle of a black key, the left edge of a white one.
+pub fn Keybed.key_x(k: Keybed, n: u32) -> f32 {
+    let slot: [f32; 12] = [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 4.0, 5.0, 5.0, 6.0, 6.0]
+    k.x + ((n - KEY_FIRST) / 12 * 7).to_f32() * k.w / KEY_WHITES.to_f32() + slot[(n % 12).to_u64()] * k.w / KEY_WHITES.to_f32()
+}
+
+/// The keys at rest.
+pub fn Keybed.draw(k: Keybed, mut c: Canvas) {
+    c.rect(k.x - 2.0, k.y - 3.0, k.w + 4.0, k.foot - k.y + 4.0, 0x080808, 1.0)
+    for i in 0..KEY_WHITES.to_u64() { k.white_key(mut c, k.x + i.to_f32() * k.wide(), 0.0) }
+    for n in KEY_FIRST..KEY_FIRST + 61 { if is_black(n) { k.black_key(mut c, n, false) } }
+    c.rect(k.x - 2.0, k.y - 7.0, k.w + 4.0, 7.0, 0x0C0C0D, 1.0)
+}
+/// Keys go down when they play: a white one loses its front edge, and both lie in shade.
+fn Keybed.draw_played(k: Keybed, mut c: Canvas, b: Board, levels: [f32; 8]) {
+    let white = false
+    for pass in 0..2u64 {
+        for i in 0..8u64 {
+            let v = b.voice(i)
+            if !v.down || v.note < KEY_FIRST || v.note > KEY_FIRST + 60 || is_black(v.note) != (pass == 1) { continue }
+            if pass == 0 { white = true; k.white_key(mut c, k.key_x(v.note), levels[i]) } else { k.black_key(mut c, v.note, true) }
+        }
+        // A white key was drawn over its black neighbours.
+        if pass == 0 && white { for n in KEY_FIRST..KEY_FIRST + 61 { if is_black(n) { k.black_key(mut c, n, false) } } }
+    }
+}
+fn Keybed.white_key(k: Keybed, mut c: Canvas, x: f32, down: f32) {
+    let wide = k.wide()
+    let lip = 8.0 * (1.0 - down * 0.75)
+    c.rect(x, k.y, wide, k.foot - k.y, 0x141313, 1.0)
+    c.plate(Plate { x: x + 0.7, y: k.y - 4.0, w: wide - 1.4, h: k.foot - k.y + 4.0, r: 2.5 }, 0xABA79B, 0x96928A, 1.0)
+    c.plate(Plate { x: x + 0.7, y: k.y - 4.0, w: wide - 1.4, h: k.foot - k.y + 4.0 - lip, r: 2.0 }, between(k.rear, 0x7E7A6E, down), between(k.front, 0xB9B4A5, down), 1.0)
+    k.under_rail(mut c, x, wide)
+}
+/// The rail over the keys throws a shadow on them.
+fn Keybed.under_rail(k: Keybed, mut c: Canvas, x: f32, wide: f32) { for i in 0..14u64 { c.rect(x, k.y + i.to_f32(), wide, 1.0, 0x000000, 0.62 * (1.0 - i.to_f32() / 14.0) * (1.0 - i.to_f32() / 14.0)) } }
+fn Keybed.black_key(k: Keybed, mut c: Canvas, n: u32, down: bool) {
+    let half = k.wide() * 0.29
+    let x = k.key_x(n) - half
+    let h = if down { k.black - 1.0 } else { k.black }
+    let front = if down { 5.0 } else { 10.0 }
+    c.shadow(Plate { x: x + 1.0, y: k.y - 6.0, w: half * 2.0, h: h + (if down { 7.0 } else { 11.0 }), r: 2.0 }, 5.0, 0.75)
+    c.plate(Plate { x, y: k.y - 4.0, w: half * 2.0, h: h + 4.0, r: 2.0 }, 0x1A1A1C, 0x101012, 1.0)
+    c.plate(Plate { x: x + 2.0, y: k.y - 4.0, w: half * 2.0 - 4.0, h: h + 4.0 - front, r: 2.0 }, if down { 0x1E1E20 } else { 0x2A2A2D }, if down { 0x28282B } else { 0x3B3B3F }, 1.0)
+    k.under_rail(mut c, x, half * 2.0)
+}

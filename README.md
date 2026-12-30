@@ -1,18 +1,38 @@
-# synth-80
+# synthin
 
-A polyphonic synthesizer in the tradition of the Deckard's Dream and the Yamaha CS-80, as a program and as a VST3 plugin. Eight keys, two complete voices for each key, and pressure for every finger.
+A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
+
+- **synth-80**, in the tradition of the Deckard's Dream and the Yamaha CS-80: eight keys, two complete voices for each key, and pressure for every finger.
+- **Juniper**, after the Roland Jupiter-8: eight keys, two sounds that play together or share the keyboard, an arpeggiator, and buttons in every colour.
 
 It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.20, because every release can break the syntax.
 
 ## Build and run
 
-Linux x86-64 with AVX2, Clang 16 or newer, and the development packages of SDL3, ALSA, libusb and Xlib.
+On Linux x86-64 with AVX2: Clang 16 or newer, and the development packages of SDL3, ALSA, libusb and Xlib.
 
 ```sh
-./build.sh            # build/synth-80 and build/synth-80.vst3
+./build.sh            # programs and plugins into build/
 ./build.sh install    # also to ~/.local/bin and ~/.vst3
 PATH="$HOME/.blood/bin:$PATH" blood test --release
 ```
+
+On a Mac with Apple silicon and macOS 15 or newer: the command line tools of Xcode and Blood. The bundles are signed for this Mac only.
+
+```sh
+tools/libs.sh macos   # once: SDL3 and libusb
+./build.sh            # .app and .vst3 bundles into build/
+./build.sh install    # also to ~/Applications and ~/Library/Audio/Plug-Ins/VST3
+```
+
+For Windows, from Linux: LLVM (`clang`, `lld-link`, `llvm-lib`) and the libraries that `cargo-xwin` downloads. `XWIN` names their folder if it is not `~/.cache/cargo-xwin/xwin`.
+
+```sh
+tools/libs.sh windows # once
+./build.sh windows    # into build/windows; SDL3.dll belongs next to the programs
+```
+
+The sound and the pictures are the same, bit for bit, on all three systems. The Push 2 is only tested on Linux, and MIDI devices are not tested on Windows.
 
 | Option | What it does |
 |---|---|
@@ -20,7 +40,9 @@ PATH="$HOME/.blood/bin:$PATH" blood test --release
 | `--shot FILE.ppm --scale S --bank` | Draws the panel into a file |
 | `--push-shot FILE.ppm --page 0-7` | Draws a page of the Push 2 screen into a file |
 
-## The sound
+## synth-80
+
+### The sound
 
 Voice I and voice II have the same controls:
 
@@ -32,7 +54,7 @@ Voice I and voice II have the same controls:
 
 Both voices share the mix, detune, sub oscillator, ring modulator with its own envelope, portamento or glissando, keyboard response, drift, chorus / ensemble / tremolo, drive, echo and a large reverb. `ONSET` starts each note off pitch, like the CS-80.
 
-## The panel
+### The panel
 
 The colour of a cap tells what it is for, as on the CS-80: white moves the pitch, green the brightness, red the resonance, grey the loudness. Black shapes a contour and yellow ends it.
 
@@ -51,38 +73,75 @@ The tube shows the sound. While you point at a control, it shows what that contr
 | Drag along the red ribbon | Bend the pitch |
 | `Z S X D C …` and `Q 2 W 3 E …` | Play (program only). Up and down change the octave, left and right the sound |
 
-Presets of your own are text files in `~/.local/share/synth-80/presets`.
+## Juniper
+
+### The sound
+
+- **LFO**: four waveforms, and a delay that brings it in slowly.
+- **VCO modulator**: how far the LFO and envelope 1 move the pitch of either oscillator, and what moves the width of the pulse.
+- **VCO-1 and VCO-2**: cross modulation, sync, and a second oscillator that can go down to the speed of an LFO.
+- **HPF and VCF**: a high-pass, then a resonant low-pass of 12 or 24 dB, moved by either envelope, the LFO and the keyboard.
+- **ENV-1 and ENV-2**: two ADSRs that can be shorter on high keys. The first can work upside down.
+
+There are two of these sounds, *upper* and *lower*. `WHOLE` plays the upper one, `DUAL` both, and `SPLIT` one on each side of the split point. The assign modes are `SOLO`, `UNISON`, `POLY 1` and `POLY 2`; with `POLY 2`, a new chord cuts off the end of the one before. In the split mode, the arpeggiator plays the lower side only.
+
+### The panel
+
+The sliders show one sound at a time: `UPPER` and `LOWER` choose which one. The buttons `1` to `8` and `A` to `H` are the sixteen patches. `WRITE` keeps a sound, `MEMORY` or the display opens the list. The lever at the left bends the pitch, and the four sliders above it say how far. Mouse and computer keyboard work as on synth-80.
+
+## Your own sounds
+
+They are text files, in a folder for each synth:
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/<synth>/presets` |
+| macOS | `~/Library/Application Support/<synth>/presets` |
+| Windows | `%APPDATA%\<synth>\presets` |
 
 ## MIDI
 
-The program connects to every MIDI device by itself, also when it is plugged in later. Other programs can connect to its port `synth-80: MIDI in`. In the plugin, the host brings the MIDI.
+A program connects to every MIDI device by itself, also when it is plugged in later. On Linux and on a Mac, other programs can connect to its port `MIDI in`. In a plugin, the host brings the MIDI.
 
-Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1) work at once; so do 5 portamento, 7 volume, 8 mix, 71 resonance, 74 brilliance, 76 and 77 sub oscillator, 91 reverb, 93 chorus and 94 detune. For an MPE controller, turn `MPE` on: each channel then has its own bend over 48 semitones, pressure, and brilliance on 74.
+Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1) work at once, and so do these controllers. For an MPE controller, turn `MPE` on: each channel then has its own bend over 48 semitones, pressure, and brilliance on 74.
+
+| Number | synth-80 | Juniper |
+|---|---|---|
+| 5, 7 | Portamento, volume | The same |
+| 8 | Mix of the voices | Balance of the sounds |
+| 71, 74 | Resonance, brilliance | Resonance, cutoff |
+| 72, 73 | | Release, attack |
+| 76, 77 | Sub oscillator | |
+| 91, 93 | Reverb, chorus | The same |
+| 94 | Detune | |
 
 ## Push 2
 
-The program finds a Push 2 by itself. In the plugin, press `PUSH 2` on the panel; it works while the editor is open. Only one program at a time can have the display.
+A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it works while the editor is open. The first synth that finds the Push has it. When that one ends, the next one takes over within a second.
 
 | On the Push | Does |
 |---|---|
 | Pads | Play in a scale, each with its own pressure |
 | Buttons over the screen | The eight pages of controls |
 | Eight encoders | The controls on the screen. Hold Shift for fine steps |
-| Buttons under the screen | Voice I, voice II, link both, scale, root, preset back and on |
+| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on |
 | Octave, Scale, arrows | Octave, next scale, presets |
 | Tempo, swing and master encoders | Preset, brilliance, volume |
 | Touch strip, pedal | Pitch bend, sustain |
 
 Lights and display always run at full brightness. Connect the power supply of the Push: on USB power alone, its firmware limits the lights to about 7% and the display to about the same.
 
-If the tube says `PUSH: NO USB`, the pads work but USB access is missing. Copy `packaging/50-push2.rules` to `/etc/udev/rules.d/`, run `sudo udevadm control --reload`, and plug the Push in again.
+On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is missing. Copy `packaging/50-push2.rules` to `/etc/udev/rules.d/`, run `sudo udevadm control --reload`, and plug the Push in again.
 
 ## The source
 
-- `core/`: the synth, without devices. `voice.blood` computes the eight keys side by side in one vector; `engine.blood` is the audio thread; `board.blood` is what the threads share, all in atomic words; `panel.blood` is the layout and the mouse, `panel_view.blood` the look, `screen.blood` the tube, `print.blood` the lettering; `push.blood` is the mind of the Push.
-- `io/`: the ALSA sequencer and libusb, on two threads.
-- `app/`: the program, on SDL3.
-- `vst3/`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect.
-- `tools/letters.py`: writes the outlines of the lettering into `core/letters.blood`. Only needed to change the typeface.
+- `shared/kit`: all that the synths have in common, without devices. `model.blood` describes a synth as a table of controls; `keys.blood` and `engine.blood` give notes to voices and run the audio; `dsp.blood` and `effects.blood` are the building blocks of sound; `board.blood` is what the threads share, all in atomic words; `panel.blood`, `print.blood`, `keybed.blood` and `screen.blood` draw and read the mouse; `push.blood` is the mind of the Push.
+- `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
+- `shared/app`: the program, on SDL3.
+- `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
+- `synth-80/` and `juniper/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
+
+A new synth needs a folder like `juniper/`, a line in `workspace.blood`, and its name in `build.sh`.
 
 The lettering is TeX Gyre Heros Condensed, under the GUST Font License (`packaging/GUST-FONT-LICENSE.txt`).

@@ -1,5 +1,0 @@
-/// The synth itself: sound, panel, presets and the brain of the Push 2. No C and no devices.
-Package {
-    name: "synthin"
-    version: "0.1.0"
-}

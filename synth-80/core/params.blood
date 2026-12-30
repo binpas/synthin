@@ -1,0 +1,180 @@
+/// The controls of synth-80 and what is special about it.
+namespace synth80
+
+/// Controls that voice I and voice II each have. The index of one in voice II is `LAYER_COUNT` more.
+pub const FEET: u64 = 0
+pub const SAW: u64 = 1
+pub const SQUARE: u64 = 2
+pub const WIDTH: u64 = 3
+pub const PWM: u64 = 4
+pub const PWM_SPEED: u64 = 5
+pub const NOISE: u64 = 6
+pub const HPF: u64 = 7
+pub const HPF_RES: u64 = 8
+pub const LPF: u64 = 9
+pub const LPF_RES: u64 = 10
+pub const F_INITIAL: u64 = 11
+pub const F_LEVEL: u64 = 12
+pub const F_ATTACK: u64 = 13
+pub const F_DECAY: u64 = 14
+pub const F_RELEASE: u64 = 15
+pub const FILTERED: u64 = 16
+pub const SINE: u64 = 17
+pub const ATTACK: u64 = 18
+pub const DECAY: u64 = 19
+pub const SUSTAIN: u64 = 20
+pub const RELEASE: u64 = 21
+pub const LEVEL: u64 = 22
+pub const VEL_BRIGHT: u64 = 23
+pub const VEL_LEVEL: u64 = 24
+pub const TOUCH_BRIGHT: u64 = 25
+pub const TOUCH_LEVEL: u64 = 26
+pub const LAYER_COUNT: u64 = 27
+
+pub const MIX: u64 = 54
+pub const DETUNE: u64 = 55
+pub const BRILLIANCE: u64 = 56
+pub const RESONANCE: u64 = 57
+pub const TUNE: u64 = 58
+pub const VOLUME: u64 = 59
+pub const SUB_WAVE: u64 = 60
+pub const SUB_SPEED: u64 = 61
+pub const SUB_PITCH: u64 = 62
+pub const SUB_FILTER: u64 = 63
+pub const SUB_AMP: u64 = 64
+pub const SUB_TOUCH: u64 = 65
+pub const RING_SPEED: u64 = 66
+pub const RING_DEPTH: u64 = 67
+pub const RING_ATTACK: u64 = 68
+pub const RING_DECAY: u64 = 69
+pub const RING_MOD: u64 = 70
+pub const KEY_BRIGHT_LOW: u64 = 71
+pub const KEY_BRIGHT_HIGH: u64 = 72
+pub const KEY_LEVEL_LOW: u64 = 73
+pub const KEY_LEVEL_HIGH: u64 = 74
+pub const PORTAMENTO: u64 = 75
+pub const GLISSANDO: u64 = 76
+pub const ONSET_BEND: u64 = 77
+pub const DRIFT: u64 = 78
+pub const VOICING: u64 = 79
+pub const BEND_RANGE: u64 = 80
+pub const SPREAD: u64 = 81
+pub const MPE: u64 = 82
+pub const CHORUS: u64 = 83
+pub const CHORUS_SPEED: u64 = 84
+pub const CHORUS_DEPTH: u64 = 85
+pub const DRIVE: u64 = 86
+pub const DELAY_TIME: u64 = 87
+pub const DELAY_FEED: u64 = 88
+pub const DELAY_MIX: u64 = 89
+pub const REVERB_TIME: u64 = 90
+pub const REVERB_DAMP: u64 = 91
+pub const REVERB_MIX: u64 = 92
+pub const CONTROL_COUNT: u64 = 93
+
+/// The controls of one voice.
+priv const VOICE_SPECS: [kit.Spec; 27] = [
+    kit.Spec { key: "feet", name: "FEET", unit: .Names, hi: 5.0, init: 1.0, steps: 5, choices: "16'|8'|5 1/3'|4'|2 2/3'|2'" },
+    kit.Spec { key: "saw", name: "SAW", unit: .Percent, init: 1.0 },
+    kit.Spec { key: "square", name: "SQUARE", unit: .Percent },
+    kit.Spec { key: "width", name: "WIDTH", unit: .Percent, lo: 0.5, hi: 0.95, init: 0.5 },
+    kit.Spec { key: "pwm", name: "PWM", unit: .Percent },
+    kit.Spec { key: "pwm_speed", name: "SPEED", section: "PWM ", unit: .Hertz, lo: 0.05, hi: 20.0, init: 0.6 },
+    kit.Spec { key: "noise", name: "NOISE", unit: .Percent },
+    kit.Spec { key: "hpf", name: "HPF", unit: .Hertz, lo: 16.0, hi: 8000.0, init: 16.0 },
+    kit.Spec { key: "hpf_res", name: "RES", section: "HPF ", unit: .Percent },
+    kit.Spec { key: "lpf", name: "LPF", unit: .Hertz, lo: 40.0, hi: 18000.0, init: 7000.0 },
+    kit.Spec { key: "lpf_res", name: "RES", section: "LPF ", unit: .Percent, init: 0.1 },
+    kit.Spec { key: "f_initial", name: "IL", section: "VCF ", unit: .Percent },
+    kit.Spec { key: "f_level", name: "AL", section: "VCF ", unit: .Percent },
+    kit.Spec { key: "f_attack", name: "A", section: "VCF ", unit: .Seconds, lo: 0.002, hi: 6.0, init: 0.01 },
+    kit.Spec { key: "f_decay", name: "D", section: "VCF ", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.6 },
+    kit.Spec { key: "f_release", name: "R", section: "VCF ", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.6 },
+    kit.Spec { key: "filtered", name: "VCF", unit: .Percent, init: 1.0 },
+    kit.Spec { key: "sine", name: "SINE", unit: .Percent },
+    kit.Spec { key: "attack", name: "A", section: "VCA ", unit: .Seconds, lo: 0.002, hi: 6.0, init: 0.005 },
+    kit.Spec { key: "decay", name: "D", section: "VCA ", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.8 },
+    kit.Spec { key: "sustain", name: "S", section: "VCA ", unit: .Percent, init: 0.8 },
+    kit.Spec { key: "release", name: "R", section: "VCA ", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.4 },
+    kit.Spec { key: "level", name: "LEVEL", unit: .Percent, init: 0.8 },
+    kit.Spec { key: "vel_bright", name: "BRIL", section: "Velocity ", unit: .Percent, init: 0.3 },
+    kit.Spec { key: "vel_level", name: "LEVEL", section: "Velocity ", unit: .Percent, init: 0.5 },
+    kit.Spec { key: "touch_bright", name: "BRIL", section: "Touch ", unit: .Percent, init: 0.3 },
+    kit.Spec { key: "touch_level", name: "LEVEL", section: "Touch ", unit: .Percent },
+]
+/// The controls that both voices share.
+priv const SHARED_SPECS: [kit.Spec; 39] = [
+    kit.Spec { key: "mix", name: "MIX I-II", unit: .Percent, init: 0.5 },
+    kit.Spec { key: "detune", name: "DETUNE II", unit: .Cents, lo: -50.0, hi: 50.0, init: 6.0 },
+    kit.Spec { key: "brilliance", name: "BRILLIANCE", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "resonance", name: "RESONANCE", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "tune", name: "TUNE", unit: .Cents, lo: -100.0, hi: 100.0 },
+    kit.Spec { key: "volume", name: "VOLUME", unit: .Percent, init: 0.7 },
+    kit.Spec { key: "sub_wave", name: "FUNCTION", section: "Sub ", unit: .Names, hi: 4.0, steps: 4, choices: "SINE|SAW|RAMP|SQUARE|RANDOM" },
+    kit.Spec { key: "sub_speed", name: "SPEED", section: "Sub ", unit: .Hertz, lo: 0.05, hi: 40.0, init: 5.0 },
+    kit.Spec { key: "sub_pitch", name: "VCO", section: "Sub ", unit: .Percent },
+    kit.Spec { key: "sub_filter", name: "VCF", section: "Sub ", unit: .Percent },
+    kit.Spec { key: "sub_amp", name: "VCA", section: "Sub ", unit: .Percent },
+    kit.Spec { key: "sub_touch", name: "TOUCH", section: "Sub ", unit: .Percent, init: 0.2 },
+    kit.Spec { key: "ring_speed", name: "SPEED", section: "Ring ", unit: .Hertz, lo: 0.3, hi: 3000.0, init: 6.0 },
+    kit.Spec { key: "ring_depth", name: "DEPTH", section: "Ring ", unit: .Percent },
+    kit.Spec { key: "ring_attack", name: "ATTACK", section: "Ring ", unit: .Seconds, lo: 0.005, hi: 5.0, init: 0.05 },
+    kit.Spec { key: "ring_decay", name: "DECAY", section: "Ring ", unit: .Seconds, lo: 0.01, hi: 10.0, init: 1.0 },
+    kit.Spec { key: "ring_mod", name: "MOD", section: "Ring ", unit: .Percent },
+    kit.Spec { key: "key_bright_low", name: "BRIL LO", section: "Key ", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "key_bright_high", name: "BRIL HI", section: "Key ", unit: .Signed, lo: -1.0, init: 0.3 },
+    kit.Spec { key: "key_level_low", name: "LEVEL LO", section: "Key ", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "key_level_high", name: "LEVEL HI", section: "Key ", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "portamento", name: "PORTA", unit: .Seconds, lo: 0.001, hi: 4.0, init: 0.001 },
+    kit.Spec { key: "glissando", name: "GLISS", unit: .Names, steps: 1, choices: "OFF|ON" },
+    kit.Spec { key: "onset_bend", name: "ONSET", unit: .Signed, lo: -1.0 },
+    kit.Spec { key: "drift", name: "DRIFT", unit: .Percent, init: 0.25 },
+    kit.Spec { key: "voicing", name: "VOICES", unit: .Names, hi: 2.0, steps: 2, choices: "POLY|UNISON|MONO" },
+    kit.Spec { key: "bend_range", name: "BEND", unit: .Semitones, hi: 24.0, init: 2.0, steps: 24 },
+    kit.Spec { key: "spread", name: "SPREAD", unit: .Percent, init: 0.4 },
+    kit.Spec { key: "mpe", name: "MPE", unit: .Names, steps: 1, choices: "OFF|ON" },
+    kit.Spec { key: "chorus", name: "CHORUS", unit: .Names, hi: 3.0, init: 1.0, steps: 3, choices: "OFF|CHORUS|ENSEMBLE|TREMOLO" },
+    kit.Spec { key: "chorus_speed", name: "SPEED", section: "Chorus ", unit: .Hertz, lo: 0.05, hi: 10.0, init: 0.6 },
+    kit.Spec { key: "chorus_depth", name: "DEPTH", section: "Chorus ", unit: .Percent, init: 0.4 },
+    kit.Spec { key: "drive", name: "DRIVE", unit: .Percent, init: 0.1 },
+    kit.Spec { key: "delay_time", name: "DELAY", unit: .Seconds, lo: 0.02, hi: 1.6, init: 0.42 },
+    kit.Spec { key: "delay_feed", name: "FEED", section: "Delay ", unit: .Percent, init: 0.35 },
+    kit.Spec { key: "delay_mix", name: "ECHO", unit: .Percent },
+    kit.Spec { key: "reverb_time", name: "SPACE", unit: .Seconds, lo: 0.3, hi: 30.0, init: 3.5 },
+    kit.Spec { key: "reverb_damp", name: "DAMP", unit: .Percent, init: 0.4 },
+    kit.Spec { key: "reverb_mix", name: "REVERB", unit: .Percent, init: 0.25 },
+]
+
+priv const PUSH_PAGES: [[u64; 8]; 8] = [
+    [FEET, SAW, SQUARE, WIDTH, PWM, PWM_SPEED, NOISE, SINE]
+    [HPF, HPF_RES, LPF, LPF_RES, VEL_BRIGHT, TOUCH_BRIGHT, FILTERED, LEVEL]
+    [F_INITIAL, F_LEVEL, F_ATTACK, F_DECAY, F_RELEASE, LPF, LPF_RES, VEL_BRIGHT]
+    [ATTACK, DECAY, SUSTAIN, RELEASE, LEVEL, SINE, VEL_LEVEL, TOUCH_LEVEL]
+    [SUB_WAVE, SUB_SPEED, SUB_PITCH, SUB_FILTER, SUB_AMP, SUB_TOUCH, MIX, DETUNE]
+    [RING_SPEED, RING_DEPTH, RING_ATTACK, RING_DECAY, RING_MOD, PORTAMENTO, ONSET_BEND, VOICING]
+    [CHORUS, CHORUS_SPEED, CHORUS_DEPTH, DRIVE, DELAY_TIME, DELAY_FEED, DELAY_MIX, SPREAD]
+    [REVERB_TIME, REVERB_DAMP, REVERB_MIX, BRILLIANCE, RESONANCE, DRIFT, TUNE, VOLUME]
+]
+priv const PUSH_PALETTE: [kit.Paint; 8] = [
+    kit.Paint { index: kit.LED_ONE, ink: 0x00FFD8 }, kit.Paint { index: kit.LED_ONE_DIM, ink: 0x008070 }, kit.Paint { index: kit.LED_TWO, ink: 0xFF0A4A }, kit.Paint { index: kit.LED_TWO_DIM, ink: 0x90002C }
+    kit.Paint { index: kit.LED_ALL, ink: 0xFF6A00 }, kit.Paint { index: kit.LED_SCALE, ink: 0x1038FF }, kit.Paint { index: kit.LED_FAINT, ink: 0x707070 }
+    kit.Paint { index: kit.LED_HOT, ink: 0xFFFFFF },
+]
+priv const WIRING: [kit.Wiring; 10] = [
+    kit.Wiring { cc: 5, id: PORTAMENTO }, kit.Wiring { cc: 7, id: VOLUME }, kit.Wiring { cc: 8, id: MIX }, kit.Wiring { cc: 71, id: RESONANCE }, kit.Wiring { cc: 74, id: BRILLIANCE }, kit.Wiring { cc: 76, id: SUB_SPEED }, kit.Wiring { cc: 77, id: SUB_PITCH }, kit.Wiring { cc: 91, id: REVERB_MIX }, kit.Wiring { cc: 93, id: CHORUS_DEPTH }, kit.Wiring { cc: 94, id: DETUNE },
+]
+
+pub fn model() -> kit.Model {
+    let controls: Vec<kit.Spec> = Vec.with_capacity(CONTROL_COUNT)
+    for voice in 1..3u64 { for s in VOICE_SPECS { let own = s.clone(); own.key = "$voice.${s.key}"; controls.push(move own) } }
+    for s in SHARED_SPECS { controls.push(s.clone()) }
+    kit.Model {
+        // The class spells "synth-80" and "vst3 v1".
+        name: "synth-80", class: (0x73796E74682D3830, 0x7673743320763101), controls, layer: LAYER_COUNT, prefix: ("I ", "II ")
+        factory: [f.clone() for f in FACTORY], first: 1, wiring: [w for w in WIRING]
+        desk: kit.Desk {
+            tabs: ["OSC", "FILTER", "CONTOUR", "AMP", "SUB OSC", "RING+KEYS", "ECHO", "SPACE"], pages: PUSH_PAGES, own: 4
+            inks: [0x2FE6E0, 0xFF3D7F, 0xFFA02E], palette: PUSH_PALETTE, voices: ("VOICE I", "VOICE II"), master: VOLUME, swing: BRILLIANCE
+        }
+    }
+}

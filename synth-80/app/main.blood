@@ -1,0 +1,13 @@
+namespace synth80.app
+
+priv const SPEAKER: std.hot.BoxKey<kit.app.Speaker<synth80.Voices>> = std.hot.box_key<kit.app.Speaker<synth80.Voices>>()
+@c_fn("synth_audio") pub fn on_audio(data: u64, stream: u64, more: i32, total: i32) { provide { kit.app.Sdl } { kit.app.on_audio<synth80.Voices>(data, SPEAKER, stream, more) } }
+extern service Own { @c_symbol("synth_audio") fn audio() -> std.ffi.CFn<fn(u64, u64, i32, i32) -> ()> }
+
+pub fn main() -> u8 {
+    provide { Own, kit.app.Sdl, kit.io.Os, std.sys.Host } {
+        let b = kit.Board.new(synth80.model())
+        let face = synth80.Face.new(b)
+        kit.app.run(move b, synth80.engine(48000.0), move face, Own.audio())
+    }
+}

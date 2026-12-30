@@ -1,0 +1,180 @@
+/// A window inside the window of a host. It knows nothing of plugins: it takes pictures and gives back
+/// what the mouse and the keyboard did. Each system has its own file.
+namespace kit.vst3
+
+/// The kind of parent window that a host offers.
+pub const PARENT_KIND: str = match std.os.target() { .Windows => "HWND", .MacOs => "NSView", _ => "X11EmbedWindowID" }
+
+/// What the player did in the window, in pixels.
+@derive(Copy) pub enum Act {
+    Down { x: f32, y: f32, button: kit.Button, fine: bool }, Up, Move { x: f32, y: f32, fine: bool }
+    Wheel { x: f32, y: f32, turn: f32, fine: bool }, Letter(u8)
+}
+/// Two numbers that Cocoa passes by value: a point or a size.
+@repr(C) @derive(Copy) pub struct Pair { x: f64, y: f64 }
+@repr(C) @derive(Copy) pub struct Frame { x: f64, y: f64, w: f64, h: f64 }
+
+pub extern service Screens {
+    @target(os: "linux") fn open(name: u64) -> u64 = "XOpenDisplay"
+    @target(os: "linux") fn close(d: u64) -> i32 = "XCloseDisplay"
+    @target(os: "linux") fn screen(d: u64) -> i32 = "XDefaultScreen"
+    @target(os: "linux") fn visual(d: u64, screen: i32) -> u64 = "XDefaultVisual"
+    @target(os: "linux") fn depth(d: u64, screen: i32) -> i32 = "XDefaultDepth"
+    @target(os: "linux") fn colormap(d: u64, root: u64, visual: u64, alloc: i32) -> u64 = "XCreateColormap"
+    @target(os: "linux") fn root(d: u64, screen: i32) -> u64 = "XRootWindow"
+    @target(os: "linux") fn create_window(d: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, depth: i32, class: u32, visual: u64, mask: u64, @ptr attributes: [u64]) -> u64 = "XCreateWindow"
+    @target(os: "linux") fn destroy_window(d: u64, w: u64) -> i32 = "XDestroyWindow"
+    @target(os: "linux") fn map(d: u64, w: u64) -> i32 = "XMapWindow"
+    @target(os: "linux") fn resize(d: u64, w: u64, width: u32, height: u32) -> i32 = "XResizeWindow"
+    @target(os: "linux") fn atom(d: u64, name: std.ffi.CStr, only_if: i32) -> u64 = "XInternAtom"
+    @target(os: "linux") fn set_property(d: u64, w: u64, name: u64, kind: u64, bits: i32, mode: i32, @ptr data: [u64], n: i32) -> i32 = "XChangeProperty"
+    @target(os: "linux") fn create_gc(d: u64, w: u64, mask: u64, values: u64) -> u64 = "XCreateGC"
+    @target(os: "linux") fn free_gc(d: u64, gc: u64) -> i32 = "XFreeGC"
+    @target(os: "linux") fn create_image(d: u64, visual: u64, depth: u32, format: i32, offset: i32, data: u64, w: u32, h: u32, pad: i32, stride: i32) -> u64 = "XCreateImage"
+    @target(os: "linux") fn destroy_image(image: u64) -> i32 = "XDestroyImage"
+    @target(os: "linux") fn put_image(d: u64, w: u64, gc: u64, image: u64, sx: i32, sy: i32, x: i32, y: i32, width: u32, height: u32) -> i32 = "XPutImage"
+    @target(os: "linux") fn pending(d: u64) -> i32 = "XPending"
+    @target(os: "linux") fn next(d: u64, @ptr mut event: [u64]) -> i32 = "XNextEvent"
+    @target(os: "linux") fn lookup(@ptr mut event: [u64], @ptr mut text: [u8], n: i32, mut key: u64, status: u64) -> i32 = "XLookupString"
+    @target(os: "linux") fn focus(d: u64, w: u64, revert: i32, time: u64) -> i32 = "XSetInputFocus"
+    @target(os: "linux") fn sync(d: u64, discard: i32) -> i32 = "XSync"
+
+    @target(os: "windows") fn module_of(flags: u32, at: u64, mut module: u64) -> i32 = "GetModuleHandleExW"
+    @target(os: "windows") fn register_class(class: u64) -> u16 = "RegisterClassExW"
+    @target(os: "windows") fn unregister_class(name: u64, module: u64) -> i32 = "UnregisterClassW"
+    @target(os: "windows") fn create(ex: u32, class: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, param: u64) -> u64 = "CreateWindowExW"
+    @target(os: "windows") fn destroy(w: u64) -> i32 = "DestroyWindow"
+    @target(os: "windows") fn otherwise(w: u64, msg: u32, a: u64, b: u64) -> u64 = "DefWindowProcW"
+    @target(os: "windows") fn set_long(w: u64, i: i32, v: u64) -> u64 = "SetWindowLongPtrW"
+    @target(os: "windows") fn get_long(w: u64, i: i32) -> u64 = "GetWindowLongPtrW"
+    @target(os: "windows") fn set_timer(w: u64, id: u64, ms: u32, call: u64) -> u64 = "SetTimer"
+    @target(os: "windows") fn kill_timer(w: u64, id: u64) -> i32 = "KillTimer"
+    @target(os: "windows") fn set_pos(w: u64, after: u64, x: i32, y: i32, wide: i32, high: i32, flags: u32) -> i32 = "SetWindowPos"
+    @target(os: "windows") fn set_focus(w: u64) -> u64 = "SetFocus"
+    @target(os: "windows") fn capture(w: u64) -> u64 = "SetCapture"
+    @target(os: "windows") fn end_capture() -> i32 = "ReleaseCapture"
+    @target(os: "windows") fn to_client(w: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient"
+    @target(os: "windows") fn cursor(module: u64, name: u64) -> u64 = "LoadCursorW"
+    @target(os: "windows") fn stock(i: i32) -> u64 = "GetStockObject"
+    @target(os: "windows") fn dc(w: u64) -> u64 = "GetDC"
+    @target(os: "windows") fn end_dc(w: u64, dc: u64) -> i32 = "ReleaseDC"
+    @target(os: "windows") fn draw(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, @ptr px: [u32], @ptr info: [u32], use: u32, how: u32) -> i32 = "StretchDIBits"
+    @target(os: "windows") @c_symbol("syn_window") fn procedure() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+
+    @target(os: "macos") fn class(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    @target(os: "macos") fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    @target(os: "macos") fn new_class(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    @target(os: "macos") fn add_method(class: u64, sel: u64, body: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    @target(os: "macos") fn add_field(class: u64, name: std.ffi.CStr, size: u64, align: u8, types: std.ffi.CStr) -> u8 = "class_addIvar"
+    @target(os: "macos") fn finish_class(class: u64) = "objc_registerClassPair"
+    @target(os: "macos") fn drop_class(class: u64) = "objc_disposeClassPair"
+    @target(os: "macos") fn set_field(o: u64, name: std.ffi.CStr, v: u64) -> u64 = "object_setInstanceVariable"
+    @target(os: "macos") fn get_field(o: u64, name: std.ffi.CStr, mut v: u64) -> u64 = "object_getInstanceVariable"
+    @target(os: "macos") fn send(o: u64, sel: u64) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send1(o: u64, sel: u64, a: u64) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send2(o: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send_flag(o: u64, sel: u64, a: u8) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send_frame(o: u64, sel: u64, move f: Frame) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send_size(o: u64, sel: u64, move s: Pair) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send_area(o: u64, sel: u64, move f: Frame, options: u64, owner: u64, info: u64) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn send_timer(o: u64, sel: u64, seconds: f64, target: u64, call: u64, info: u64, repeats: u8) -> u64 = "objc_msgSend"
+    @target(os: "macos") fn get_number(o: u64, sel: u64) -> f64 = "objc_msgSend"
+    @target(os: "macos") fn get_flag(o: u64, sel: u64) -> u8 = "objc_msgSend"
+    @target(os: "macos") fn get_point(o: u64, sel: u64) -> Pair = "objc_msgSend"
+    @target(os: "macos") fn turn_point(o: u64, sel: u64, move p: Pair, from: u64) -> Pair = "objc_msgSend"
+    @target(os: "macos") fn text(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    @target(os: "macos") fn data(allocator: u64, @ptr px: [u32], bytes: i64) -> u64 = "CFDataCreate"
+    @target(os: "macos") fn release(o: u64) = "CFRelease"
+    @target(os: "macos") fn provider(data: u64) -> u64 = "CGDataProviderCreateWithCFData"
+    @target(os: "macos") fn colours(name: u64) -> u64 = "CGColorSpaceCreateWithName"
+    @target(os: "macos") fn image(w: u64, h: u64, bits: u64, each: u64, stride: u64, colours: u64, info: u32, from: u64, decode: u64, smooth: u8, intent: u32) -> u64 = "CGImageCreate"
+    @target(os: "macos") @c_symbol("syn_view_yes") fn yes() -> std.ffi.CFn<fn(u64, u64) -> u8>
+    @target(os: "macos") @c_symbol("syn_view_event") fn event() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("syn_view_tick") fn tick() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+}
+
+/// What the numbers mean depends on the system.
+pub struct Window { priv display: u64 = 0, priv window: u64, priv gc: u64 = 0, priv visual: u64 = 0, priv depth: u32 = 0, priv image: u64 = 0, priv pixels: u64 = 0, priv w: u64 = 0, priv h: u64 = 0 }
+
+/// Opens a window that fills `w` by `h` points of `parent`. Where the host has no timers for us, the window
+/// calls `tick` with `owner` sixty times a second.
+pub fn Window.open(parent: u64, w: u32, h: u32, tick: u64, owner: u64) -> Option<Window> needs { std.Unsafe, Screens, Mem } {
+    match std.os.target() { .Linux => x_open(parent, w, h), .Windows => win_open(parent, w, h, tick, owner), .MacOs => cocoa_open(parent, w, h, tick, owner), .Wasm => .None }
+}
+pub fn Window.close(w: Window) needs { std.Unsafe, Screens, Mem } { match std.os.target() { .Linux => x_close(w), .Windows => win_close(w), .MacOs => cocoa_close(w), .Wasm => {} } }
+pub fn Window.resize(w: Window, wide: u32, high: u32) needs { Screens } {
+    match std.os.target() {
+        .Linux => { let _ = Screens.resize(w.display, w.window, wide, high) }
+        // Keep the place and the order.
+        .Windows => { let _ = Screens.set_pos(w.window, 0, 0, 0, wide.to_i32(), high.to_i32(), 0x16) }
+        .MacOs => { let _ = Screens.send_size(w.window, Screens.sel(c"setFrameSize:"), Pair { x: wide.to_f64(), y: high.to_f64() }) }
+        .Wasm => {}
+    }
+}
+/// Takes the keyboard from the host.
+pub fn Window.focus(w: Window) needs { Screens } {
+    match std.os.target() {
+        .Linux => { let _ = Screens.focus(w.display, w.window, 2, 0) }
+        .Windows => { let _ = Screens.set_focus(w.window) }
+        .MacOs => { let _ = Screens.send1(Screens.send(w.window, Screens.sel(c"window")), Screens.sel(c"makeFirstResponder:"), w.window) }
+        .Wasm => {}
+    }
+}
+/// How many pixels one point of the host has.
+pub fn Window.density(w: Window) -> f32 needs { Screens } {
+    match std.os.target() {
+        .MacOs => { let host = Screens.send(w.window, Screens.sel(c"window")); if host == 0 { 1.0 } else { Screens.get_number(host, Screens.sel(c"backingScaleFactor")).to_f32() } }
+        _ => 1.0
+    }
+}
+/// The next thing that the player did, in order.
+pub fn Window.next(mut w: Window) -> Option<Act> needs { std.Unsafe, Screens } { match std.os.target() { .Linux => x_next(w), .Wasm => .None, _ => take_act(w.display) } }
+/// Shows a picture with its corner at (x, y).
+pub fn Window.show(mut w: Window, pic: kit.Canvas, x: i32, y: i32) needs { std.Unsafe, Screens, Mem } { match std.os.target() { .Linux => x_show(mut w, pic, x, y), .Windows => win_show(w, pic, x, y), .MacOs => cocoa_show(w, pic), .Wasm => {} } }
+
+/// Windows and the Mac call us for each event. The calls write what happened into a ring in C memory, and
+/// the next tick reads it. All of this is on one thread.
+priv const B_TICK: u64 = 0
+priv const B_OWNER: u64 = 8
+priv const B_HEAD: u64 = 16
+priv const B_TAIL: u64 = 24
+priv const B_TURN: u64 = 32
+priv const B_TIMER: u64 = 40
+priv const B_ACTS: u64 = 64
+priv const ACTS: u64 = 256
+priv const BLOCK_SIZE: u64 = 4160
+/// Kinds: 1 left button, 2 right button, 3 release, 4 move, 5 wheel, 6 letter. 16 more with Shift.
+fn put_act(block: u64, kind: u32, x: f32, y: f32) needs { std.Unsafe } {
+    let head = peek(block + B_HEAD)
+    let next = (head + 1) % ACTS
+    if next == peek(block + B_TAIL) { return }
+    let at = block + B_ACTS + head * 16
+    poke32(at, kind.to_i32())
+    poke_f32(at + 4, x)
+    poke_f32(at + 8, y)
+    poke32(at + 12, peek32(block + B_TURN))
+    poke(block + B_HEAD, next)
+}
+fn take_act(block: u64) -> Option<Act> needs { std.Unsafe } {
+    let tail = peek(block + B_TAIL)
+    if tail == peek(block + B_HEAD) { return .None }
+    poke(block + B_TAIL, (tail + 1) % ACTS)
+    let at = block + B_ACTS + tail * 16
+    let kind = peek32(at)
+    let x = peek_f32(at + 4)
+    let y = peek_f32(at + 8)
+    let fine = kind >= 16
+    .Some(match kind % 16 {
+        1 => .Down { x, y, button: .Left, fine }
+        2 => .Down { x, y, button: .Right, fine }
+        3 => .Up
+        4 => .Move { x, y, fine }
+        5 => .Wheel { x, y, turn: peek_f32(at + 12), fine }
+        _ => .Letter(x.to_u8())
+    })
+}
+fn new_block(tick: u64, owner: u64) -> u64 needs { std.Unsafe, Mem } {
+    let block = Mem.calloc(1, BLOCK_SIZE)
+    if block != 0 { poke(block + B_TICK, tick); poke(block + B_OWNER, owner) }
+    block
+}

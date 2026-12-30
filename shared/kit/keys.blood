@@ -1,0 +1,76 @@
+/// The eight keys that can sound at once, and what fingers, pedals and wheels do to them. The voices of a
+/// synth read the keys; they do not decide who plays.
+namespace kit
+
+@derive(Copy) pub struct Key {
+    note: u32 = 0, channel: u64 = 0, down: bool = false, held: bool = false
+    /// Where the pitch is now; it glides to `note`.
+    pitch: f32 = 60.0, velocity: f32 = 0.0, pressure: f32 = 0.0, touch: f32 = 0.0
+    onset: f32 = 0.0, wander: f32 = 0.0, wander_to: f32 = 0.0, age: u64 = 0
+}
+@inline pub fn Key.gate(k: Key) -> bool { k.down || k.held }
+
+/// Which voices a new note takes.
+@derive(Copy, Eq) pub enum Assign {
+    /// A silent one, then the oldest.
+    Poly
+    /// All eight on one note.
+    Unison
+    /// One, and the last key wins.
+    Solo
+    /// The first one without a finger, so that a new chord cuts off the end of the one before.
+    Reuse
+}
+@derive(Copy, Eq) pub enum Climb { Up, Down, Both, Random }
+/// How the synth wants its keys to behave now.
+@derive(Copy) pub struct Habits {
+    assign: Assign = .Poly
+    /// Seconds. Up to 0.0011 there is no glide.
+    portamento: f32 = 0.0
+    /// How far below or above a note starts, in semitones.
+    onset: f32 = 0.0
+    mpe: bool = false, bend_range: f32 = 2.0
+    /// Keys go on sounding when the fingers leave.
+    hold: bool = false
+    /// Steps of the arpeggio in a second, or 0 for none; how many octaves; and which notes it takes.
+    arpeggio: f32 = 0.0, octaves: u64 = 1, climb: Climb = .Up, arpeggio_below: u32 = 128
+}
+
+pub struct Keys {
+    key: [Key; 8]
+    /// For every random choice of the engine.
+    seed: u32 = 2049
+    priv bend: [f32; 16] = [0.0; 16], priv bend_now: [f32; 16] = [0.0; 16], priv squeeze: [f32; 16] = [0.0; 16], timbre: [f32; 16] = [0.0; 16]
+    wheel: f32 = 0.0, expression: f32 = 1.0, priv pedal: bool = false
+    /// Keys that are down in the single-note modes, oldest first.
+    priv stack: Vec<u32>
+    priv last_pitch: f32 = 60.0, priv clock: u64 = 0
+    /// The keys of the arpeggio, lowest first: note, channel and velocity.
+    priv chord: Vec<u32>, priv step_at: f32 = 1.0, priv step: u64 = 0, priv stepped: Option<u32> = .None
+}
+pub fn Keys.new() -> Keys { Keys { key: [Key {}; 8], stack: Vec.with_capacity(128), chord: Vec.with_capacity(128) } }
+
+/// How far the wheels bend key `i`, in semitones.
+@inline pub fn Keys.bent(k: Keys, i: u64, h: Habits) -> f32 {
+    let c = k.key[i].channel
+    if h.mpe && c > 0 { k.bend_now[c] * 48.0 + k.bend_now[0] * h.bend_range } else { k.bend_now[c] * h.bend_range }
+}
+/// Moves pitch, pressure and drift of every key by one tick.
+fn Keys.glide(mut s: Keys, h: Habits, dt: f32) {
+    for c in 0..16u64 { s.bend_now[c] += (s.bend[c] - s.bend_now[c]) * 0.12 }
+    let glide = if h.portamento > 0.0011 { pace(h.portamento * 0.3, dt) } else { 1.0 }
+    let settle = pace(0.05, dt)
+    for i in 0..8u64 {
+        let k = s.key[i]
+        k.pitch += (k.note.to_f32() - k.pitch) * glide
+        if (k.note.to_f32() - k.pitch).abs() < 0.002 { k.pitch = k.note.to_f32() }
+        k.onset -= k.onset * settle
+        let squeeze = std.f32.max(k.pressure, if h.mpe { std.f32.max(s.squeeze[k.channel], s.squeeze[0]) } else { s.squeeze[k.channel] })
+        k.touch += (squeeze - k.touch) * 0.03
+        // Analog oscillators wander, each on its own.
+        s.seed = random(s.seed)
+        if s.seed >> 24 < 2 { k.wander_to = (s.seed & 0xFFFF).to_f32() / 32768.0 - 1.0 }
+        k.wander += (k.wander_to - k.wander) * 0.0008
+        s.key[i] = k
+    }
+}

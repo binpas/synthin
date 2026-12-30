@@ -1,0 +1,6 @@
+/// synth-80: its controls, voices, sounds and panel.
+Package {
+    name: "synth80"
+    version: "0.1.0"
+    deps: [Dep { name: "kit" }]
+}

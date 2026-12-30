@@ -1,0 +1,182 @@
+/// MIDI on the Mac: CoreMIDI.
+namespace kit.io
+
+priv const UTF8: u32 = 0x08000100
+
+/// What the thread of CoreMIDI needs. It takes turns with ours through the lease of the box.
+linear struct Ear { board: std.sync.Shared<kit.Board>, held: [u32; 64] }
+priv const EAR: std.hot.BoxKey<Ear> = std.hot.box_key<Ear>()
+
+fn core_text(text: str) -> u64 needs { Os } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    provide { std.mem.Arena } { Os.text(0, std.ffi.CStr.from_str(text) ?? c"", UTF8) }
+}
+fn core_name(object: u32) -> str needs { Os } {
+    if !(std.os.target() is .MacOs) { return "" }
+    let property = core_text("displayName")
+    let text: u64 = 0
+    let out: [u8; 128] = [0; 128]
+    let got = Os.cm_name(object, property, mut text) == 0 && text != 0 && Os.text_out(text, mut out, 128, UTF8) != 0
+    if text != 0 { Os.let_go(text) }
+    Os.let_go(property)
+    let name = ""
+    if got { for c in out { if c == 0 { break }; std.text.push_byte(mut name, if c < 128 { c } else { '?' }) } }
+    name
+}
+
+/// Reads MIDI from every device until the synth stops. Other programs can send to `MIDI in` too.
+fn core_hear(board: std.sync.Shared<kit.Board>) needs { Os, std.Unsafe } {
+    if !(std.os.target() is .MacOs) { return }
+    let name = board.with { b => b.model.name.clone() }
+    let title = core_text(name)
+    let client: u32 = 0
+    // CoreMIDI tells of new devices on the thread that opened it first: this one. The other waits for it.
+    // The MIDI server of the system goes when its last client goes. Who comes just then has to ask again.
+    let failed = true
+    loop {
+        failed = Os.cm_client(title, 0, 0, mut client) != 0
+        let on = board.with { b => b.word(.Running) == 1 }
+        if !failed || !on { break }
+        let _ = Os.pause(300000)
+    }
+    board.with { b => b.set_word(.MidiOpen, 1) }
+    Os.let_go(title)
+    if failed { return }
+    let ear = match std.hot.try_box_new_shared<Ear>(move Ear { board: board.share(), held: [255; 64] }) { .Ok(h) => h, .Err(back) => { let Ear { board: b, .. } = move back; std.sync.Shared.release(move b); 0 } }
+    let port: u32 = 0
+    let door: u32 = 0
+    let input = core_text("MIDI in")
+    let _ = Os.cm_input(client, input, Os.packets(), ear, mut port)
+    // Inside a host, the host brings the other devices.
+    let alone = board.with { b => b.word(.DevicesWanted) == 1 }
+    if alone { let _ = Os.cm_door(client, input, Os.packets(), ear, mut door) }
+    Os.let_go(input)
+    let mode = core_text("kCFRunLoopDefaultMode")
+    let joined: Vec<u32> = []
+    loop {
+        let on = board.with { b => b.word(.Running) == 1 }
+        if !on { break }
+        let now: Vec<u32> = []
+        let count: u32 = 0
+        let push = false
+        let (wanted, devices) = board.with { b => (b.word(.PushWanted) == 1, b.word(.DevicesWanted) == 1) }
+        for i in 0..Os.cm_sources() {
+            let s = Os.cm_source(i)
+            let from = core_name(s)
+            let mine = from.starts_with("Ableton Push 2")
+            // Our own door for others is not a device.
+            if mine { if !wanted || from != USER_PORT { continue }; push = true } else { if !devices { continue }; count += 1 }
+            now.push(s)
+            if !joined.contains(s) { let _ = Os.cm_connect(port, s, if mine { 1 } else { 0 }) }
+        }
+        let lost = false
+        for old in joined { if !now.contains(old) { lost = true; let _ = Os.cm_disconnect(port, old) } }
+        joined = move now
+        board.with { b => b.set_word(.Devices, count) }
+        if lost { core_quiet(ear, !push) }
+        // News of devices arrives while this runs.
+        // It returns at once when there is nothing to run, as in a host that opened CoreMIDI before us.
+        let from = std.perf.now_ns()
+        let _ = Os.run_loop(mode, 0.25, 0)
+        if std.perf.now_ns() - from < 100000000 { let _ = Os.pause(200000) }
+    }
+    for s in joined { let _ = Os.cm_disconnect(port, s) }
+    let _ = Os.cm_client_end(client)
+    core_quiet(ear, true)
+    Os.let_go(mode)
+    if std.hot.try_box_into_inner<Ear>(ear) is .Some(e) { let Ear { board: b, .. } = move e; std.sync.Shared.release(move b) }
+}
+/// Ends what a device that is gone can no longer end.
+fn core_quiet(ear: u64, pads: bool) {
+    for _ in 0..100000u64 {
+        match std.hot.try_box_lease<Ear>(ear, EAR) {
+            .Claimed { value: pair } => {
+                let (lease, e) = move pair
+                let board = e.board.share()
+                board.with { b => if pads { drop_pads(b, mut e.held) }; let _ = b.send(.Midi, kit.midi(0xB0, 123, 0)) }
+                std.sync.Shared.release(move board)
+                std.hot.box_restore(move lease, move e)
+                return
+            }
+            .Busy => {}
+            .Invalid => return
+        }
+    }
+}
+/// CoreMIDI brings packets here, on a thread of its own. `from` is 1 for the pads of a Push.
+@target(os: "macos") @c_fn("kit_midi_packets") pub fn on_packets(list: u64, ear: u64, from: u64) { provide { std.Unsafe } { take_packets(list, ear, from == 1) } }
+fn take_packets(list: u64, ear: u64, pads: bool) needs { std.Unsafe } {
+    for _ in 0..100000u64 {
+        match std.hot.try_box_lease<Ear>(ear, EAR) {
+            .Claimed { value: pair } => {
+                let (lease, e) = move pair
+                let board = e.board.share()
+                board.with { b => read_packets(b, list, pads, mut e.held) }
+                std.sync.Shared.release(move board)
+                std.hot.box_restore(move lease, move e)
+                return
+            }
+            .Busy => {}
+            .Invalid => return
+        }
+    }
+}
+fn read_packets(b: kit.Board, list: u64, pads: bool, mut held: [u32; 64]) needs { std.Unsafe } {
+    let at = list + 4
+    for _ in 0..word(list, 0) {
+        let n = (byte(at, 8) | (byte(at, 9) << 8)).to_u64()
+        let data = at + 10
+        let i: u64 = 0
+        while i < n {
+            let status = byte(data, i)
+            if status == 0xF0 {
+                // F0 00 21 1D 01 01 0A mode F7: the Push left the user mode.
+                if pads && n - i >= 9 && byte(data, i + 1) == 0 && byte(data, i + 2) == 0x21 && byte(data, i + 3) == 0x1D && byte(data, i + 6) == 0x0A && byte(data, i + 7) != 1 { b.set_word(.PushTaken, 1) }
+                while i < n && byte(data, i) != 0xF7 { i += 1 }
+                i += 1
+                continue
+            }
+            if status < 0x80 || status >= 0xF0 { i += 1; continue }
+            let long: u64 = if status & 0xF0 == 0xC0 || status & 0xF0 == 0xD0 { 2 } else { 3 }
+            if i + long > n { break }
+            let m = kit.midi(status, byte(data, i + 1), if long == 3 { byte(data, i + 2) } else { 0 })
+            i += long
+            b.set_word(.MidiSeen, 1)
+            if pads { play_pads(b, m, mut held) } else { let _ = b.send(.Midi, m) }
+        }
+        // Packets start at every fourth byte.
+        at = (data + n + 3) & 0xFFFFFFFFFFFFFFFC
+    }
+}
+
+fn core_hub(name: str) -> Option<Hub> needs { Os } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let title = core_text(name)
+    let client: u32 = 0
+    let port: u32 = 0
+    let good = Os.cm_client(title, 0, 0, mut client) == 0 && Os.cm_output(client, title, mut port) == 0
+    Os.let_go(title)
+    if good { .Some(Hub { seq: client.to_u64(), port: port.to_i32() }) } else { .None }
+}
+fn core_find(name: str) -> Option<u64> needs { Os } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let offline = core_text("offline")
+    let found: Option<u64> = .None
+    for i in 0..Os.cm_destinations() {
+        let d = Os.cm_destination(i)
+        let gone: i32 = 0
+        if core_name(d) == name && (Os.cm_number(d, offline, mut gone) != 0 || gone == 0) { found = .Some(d.to_u64()) }
+    }
+    Os.let_go(offline)
+    found
+}
+/// One packet with up to 64 bytes: a count, a time of 0 for now, the length and the bytes.
+fn core_send(hub: Hub, to: u64, bytes: [u8]) -> bool needs { Os } {
+    if !(std.os.target() is .MacOs) { return false }
+    let list: [u32; 24] = [0; 24]
+    list[0] = 1
+    let n = std.num.min(bytes.len(), 64)
+    list[3] = n.to_u32()
+    for i in 0..n { let at = 14 + i; list[at / 4] |= bytes[i].to_u32() << ((at % 4) * 8).to_u32() }
+    Os.cm_send(hub.port.to_u32(), to.to_u32(), list) == 0
+}

@@ -1,0 +1,84 @@
+/// The window of a plugin on Windows.
+namespace kit.vst3
+
+priv const USER_DATA: i32 = -21
+
+fn win_open(parent: u64, w: u32, h: u32, tick: u64, owner: u64) -> Option<Window> needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .Windows) { return .None }
+    let call = Screens.procedure().raw()
+    let module: u64 = 0
+    // The module that this very function is in, without another owner.
+    let _ = Screens.module_of(6, call, mut module)
+    let block = new_block(tick, owner)
+    let room = Mem.calloc(1, 512)
+    if block == 0 || room == 0 { return .None }
+    // Each plugin has its own class, or it would get the function of another one.
+    let name = room + 128
+    put_wide(name, "kit $module")
+    poke32(room, 80)
+    poke(room + 8, call)
+    poke(room + 24, module)
+    poke(room + 40, Screens.cursor(0, 32512))
+    poke(room + 48, Screens.stock(4))
+    poke(room + 64, name)
+    let _ = Screens.register_class(room)
+    // A child that is visible, and does not draw over its brothers.
+    let window = Screens.create(0, name, 0, 0x54000000, 0, 0, w.to_i32(), h.to_i32(), parent, 0, module, 0)
+    if window == 0 { Mem.free(block); Mem.free(room); return .None }
+    let _ = Screens.set_long(window, USER_DATA, block)
+    let _ = Screens.set_timer(window, 1, 15, 0)
+    .Some(Window { display: block, window, gc: room, visual: module })
+}
+fn win_close(w: Window) needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = Screens.kill_timer(w.window, 1)
+    let _ = Screens.set_long(w.window, USER_DATA, 0)
+    let _ = Screens.destroy(w.window)
+    // This fails while another window of this plugin is open, which is right.
+    let _ = Screens.unregister_class(w.gc + 128, w.visual)
+    Mem.free(w.display)
+    Mem.free(w.gc)
+}
+fn win_show(w: Window, pic: kit.Canvas, x: i32, y: i32) needs { std.Unsafe, Screens, Mem } {
+    if !(std.os.target() is .Windows) { return }
+    let dc = Screens.dc(w.window)
+    if dc == 0 { return }
+    let info: [u32; 10] = [0; 10]
+    info[0] = 40
+    info[1] = pic.w.to_u32()
+    // A height below zero: the first line is at the top.
+    info[2] = 0xFFFFFFFF - pic.h.to_u32() + 1
+    info[3] = 1 | (32 << 16)
+    let (wide, high) = (pic.w.to_i32(), pic.h.to_i32())
+    let _ = Screens.draw(dc, x, y, wide, high, 0, 0, wide, high, pic.px, info, 0, 0xCC0020)
+    let _ = Screens.end_dc(w.window, dc)
+}
+@target(os: "windows") @c_fn("syn_window") pub fn on_window(w: u64, msg: u32, a: u64, b: u64) -> u64 { provide { std.Unsafe } { provide { Screens, Call } { window_event(w, msg, a, b) } } }
+fn window_event(w: u64, msg: u32, a: u64, b: u64) -> u64 needs { std.Unsafe, Screens, Call } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let block = Screens.get_long(w, USER_DATA)
+    if block == 0 { return Screens.otherwise(w, msg, a, b) }
+    let x = signed16(b)
+    let y = signed16(b >> 16)
+    let shift: u32 = if a & 4 != 0 { 16 } else { 0 }
+    match msg {
+        0x113 => { Call.tick(peek(block + B_TICK), peek(block + B_OWNER)); return 0 }
+        0x201 => { let _ = Screens.capture(w); put_act(block, 1 + shift, x, y); return 0 }
+        0x202 => { let _ = Screens.end_capture(); put_act(block, 3, x, y); return 0 }
+        0x204 => { put_act(block, 2 + shift, x, y); return 0 }
+        0x200 => { put_act(block, 4 + shift, x, y); return 0 }
+        0x20A => {
+            // The place of the wheel is on the screen, not in the window.
+            let at: [i32; 2] = [x.to_i32(), y.to_i32()]
+            let _ = Screens.to_client(w, mut at)
+            poke_f32(block + B_TURN, (signed16(a >> 16) / 120.0))
+            put_act(block, 5 + shift, at[0].to_f32(), at[1].to_f32())
+            return 0
+        }
+        0x102 => { put_act(block, 6, (a & 127).to_f32(), 0.0); return 0 }
+        // All keys are for us, or a dialog would take Enter and Escape.
+        0x87 => return 4
+        _ => Screens.otherwise(w, msg, a, b)
+    }
+}
+fn signed16(v: u64) -> f32 { let n = (v & 0xFFFF).to_f32(); if n >= 32768.0 { n - 65536.0 } else { n } }

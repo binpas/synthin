@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the outlines of the panel lettering into core/letters.blood, because Blood cannot embed files.
+"""Writes the outlines of the panel lettering into shared/kit/letters.blood, because Blood cannot embed files.
 
 TeX Gyre Heros Condensed (GUST Font License), regular and bold, ASCII. Needs fontTools, and only when
 the lettering changes.
@@ -55,8 +55,8 @@ def table(name, kind, values):
     return f"pub const {name}: [{kind}; {len(values)}] = [\n    " + ",\n    ".join(rows) + ",\n]\n"
 
 
-with open("core/letters.blood", "w") as f:
+with open("shared/kit/letters.blood", "w") as f:
     f.write("/// Outlines of TeX Gyre Heros Condensed (GUST Font License). Made by tools/letters.py: do not edit.\n")
-    f.write("/// 95 letters from the space on, regular and then bold, in thousandths of the size, y upward.\nnamespace synthin\n\n")
+    f.write("/// 95 letters from the space on, regular and then bold, in thousandths of the size, y upward.\nnamespace kit\n\n")
     f.write(table("LETTER_POINTS", "i16", points) + table("LETTER_STARTS", "u32", starts) + table("LETTER_WIDTHS", "u32", widths))
 print(len(points), "numbers")

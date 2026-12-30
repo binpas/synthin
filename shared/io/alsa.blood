@@ -1,0 +1,179 @@
+/// MIDI on Linux: the ALSA sequencer.
+namespace kit.io
+
+pub const PUSH_CLIENT: str = "Ableton Push 2"
+priv const CAN_READ: u32 = 0x21
+priv const CAN_WRITE: u32 = 0x42
+priv const NO_EXPORT: u32 = 0x80
+priv const KERNEL: i32 = 2
+
+/// A port of another program or device.
+@derive(Copy, Eq) struct Address { client: i32, port: i32 }
+struct Found { at: Address, client: str, port: str, caps: u32, device: bool }
+
+fn all_ports(seq: u64) -> Vec<Found> needs { Os } {
+    if !(std.os.target() is .Linux) { return [] }
+    let out: Vec<Found> = []
+    let own = Os.seq_id(seq)
+    let c: u64 = 0
+    let p: u64 = 0
+    if Os.client_info(mut c) < 0 { return out }
+    if Os.port_info(mut p) < 0 { Os.client_info_free(c); return out }
+    Os.client_info_set(c, -1)
+    while Os.next_client(seq, c) >= 0 {
+        let id = Os.client_info_id(c)
+        if id == own || id == 0 { continue }
+        let name = Os.client_info_name(c).to_str() ?? ""
+        Os.port_info_client(p, id)
+        Os.port_info_set(p, -1)
+        while Os.next_port(seq, p) >= 0 {
+            // Client 14 is "Midi Through", which is not a device.
+            out.push(Found { at: Address { client: id, port: Os.port_info_id(p) }, client: name.clone(), port: Os.port_info_name(p).to_str() ?? "", caps: Os.port_info_caps(p), device: Os.client_info_kind(c) == KERNEL && id != 14 })
+        }
+    }
+    Os.port_info_free(p)
+    Os.client_info_free(c)
+    out
+}
+
+/// Reads MIDI from every device until the synth stops. Other programs can connect to the port too.
+fn alsa_hear(b: kit.Board) needs { Os, std.Unsafe } {
+    if !(std.os.target() is .Linux) { return }
+    let seq: u64 = 0
+    // Both directions, without waiting.
+    if Os.seq_open(mut seq, c"default", 3, 1) < 0 { return }
+    defer Os.seq_close(seq)
+    provide { std.mem.Arena } { let _ = Os.seq_name(seq, std.ffi.CStr.from_str(b.model.name) ?? c"") }
+    let input = Os.seq_port(seq, c"MIDI in", CAN_WRITE, 0x100402)
+    let pads = Os.seq_port(seq, c"Push 2 in", CAN_WRITE | NO_EXPORT, 0x100000)
+    // The system tells here when a device comes or goes.
+    let _ = Os.seq_connect_from(seq, input, 0, 1)
+    let joined: Vec<Address> = []
+    let push = false
+    let stale = true
+    let held: [u32; 64] = [255; 64]
+    let fds: [PollFd; 4] = [PollFd {}; 4]
+    while b.word(.Running) == 1 {
+        let wanted = b.word(.PushWanted) == 1
+        if stale || wanted != push {
+            push = wanted
+            stale = false
+            if !connect(seq, input, pads, push, mut joined, b) { drop_pads(b, mut held) }
+        }
+        let n = Os.seq_fds(seq, mut fds, 4, 1)
+        let _ = Os.poll(mut fds, n.to_u64(), 60)
+        let ev: u64 = 0
+        loop {
+            let got = Os.seq_input(seq, mut ev)
+            // -28: messages were lost, but more can wait behind them.
+            if got == -28 { continue }
+            if got < 0 || ev == 0 { break }
+            let kind = byte(ev, 0)
+            if kind >= 60 && kind <= 65 { stale = true; continue }
+            if kind == 130 && byte(ev, 15).to_i32() == pads { if left_user_mode(ev) { b.set_word(.PushTaken, 1) }; continue }
+            if message(ev, kind) is .Some(m) {
+                b.set_word(.MidiSeen, 1)
+                if byte(ev, 15).to_i32() == pads { play_pads(b, m, mut held) } else { let _ = b.send(.Midi, m) }
+            }
+        }
+    }
+    drop_pads(b, mut held)
+}
+/// Whether the Push reports a mode other than the user mode: F0 00 21 1D 01 01 0A mode F7.
+fn left_user_mode(ev: u64) -> bool needs { std.Unsafe } {
+    if word(ev, 16) != 9 { return false }
+    let at: u64 = 0
+    for i in 0..8u64 { at |= byte(ev, 20 + i).to_u64() << (i * 8) }
+    at != 0 && byte(at, 1) == 0 && byte(at, 2) == 0x21 && byte(at, 3) == 0x1D && byte(at, 6) == 0x0A && byte(at, 7) != 1
+}
+/// A sequencer event as a MIDI message.
+fn message(ev: u64, kind: u32) -> Option<u32> needs { std.Unsafe } {
+    let channel = byte(ev, 16) & 15
+    match kind {
+        6 => .Some(kit.midi(0x90 | channel, byte(ev, 17), byte(ev, 18)))
+        7 => .Some(kit.midi(0x80 | channel, byte(ev, 17), byte(ev, 18)))
+        8 => .Some(kit.midi(0xA0 | channel, byte(ev, 17), byte(ev, 18)))
+        10 => .Some(kit.midi(0xB0 | channel, word(ev, 20).to_u32() & 127, word(ev, 24).to_u32() & 127))
+        12 => .Some(kit.midi(0xD0 | channel, word(ev, 24).to_u32() & 127, 0))
+        13 => {
+            let v = std.num.clamp(word(ev, 24) + 8192, 0, 16383).to_u32()
+            .Some(kit.midi(0xE0 | channel, v & 127, v >> 7))
+        }
+        _ => .None
+    }
+}
+/// Connects what is new. True when the pads of a Push play.
+fn connect(seq: u64, input: i32, pads: i32, push: bool, mut joined: Vec<Address>, b: kit.Board) -> bool needs { Os } {
+    if !(std.os.target() is .Linux) { return false }
+    let playing = false
+    let count: u32 = 0
+    let now: Vec<Address> = []
+    for p in all_ports(seq) {
+        if !p.device || p.caps & CAN_READ != CAN_READ { continue }
+        let mine = p.client == PUSH_CLIENT
+        if mine {
+            playing = push
+            if push { let _ = Os.seq_connect_from(seq, pads, p.at.client, p.at.port) } else { let _ = Os.seq_disconnect_from(seq, pads, p.at.client, p.at.port) }
+            continue
+        }
+        // Inside a host, only the Push is ours: the host brings the other devices.
+        if b.word(.DevicesWanted) == 0 { continue }
+        count += 1
+        now.push(p.at)
+        if !joined.contains(p.at) { let _ = Os.seq_connect_from(seq, input, p.at.client, p.at.port) }
+    }
+    // A keyboard that is unplugged with keys down never lets them go.
+    let lost = false
+    for old in joined { if !now.contains(old) { lost = true } }
+    if lost { let _ = b.send(.Midi, kit.midi(0xB0, 123, 0)) }
+    joined = move now
+    b.set_word(.Devices, count)
+    playing
+}
+
+/// Sends one event to a port, now. An address is the client and the port in one number.
+fn alsa_event(hub: Hub, to: u64, mut ev: [u8; 28]) -> bool needs { Os } {
+    if !(std.os.target() is .Linux) { return false }
+    // Queue 253: send now.
+    ev[3] = 253
+    ev[13] = hub.port.to_u8()
+    ev[14] = ((to >> 32) & 255).to_u8()
+    ev[15] = (to & 255).to_u8()
+    Os.seq_output(hub.seq, mut ev) >= 0
+}
+fn alsa_short(hub: Hub, to: u64, status: u32, n: u32, v: u32) -> bool needs { Os } {
+    if !(std.os.target() is .Linux) { return false }
+    let ev: [u8; 28] = [0; 28]
+    if status == 0x90 { ev[0] = 6; ev[17] = n.to_u8(); ev[18] = v.to_u8() } else { ev[0] = 10; ev[20] = n.to_u8(); ev[24] = v.to_u8() }
+    alsa_event(hub, to, mut ev)
+}
+fn alsa_long(hub: Hub, to: u64, body: [u8]) -> bool needs { Os, std.Unsafe } {
+    if !(std.os.target() is .Linux) { return false }
+    let mem = std.ffi.MutPtr.from_raw<u8>(hub.buffer)
+    for i in 0..body.len() { mem.write_at(i, body[i]) }
+    let ev: [u8; 28] = [0; 28]
+    ev[0] = 130
+    ev[1] = 4
+    ev[16] = body.len().to_u8()
+    for i in 0..8u64 { ev[20 + i] = ((hub.buffer >> (i * 8)) & 255).to_u8() }
+    alsa_event(hub, to, mut ev)
+}
+fn alsa_hub(name: str) -> Option<Hub> needs { Os } {
+    if !(std.os.target() is .Linux) { return .None }
+    let seq: u64 = 0
+    if Os.seq_open(mut seq, c"default", 3, 1) < 0 { return .None }
+    provide { std.mem.Arena } { let _ = Os.seq_name(seq, std.ffi.CStr.from_str(name) ?? c"") }
+    .Some(Hub { seq, port: Os.seq_port(seq, c"lights", CAN_READ | NO_EXPORT, 0x100000), buffer: Os.calloc(64, 1) })
+}
+fn alsa_find(hub: Hub, name: str) -> Option<u64> needs { Os } {
+    if !(std.os.target() is .Linux) { return .None }
+    for p in all_ports(hub.seq) { if p.device && p.client == PUSH_CLIENT && p.port == name && p.caps & CAN_WRITE == CAN_WRITE { return .Some((p.at.client.to_u32().to_u64() << 32) | p.at.port.to_u32().to_u64()) } }
+    .None
+}
+/// The kernel opens the output of a device only for a port that is connected to it.
+fn alsa_link(hub: Hub, to: u64, on: bool) needs { Os } {
+    if !(std.os.target() is .Linux) { return }
+    let client = (to >> 32).to_u32().to_i32()
+    let port = (to & 0xFFFFFFFF).to_u32().to_i32()
+    let _ = if on { Os.seq_connect_to(hub.seq, hub.port, client, port) } else { Os.seq_disconnect_to(hub.seq, hub.port, client, port) }
+}

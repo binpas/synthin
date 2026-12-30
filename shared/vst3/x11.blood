@@ -1,0 +1,73 @@
+/// The window of a plugin on Linux: X11.
+namespace kit.vst3
+
+fn x_open(parent: u64, w: u32, h: u32) -> Option<Window> needs { Screens } {
+    if !(std.os.target() is .Linux) { return .None }
+    let display = Screens.open(0)
+    if display == 0 { return .None }
+    let screen = Screens.screen(display)
+    let visual = Screens.visual(display, screen)
+    let depth = Screens.depth(display, screen)
+    let looks: [u64; 14] = [0; 14]
+    // Keys, buttons, motion and exposure.
+    looks[9] = 0x804F
+    looks[12] = Screens.colormap(display, Screens.root(display, screen), visual, 0)
+    let window = Screens.create_window(display, parent, 0, 0, w, h, 0, depth, 1, visual, 0x280A, looks)
+    // Tells an XEmbed host that the window wants to be shown.
+    let info = Screens.atom(display, c"_XEMBED_INFO", 0)
+    let _ = Screens.set_property(display, window, info, info, 32, 0, [0, 1], 2)
+    let _ = Screens.map(display, window)
+    let _ = Screens.sync(display, 0)
+    .Some(Window { display, window, gc: Screens.create_gc(display, window, 0, 0), visual, depth: depth.to_u32() })
+}
+fn x_close(w: Window) needs { Screens } {
+    if !(std.os.target() is .Linux) { return }
+    // The image frees its pixels.
+    if w.image != 0 { let _ = Screens.destroy_image(w.image) }
+    let _ = Screens.free_gc(w.display, w.gc)
+    let _ = Screens.destroy_window(w.display, w.window)
+    let _ = Screens.close(w.display)
+}
+fn x_next(w: Window) -> Option<Act> needs { Screens } {
+    if !(std.os.target() is .Linux) { return .None }
+    let ev: [u64; 24] = [0; 24]
+    while Screens.pending(w.display) > 0 {
+        let _ = Screens.next(w.display, mut ev)
+        let x = (ev[8] & 0xFFFFFFFF).to_u32().to_i32().to_f32()
+        let y = (ev[8] >> 32).to_u32().to_i32().to_f32()
+        let fine = ev[10] & 1 != 0
+        let button = ev[10] >> 32
+        match ev[0] & 0xFFFFFFFF {
+            2 => {
+                let text: [u8; 8] = [0; 8]
+                let key: u64 = 0
+                if Screens.lookup(mut ev, mut text, 8, mut key, 0) == 1 { return .Some(.Letter(text[0])) }
+            }
+            4 => match button {
+                1 => return .Some(.Down { x, y, button: .Left, fine })
+                3 => return .Some(.Down { x, y, button: .Right, fine })
+                4 => return .Some(.Wheel { x, y, turn: 1.0, fine })
+                5 => return .Some(.Wheel { x, y, turn: -1.0, fine })
+                _ => {}
+            }
+            5 => if button == 1 { return .Some(.Up) }
+            6 => return .Some(.Move { x, y, fine })
+            _ => {}
+        }
+    }
+    .None
+}
+fn x_show(mut w: Window, pic: kit.Canvas, x: i32, y: i32) needs { Screens, Mem } {
+    if !(std.os.target() is .Linux) { return }
+    if w.image == 0 || w.w != pic.w || w.h != pic.h {
+        if w.image != 0 { let _ = Screens.destroy_image(w.image) }
+        w.w = pic.w
+        w.h = pic.h
+        w.pixels = Mem.calloc(pic.w * pic.h, 4)
+        w.image = Screens.create_image(w.display, w.visual, w.depth, 2, 0, w.pixels, pic.w.to_u32(), pic.h.to_u32(), 32, (pic.w * 4).to_i32())
+    }
+    if w.image == 0 || w.pixels == 0 { return }
+    let _ = Mem.put_pixels(w.pixels, pic.px, pic.w * pic.h * 4)
+    let _ = Screens.put_image(w.display, w.window, w.gc, w.image, 0, 0, x, y, pic.w.to_u32(), pic.h.to_u32())
+    let _ = Screens.sync(w.display, 0)
+}

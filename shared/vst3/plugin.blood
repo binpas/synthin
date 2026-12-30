@@ -1,0 +1,564 @@
+/// A synth as a VST3 component. One object is both the processor and the controller, so the two share one
+/// board and need no messages. Functions that touch the voices or the face have a type for each synth, and
+/// C can only call functions without one: those have their `@c_fn` in the package of the synth, and it
+/// hands them over as `Roots`.
+namespace kit.vst3
+
+priv const VERSION: str = "0.1.0"
+
+// Faces of the component.
+priv const F_COMPONENT: u64 = 0
+priv const F_PROCESSOR: u64 = 1
+priv const F_CONTROLLER: u64 = 2
+priv const F_MAPPING: u64 = 3
+priv const F_NEEDS: u64 = 4
+// After the count of owners: the handles of our two boxes and the component handler of the host.
+priv const SOUND: u64 = 136
+priv const DESK: u64 = 144
+pub const HANDLER: u64 = 152
+/// The functions of the synth, in the order of `Roots`, and the size of its panel.
+pub const ROOTS: u64 = 168
+pub const PANEL_SIZE: u64 = 248
+priv const TABLES: u64 = 256
+priv const PLUGIN_SIZE: u64 = 1024
+
+/// Addresses of the functions that each synth has for itself.
+@derive(Copy) pub struct Roots { create: u64, close_sound: u64, activate: u64, setup: u64, process: u64, close_editor: u64, attached: u64, resized: u64, timer: u64 }
+fn Roots.list(r: Roots) -> [u64; 9] { [r.create, r.close_sound, r.activate, r.setup, r.process, r.close_editor, r.attached, r.resized, r.timer] }
+priv const R_CREATE: u64 = 0
+priv const R_CLOSE_SOUND: u64 = 1
+priv const R_ACTIVATE: u64 = 2
+priv const R_SETUP: u64 = 3
+priv const R_PROCESS: u64 = 4
+pub const R_CLOSE_EDITOR: u64 = 5
+pub const R_ATTACHED: u64 = 6
+pub const R_RESIZED: u64 = 7
+pub const R_TIMER: u64 = 8
+pub fn root(o: u64, n: u64) -> u64 needs { std.Unsafe } { peek(o + ROOTS + n * 8) }
+
+/// MIDI controllers arrive as hidden parameters: 130 for each of 16 channels, from this number on.
+priv const CC_FIRST: u32 = 4096
+priv const CC_EACH: u32 = 130
+
+/// What the audio thread owns.
+pub linear struct Sound<V> { engine: kit.Engine<V>, board: std.sync.Shared<kit.Board>, left: Vec<f32>, right: Vec<f32>, queue: Vec<u64> }
+/// What the other threads use.
+linear struct Desk { board: std.sync.Shared<kit.Board> }
+priv const DESK_KEY: std.hot.BoxKey<Desk> = std.hot.box_key<Desk>()
+fn Sound.close<V: kit.Voices>(move s: Sound<V>) { let Sound { board, .. } = move s; std.sync.Shared.release(move board) }
+fn Desk.close(move d: Desk) { let Desk { board } = move d; std.sync.Shared.release(move board) }
+
+/// The board of a plugin, with a share of its own. Waits when another thread holds the desk.
+pub fn board_of(o: u64) -> Option<std.sync.Shared<kit.Board>> needs { std.Unsafe } {
+    let h = peek(o + DESK)
+    for _ in 0..200000u64 {
+        match std.hot.try_box_lease<Desk>(h, DESK_KEY) {
+            .Claimed { value: pair } => {
+                let (lease, d) = move pair
+                let share = d.board.share()
+                std.hot.box_restore(move lease, move d)
+                return .Some(move share)
+            }
+            .Busy => {}
+            .Invalid => return .None
+        }
+    }
+    .None
+}
+
+pub extern service Own {
+    @c_symbol("syn_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("syn_retain") fn retain() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("syn_release") fn release() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("syn_fine") fn fine() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("syn_missing") fn missing() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("syn_zero") fn zero() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("syn_bus_count") fn bus_count() -> std.ffi.CFn<fn(u64, i32, i32) -> i32>
+    @c_symbol("syn_bus_info") fn bus_info() -> std.ffi.CFn<fn(u64, i32, i32, i32, u64) -> i32>
+    @c_symbol("syn_activate_bus") fn activate_bus() -> std.ffi.CFn<fn(u64, i32, i32, i32, u8) -> i32>
+    @c_symbol("syn_set_state") fn set_state() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("syn_get_state") fn get_state() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("syn_set_buses") fn set_buses() -> std.ffi.CFn<fn(u64, u64, i32, u64, i32) -> i32>
+    @c_symbol("syn_get_bus") fn get_bus() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> i32>
+    @c_symbol("syn_sample_size") fn sample_size() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("syn_tail") fn tail() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("syn_param_count") fn param_count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("syn_param_info") fn param_info() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("syn_param_text") fn param_text() -> std.ffi.CFn<fn(u64, u32, f64, u64) -> i32>
+    @c_symbol("syn_param_parse") fn param_parse() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("syn_to_plain") fn to_plain() -> std.ffi.CFn<fn(u64, u32, f64) -> f64>
+    @c_symbol("syn_to_normal") fn to_normal() -> std.ffi.CFn<fn(u64, u32, f64) -> f64>
+    @c_symbol("syn_get_param") fn get_param() -> std.ffi.CFn<fn(u64, u32) -> f64>
+    @c_symbol("syn_set_param") fn set_param() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+    @c_symbol("syn_set_handler") fn set_handler() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("syn_create_view") fn create_view() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("syn_midi_map") fn midi_map() -> std.ffi.CFn<fn(u64, i32, i16, i16, u64) -> i32>
+}
+
+/// Makes a plugin for the host, and answers with the interface that it asks for.
+pub fn on_create<V: kit.Voices + std.Storable + std.Portable>(shop: u64, class: u64, iid: u64, out: u64, move board: kit.Board, move engine: kit.Engine<V>) -> i32 needs { std.Unsafe, Mem, Own, Call } {
+    if class == 0 || iid == 0 || out == 0 { return BAD_ARGUMENT }
+    poke(out, 0)
+    if Iid.at(class) != Iid.at(whole(shop) + SHOP_CLASS) { return NO_INTERFACE }
+    let o = Mem.calloc(1, PLUGIN_SIZE)
+    if o == 0 { return NO }
+    let shared = std.sync.Shared.new(move board)
+    shared.with { b => kit.load_factory(b, b.model.first); for i in 0..b.count { let _ = b.take_touched(i) } }
+    let room = 1024u64
+    let sound = Sound { engine, board: shared.share(), left: kit.zeros(room), right: kit.zeros(room), queue: Vec.with_capacity(2048) }
+    poke(o + SOUND, match std.hot.try_box_new_shared<Sound<V>>(move sound) { .Ok(h) => h, .Err(back) => { Sound.close(move back); 0 } })
+    poke(o + DESK, match std.hot.try_box_new_shared<Desk>(move Desk { board: shared }) { .Ok(h) => h, .Err(back) => { Desk.close(move back); 0 } })
+    for i in 0..9u64 { poke(o + ROOTS + i * 8, peek(whole(shop) + SHOP_ROOTS + i * 8)) }
+    poke(o + PANEL_SIZE, peek(whole(shop) + SHOP_SIZE))
+    furnish_plugin(o)
+    let r = query(o, iid, out)
+    // The caller owns it now, or nobody does.
+    release_plugin(o)
+    r
+}
+fn furnish_plugin(o: u64) needs { std.Unsafe, Own } {
+    first_owner(o)
+    let q = Own.query().raw()
+    let r = Own.retain().raw()
+    let l = Own.release().raw()
+    let fine = Own.fine().raw()
+    let missing = Own.missing().raw()
+    let zero = Own.zero().raw()
+    furnish(o, F_COMPONENT, o + TABLES, [q, r, l, fine, fine, missing, fine, Own.bus_count().raw(), Own.bus_info().raw(), missing, Own.activate_bus().raw(), root(o, R_ACTIVATE), Own.set_state().raw(), Own.get_state().raw()])
+    furnish(o, F_PROCESSOR, o + TABLES + 160, [q, r, l, Own.set_buses().raw(), Own.get_bus().raw(), Own.sample_size().raw(), zero, root(o, R_SETUP), fine, root(o, R_PROCESS), Own.tail().raw()])
+    furnish(o, F_CONTROLLER, o + TABLES + 320, [q, r, l, fine, fine, Own.set_state().raw(), fine, fine, Own.param_count().raw(), Own.param_info().raw(), Own.param_text().raw(), Own.param_parse().raw(), Own.to_plain().raw(), Own.to_normal().raw(), Own.get_param().raw(), Own.set_param().raw(), Own.set_handler().raw(), Own.create_view().raw()])
+    furnish(o, F_MAPPING, o + TABLES + 480, [q, r, l, Own.midi_map().raw()])
+    furnish(o, F_NEEDS, o + TABLES + 520, [q, r, l, zero])
+}
+
+@c_fn("syn_query") pub fn on_query(face: u64, iid: u64, out: u64) -> i32 { provide { std.Unsafe } { if iid == 0 || out == 0 { BAD_ARGUMENT } else { query(whole(face), iid, out) } } }
+fn query(o: u64, iid: u64, out: u64) -> i32 needs { std.Unsafe } {
+    let want = Iid.at(iid)
+    let found: Option<u64> = if want == UNKNOWN || want == PLUGIN_BASE || want == COMPONENT { .Some(F_COMPONENT) } else if want == PROCESSOR { .Some(F_PROCESSOR) } else if want == CONTROLLER { .Some(F_CONTROLLER) } else if want == MIDI_MAPPING { .Some(F_MAPPING) } else if want == CONTEXT_NEEDS { .Some(F_NEEDS) } else { .None }
+    let .Some(f) = found else { poke(out, 0); return NO_INTERFACE }
+    let _ = retain(o)
+    poke(out, o + f * 16)
+    OK
+}
+@c_fn("syn_retain") pub fn on_retain(face: u64) -> u32 { provide { std.Unsafe } { retain(whole(face)) } }
+@c_fn("syn_release") pub fn on_release(face: u64) -> u32 {
+    provide { std.Unsafe } { provide { Mem, Call } {
+        let o = whole(face)
+        let left = let_go(o)
+        if left == 0 { destroy(o) }
+        left
+    } }
+}
+/// For an editor that keeps its plugin alive.
+pub fn release_plugin(o: u64) needs { std.Unsafe, Mem, Call } { if let_go(o) == 0 { destroy(o) } }
+pub fn close_sound<V: kit.Voices + std.Storable + std.Portable>(h: u64) { if std.hot.try_box_into_inner<Sound<V>>(h) is .Some(s) { Sound.close(move s) } }
+fn destroy(o: u64) needs { std.Unsafe, Mem, Call } {
+    release_theirs(peek(o + HANDLER))
+    Call.close(root(o, R_CLOSE_SOUND), peek(o + SOUND))
+    if std.hot.try_box_into_inner<Desk>(peek(o + DESK)) is .Some(d) { Desk.close(move d) }
+    Mem.free(o)
+}
+@c_fn("syn_fine") pub fn on_fine(face: u64) -> i32 { OK }
+@c_fn("syn_missing") pub fn on_missing(face: u64) -> i32 { NOT_THERE }
+@c_fn("syn_zero") pub fn on_zero(face: u64) -> u32 { 0 }
+
+// Buses: one for notes in, one stereo bus out.
+@c_fn("syn_bus_count") pub fn on_bus_count(face: u64, media: i32, direction: i32) -> i32 { if (media == 0 && direction == 1) || (media == 1 && direction == 0) { 1 } else { 0 } }
+@c_fn("syn_bus_info") pub fn on_bus_info(face: u64, media: i32, direction: i32, index: i32, out: u64) -> i32 {
+    if out == 0 || index != 0 || on_bus_count(face, media, direction) == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } {
+        poke32(out, media)
+        poke32(out + 4, direction)
+        poke32(out + 8, if media == 0 { 2 } else { 16 })
+        put_wide(out + 12, if media == 0 { "Output" } else { "MIDI" })
+        poke32(out + 268, 0)
+        poke32(out + 272, 1)
+    }
+    OK
+}
+@c_fn("syn_activate_bus") pub fn on_activate_bus(face: u64, media: i32, direction: i32, index: i32, on: u8) -> i32 { if index == 0 && on_bus_count(face, media, direction) == 1 { OK } else { BAD_ARGUMENT } }
+@c_fn("syn_set_buses") pub fn on_set_buses(face: u64, inputs: u64, ins: i32, outputs: u64, outs: i32) -> i32 {
+    if ins != 0 || outs != 1 || outputs == 0 { return NO }
+    provide { std.Unsafe } { if peek(outputs) == 3 { OK } else { NO } }
+}
+@c_fn("syn_get_bus") pub fn on_get_bus(face: u64, direction: i32, index: i32, out: u64) -> i32 {
+    if direction != 1 || index != 0 || out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } { poke(out, 3) }
+    OK
+}
+@c_fn("syn_sample_size") pub fn on_sample_size(face: u64, size: i32) -> i32 { if size == 0 { OK } else { NO } }
+/// The room can ring for a long time: "infinite" keeps the host from cutting it.
+@c_fn("syn_tail") pub fn on_tail(face: u64) -> u32 { 0xFFFFFFFF }
+
+pub fn on_setup<V: kit.Voices + std.Storable + std.Portable>(face: u64, key: std.hot.BoxKey<Sound<V>>, setup: u64) -> i32 needs { std.Unsafe } {
+    if setup == 0 { return BAD_ARGUMENT }
+    let rate = peek_f64(setup + 16).to_f32()
+    match std.hot.try_box_lease<Sound<V>>(peek(whole(face) + SOUND), key) {
+        .Claimed { value: pair } => {
+            let (lease, s) = move pair
+            if s.engine.rate != rate { s.engine = s.engine.at_rate(rate) }
+            std.hot.box_restore(move lease, move s)
+            OK
+        }
+        .Busy | .Invalid => NO
+    }
+}
+pub fn on_set_active<V: kit.Voices + std.Storable + std.Portable>(face: u64, key: std.hot.BoxKey<Sound<V>>, on: u8) -> i32 needs { std.Unsafe } {
+    match std.hot.try_box_lease<Sound<V>>(peek(whole(face) + SOUND), key) {
+        .Claimed { value: pair } => {
+            let (lease, s) = move pair
+            if on == 0 { s.engine.release_all() }
+            std.hot.box_restore(move lease, move s)
+        }
+        .Busy | .Invalid => {}
+    }
+    OK
+}
+
+/// A message with its place in the block, so that a plain sort puts messages in order.
+fn Sound.note<V: kit.Voices>(mut s: Sound<V>, offset: i32, msg: u32) {
+    let at = std.num.max(offset, 0).to_u64()
+    if s.queue.len() < 2047 { s.queue.push((at << 40) | (s.queue.len() << 24) | msg.to_u64()) }
+}
+/// Reads the controls and the MIDI controllers that the host moved.
+fn Sound.changes<V: kit.Voices>(mut s: Sound<V>, b: kit.Board, list: u64) needs { std.Unsafe, Call } {
+    for i in 0..Call.count(slot(list, 3), list) {
+        let q = Call.pointer(slot(list, 4), list, i)
+        if q == 0 { continue }
+        let id = Call.id(slot(q, 3), q)
+        let points = Call.count(slot(q, 4), q)
+        let offset: i32 = 0
+        let value: f64 = 0.0
+        if id.to_u64() < b.count {
+            // The engine glides to the last point of the block.
+            if points > 0 && Call.point(slot(q, 5), q, points - 1, mut offset, mut value) == 0 { b.set_param(id.to_u64(), value.to_f32()) }
+            continue
+        }
+        if id < CC_FIRST || id >= CC_FIRST + 16 * CC_EACH { continue }
+        let channel = (id - CC_FIRST) / CC_EACH
+        let cc = (id - CC_FIRST) % CC_EACH
+        for k in 0..points {
+            if Call.point(slot(q, 5), q, k, mut offset, mut value) != 0 { continue }
+            let v = std.f64.clamp(value, 0.0, 1.0)
+            let seven = std.f64.round(v * 127.0).to_u32()
+            let bend = std.f64.round(v * 16383.0).to_u32()
+            s.note(offset, if cc < 128 { kit.midi(0xB0 | channel, cc, seven) } else if cc == 128 { kit.midi(0xD0 | channel, seven, 0) } else { kit.midi(0xE0 | channel, bend & 127, bend >> 7) })
+        }
+    }
+}
+fn Sound.events<V: kit.Voices>(mut s: Sound<V>, list: u64) needs { std.Unsafe, Call } {
+    for i in 0..Call.count(slot(list, 3), list) {
+        let e: [u64; 8] = [0; 8]
+        if Call.event(slot(list, 4), list, i, mut e) != 0 { continue }
+        let offset = (e[0] >> 32).to_u32().to_i32()
+        let channel = (e[3] & 15).to_u32()
+        let pitch = ((e[3] >> 16) & 127).to_u32()
+        let second = std.f32.from_bits((e[3] >> 32).to_u32())
+        match e[2] >> 16 & 0xFFFF {
+            0 => {
+                let force = std.f32.from_bits((e[4] & 0xFFFFFFFF).to_u32())
+                // Velocity 0 would mean the end of a note.
+                s.note(offset, kit.midi(0x90 | channel, pitch, std.num.max(level7(force), 1)))
+            }
+            1 => s.note(offset, kit.midi(0x80 | channel, pitch, level7(second)))
+            3 => s.note(offset, kit.midi(0xA0 | channel, pitch, level7(second)))
+            _ => {}
+        }
+    }
+}
+fn level7(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 127.0).to_u32() }
+/// Tells the host which controls moved by a controller, a preset or the Push.
+fn report(b: kit.Board, list: u64) needs { std.Unsafe, Call } {
+    for i in 0..b.count {
+        if !b.take_touched(i) { continue }
+        let index: i32 = 0
+        let id = i.to_u32()
+        let q = Call.add_queue(slot(list, 5), list, mut id, mut index)
+        if q != 0 { let _ = Call.add_point(slot(q, 6), q, 0, b.param(i).to_f64(), mut index) }
+    }
+}
+
+pub fn on_process<V: kit.Voices + std.Storable + std.Portable>(face: u64, key: std.hot.BoxKey<Sound<V>>, data: u64) -> i32 needs { std.Unsafe, Call } {
+    if data == 0 { return BAD_ARGUMENT }
+    match std.hot.try_box_lease<Sound<V>>(peek(whole(face) + SOUND), key) {
+        .Claimed { value: pair } => {
+            let (lease, s) = move pair
+            let board = s.board.share()
+            board.with { b => s.process(b, data) }
+            std.sync.Shared.release(move board)
+            std.hot.box_restore(move lease, move s)
+            OK
+        }
+        .Busy | .Invalid => NO
+    }
+}
+fn Sound.process<V: kit.Voices>(mut s: Sound<V>, b: kit.Board, data: u64) needs { std.Unsafe, Call } {
+    let frames = std.num.max(peek32(data + 8), 0).to_u64()
+    let changes = peek(data + 40)
+    let events = peek(data + 56)
+    s.queue.clear()
+    if changes != 0 { s.changes(b, changes) }
+    if events != 0 { s.events(events) }
+    s.queue.sort()
+    s.engine.listen(b)
+    let has_out = peek32(data + 16) > 0 && peek(data + 32) != 0 && peek32(data + 4) == 0
+    let bus = if has_out { peek(data + 32) } else { 0 }
+    let channels = if bus != 0 && peek(bus + 16) != 0 { std.num.min(peek32(bus), 2).to_u64() } else { 0 }
+    let next: u64 = 0
+    let done: u64 = 0
+    while done < frames {
+        while next < s.queue.len() && s.queue[next] >> 40 <= done { s.engine.midi(b, (s.queue[next] & 0xFFFFFF).to_u32()); next += 1 }
+        let goal = if next < s.queue.len() { std.num.min(s.queue[next] >> 40, frames) } else { frames }
+        let n = std.num.min(goal - done, s.left.len())
+        s.engine.render(b, mut s.left.items.slice_mut(0, n), mut s.right.items.slice_mut(0, n))
+        for c in 0..channels {
+            let at = peek(peek(bus + 16) + c * 8)
+            if at == 0 { continue }
+            let to = std.ffi.MutPtr.from_raw<f32>(at + done * 4)
+            for i in 0..n { to.write_at(i, if c == 0 { s.left[i] } else { s.right[i] }) }
+        }
+        done += n
+    }
+    // A block without frames still carries changes.
+    while next < s.queue.len() { s.engine.midi(b, (s.queue[next] & 0xFFFFFF).to_u32()); next += 1 }
+    if bus != 0 { poke(bus + 8, 0) }
+    let out = peek(data + 48)
+    if out != 0 { report(b, out) }
+}
+
+@c_fn("syn_set_state") pub fn on_set_state(face: u64, stream: u64) -> i32 {
+    if stream == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } { provide { Call } {
+        let text = std.bytes.Bytes.new()
+        let part: [u8; 1024] = [0; 1024]
+        loop {
+            let got: i32 = 0
+            if Call.read(slot(stream, 3), stream, mut part, 1024, mut got) != 0 || got <= 0 || text.len() > 1000000 { break }
+            text.push_bytes(part[0..std.num.min(got, 1024).to_u64()])
+        }
+        let words = text.to_str() ?? ""
+        let .Some(board) = board_of(whole(face)) else { return NO }
+        let ours = board.with { b => words.starts_with("${b.model.name} ") }
+        if !ours { std.sync.Shared.release(move board); return NO }
+        board.with { b => kit.load_text(b, words, false) }
+        std.sync.Shared.release(move board)
+        OK
+    } }
+}
+@c_fn("syn_get_state") pub fn on_get_state(face: u64, stream: u64) -> i32 {
+    if stream == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } { provide { Call } {
+        let .Some(board) = board_of(whole(face)) else { return NO }
+        let text = board.with { b => kit.save_text(b, true) }
+        std.sync.Shared.release(move board)
+        let put: i32 = 0
+        if Call.write(slot(stream, 4), stream, text, text.len().to_i32(), mut put) == 0 { OK } else { NO }
+    } }
+}
+
+/// Does something with the board of a plugin. `otherwise` is the answer when there is none.
+@inline fn with_board<R>(face: u64, move otherwise: R, f: kit.Board -> R) -> R needs { std.Unsafe } {
+    let .Some(board) = board_of(whole(face)) else { return otherwise }
+    let r = board.with { b => f(b) }
+    std.sync.Shared.release(move board)
+    r
+}
+fn count_of(face: u64) -> u64 needs { std.Unsafe } { with_board(face, 0u64) { b => b.count } }
+@inline fn is_midi(id: u32) -> bool { id >= CC_FIRST && id < CC_FIRST + 16 * CC_EACH }
+
+@c_fn("syn_param_count") pub fn on_param_count(face: u64) -> i32 { provide { std.Unsafe } { count_of(face).to_i32() + (16 * CC_EACH).to_i32() } }
+@c_fn("syn_param_info") pub fn on_param_info(face: u64, index: i32, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let count = count_of(face)
+        if out == 0 || index < 0 || index.to_u64() >= count + (16 * CC_EACH).to_u64() { return BAD_ARGUMENT }
+        let i = index.to_u64()
+        poke32(out + 784, 0)
+        if i >= count {
+            let k = (i - count).to_u32()
+            let cc = k % CC_EACH
+            let name = "MIDI ${k / CC_EACH + 1} ${if cc == 128 { "Pressure" } else if cc == 129 { "Bend" } else { "CC $cc" }}"
+            poke32(out, (CC_FIRST + k).to_i32())
+            put_wide(out + 4, name)
+            put_wide(out + 260, name)
+            put_wide(out + 516, "")
+            poke32(out + 772, 0)
+            poke_f64(out + 776, if cc == 129 { 0.5 } else { 0.0 })
+            // Hidden.
+            poke32(out + 788, 16)
+            return OK
+        }
+        let .Some(board) = board_of(whole(face)) else { return NO }
+        let (long, short) = board.with { b => (b.model.long_name(i), b.spec(i).name.clone()) }
+        let (steps, first, named) = board.with { b => (b.spec(i).steps, b.spec(i).initial(), b.spec(i).unit == .Names) }
+        std.sync.Shared.release(move board)
+        poke32(out, index)
+        put_wide(out + 4, long)
+        put_wide(out + 260, short)
+        put_wide(out + 516, "")
+        poke32(out + 772, steps.to_i32())
+        poke_f64(out + 776, first.to_f64())
+        // Automatable, and a list when it has names.
+        poke32(out + 788, if steps > 1 && named { 9 } else { 1 })
+    }
+    OK
+}
+@c_fn("syn_param_text") pub fn on_param_text(face: u64, id: u32, value: f64, out: u64) -> i32 {
+    if out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } {
+        if is_midi(id) { put_wide(out, std.text.fmt_f64_fixed(value * 127.0, 0)); return OK }
+        if id.to_u64() >= count_of(face) { return BAD_ARGUMENT }
+        put_wide(out, with_board(face, "") { b => b.spec(id.to_u64()).reading(value.to_f32()) })
+        OK
+    }
+}
+@c_fn("syn_param_parse") pub fn on_param_parse(face: u64, id: u32, text: u64, out: u64) -> i32 {
+    if text == 0 || out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } {
+        let words = wide(text)
+        if id.to_u64() < count_of(face) {
+            let at = with_board(face, -1.0f32) { b => b.spec(id.to_u64()).understand(words) ?? -1.0 }
+            if at < 0.0 { return NO }
+            poke_f64(out, at.to_f64())
+            return OK
+        }
+        let v = std.num.parse_f64(words) ?? -1.0
+        if v < 0.0 { return NO }
+        poke_f64(out, std.f64.clamp(v / 127.0, 0.0, 1.0))
+        OK
+    }
+}
+@c_fn("syn_to_plain") pub fn on_to_plain(face: u64, id: u32, value: f64) -> f64 { provide { std.Unsafe } { with_board(face, value) { b => if id.to_u64() < b.count { b.spec(id.to_u64()).plain(value.to_f32()).to_f64() } else { value } } } }
+@c_fn("syn_to_normal") pub fn on_to_normal(face: u64, id: u32, value: f64) -> f64 { provide { std.Unsafe } { with_board(face, value) { b => if id.to_u64() < b.count { b.spec(id.to_u64()).position(value.to_f32()).to_f64() } else { value } } } }
+@c_fn("syn_get_param") pub fn on_get_param(face: u64, id: u32) -> f64 {
+    if is_midi(id) { return if (id - CC_FIRST) % CC_EACH == 129 { 0.5 } else { 0.0 } }
+    provide { std.Unsafe } { with_board(face, 0.0f64) { b => if id.to_u64() < b.count { b.param(id.to_u64()).to_f64() } else { 0.0 } } }
+}
+@c_fn("syn_set_param") pub fn on_set_param(face: u64, id: u32, value: f64) -> i32 {
+    if is_midi(id) { return OK }
+    provide { std.Unsafe } { with_board(face, NO) { b => if id.to_u64() < b.count { b.set_param(id.to_u64(), value.to_f32()); OK } else { BAD_ARGUMENT } } }
+}
+@c_fn("syn_set_handler") pub fn on_set_handler(face: u64, handler: u64) -> i32 {
+    provide { std.Unsafe } { provide { Call } {
+        let o = whole(face)
+        if peek(o + HANDLER) == handler { return OK }
+        retain_theirs(handler)
+        release_theirs(peek(o + HANDLER))
+        poke(o + HANDLER, handler)
+        OK
+    } }
+}
+@c_fn("syn_midi_map") pub fn on_midi_map(face: u64, bus: i32, channel: i16, cc: i16, out: u64) -> i32 {
+    if out == 0 || bus != 0 || channel < 0 || channel > 15 || cc < 0 || cc.to_u32() >= CC_EACH { return NO }
+    provide { std.Unsafe } { poke32(out, (CC_FIRST + channel.to_u32() * CC_EACH + cc.to_u32()).to_i32()) }
+    OK
+}
+@c_fn("syn_create_view") pub fn on_create_view(face: u64, name: u64) -> u64 {
+    provide { std.Unsafe } { provide { Mem, Views } {
+        if !same_text(name, "editor") { return 0 }
+        open_view(whole(face))
+    } }
+}
+
+// The factory.
+pub extern service Shop {
+    @c_symbol("syn_shop_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("syn_shop_release") fn release() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("syn_shop_info") fn info() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("syn_shop_count") fn count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("syn_shop_class") fn class() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("syn_shop_class2") fn class2() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+}
+/// In the shop: the class, the functions of the synth, the size of its panel, and its name.
+priv const SHOP_CLASS: u64 = 256
+priv const SHOP_ROOTS: u64 = 272
+priv const SHOP_SIZE: u64 = 344
+priv const SHOP_NAME: u64 = 352
+/// The system's own list of loaded libraries.
+pub extern service Loader {
+    @target(os: "linux") fn about(at: u64, @ptr mut info: [u64]) -> i32 = "dladdr"
+    @target(os: "linux") fn load(path: u64, flags: i32) -> u64 = "dlopen"
+    @target(os: "macos") fn about_mac(at: u64, @ptr mut info: [u64]) -> i32 = "dladdr"
+    @target(os: "macos") fn load_mac(path: u64, flags: i32) -> u64 = "dlopen"
+    @target(os: "windows") fn pin(flags: u32, at: u64, mut module: u64) -> i32 = "GetModuleHandleExW"
+}
+/// Keeps this library in memory until the host ends. Blood's runtime frees the memory of a thread when the thread
+/// ends, also of the host's threads, and some of those end after the host has let go of the plugin.
+fn stay(at: u64) needs { std.Unsafe, Loader } {
+    let info: [u64; 4] = [0; 4]
+    match std.os.target() {
+        .Windows => { let module: u64 = 0; let _ = Loader.pin(5, at, mut module) }
+        .MacOs => { if Loader.about_mac(at, mut info) != 0 { let _ = Loader.load_mac(info[0], 0x92) } }
+        _ => { if Loader.about(at, mut info) != 0 { let _ = Loader.load(info[0], 0x1006) } }
+    }
+}
+
+/// Makes the factory that a host asks first. `w` and `h` are the size of the panel.
+pub fn open_shop(name: str, class: (u64, u64), w: f32, h: f32, roots: Roots) -> u64 needs { std.Unsafe, Mem, Own, Shop, Loader } {
+    let o = Mem.calloc(1, 512)
+    if o == 0 { return 0 }
+    stay(roots.create)
+    first_owner(o)
+    let id = (Iid { high: class.0, low: class.1 }).bytes()
+    let p = std.ffi.MutPtr.from_raw<u8>(o + SHOP_CLASS)
+    for i in 0..16u64 { p.write_at(i, id[i]) }
+    let list = roots.list()
+    for i in 0..9u64 { poke(o + SHOP_ROOTS + i * 8, list[i]) }
+    poke32(o + SHOP_SIZE, w.to_i32())
+    poke32(o + SHOP_SIZE + 4, h.to_i32())
+    put_text(o + SHOP_NAME, name, 64)
+    furnish(o, 0, o + 136, [Shop.query().raw(), Own.retain().raw(), Shop.release().raw(), Shop.info().raw(), Shop.count().raw(), Shop.class().raw(), roots.create, Shop.class2().raw()])
+    o
+}
+@c_fn("syn_shop_query") pub fn on_shop_query(face: u64, iid: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        if iid == 0 || out == 0 { return BAD_ARGUMENT }
+        let want = Iid.at(iid)
+        if want != UNKNOWN && want != FACTORY_1 && want != FACTORY_2 { poke(out, 0); return NO_INTERFACE }
+        let _ = retain(whole(face))
+        poke(out, face)
+        OK
+    }
+}
+@c_fn("syn_shop_release") pub fn on_shop_release(face: u64) -> u32 {
+    provide { std.Unsafe } { provide { Mem } {
+        let left = let_go(whole(face))
+        if left == 0 { Mem.free(whole(face)) }
+        left
+    } }
+}
+@c_fn("syn_shop_info") pub fn on_shop_info(face: u64, out: u64) -> i32 {
+    if out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } {
+        put_text(out, "binpas", 64)
+        put_text(out + 64, "", 256)
+        put_text(out + 320, "", 128)
+        poke32(out + 448, 16)
+    }
+    OK
+}
+@c_fn("syn_shop_count") pub fn on_shop_count(face: u64) -> i32 { 1 }
+fn put_class(shop: u64, out: u64) needs { std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<u8>(out)
+    let from = std.ffi.Ptr.from_raw<u8>(shop)
+    for i in 0..16u64 { to.write_at(i, from.read_at(SHOP_CLASS + i)) }
+    poke32(out + 16, 0x7FFFFFFF)
+    put_text(out + 20, "Audio Module Class", 32)
+    for i in 0..64u64 { to.write_at(52 + i, from.read_at(SHOP_NAME + i)) }
+}
+@c_fn("syn_shop_class") pub fn on_shop_class(face: u64, index: i32, out: u64) -> i32 {
+    if index != 0 || out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } { put_class(whole(face), out) }
+    OK
+}
+@c_fn("syn_shop_class2") pub fn on_shop_class2(face: u64, index: i32, out: u64) -> i32 {
+    if index != 0 || out == 0 { return BAD_ARGUMENT }
+    provide { std.Unsafe } {
+        put_class(whole(face), out)
+        poke32(out + 116, 0)
+        put_text(out + 120, "Instrument|Synth", 128)
+        put_text(out + 248, "binpas", 64)
+        put_text(out + 312, VERSION, 64)
+        put_text(out + 376, "VST 3.7", 64)
+    }
+    OK
+}

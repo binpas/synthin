@@ -1,0 +1,60 @@
+/// Small things that voices are made of. Lane `i` of every vector belongs to key `i`, so the
+/// processor computes eight notes at once.
+namespace kit
+
+/// Samples between two looks at the controls. The sound itself runs at twice the sample rate.
+pub const TICK: u64 = 16
+pub const FINE: u64 = 32
+priv const FINE_STEP: f32 = 0.03125
+
+@inline pub fn all8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline pub fn pick(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+@inline pub fn wrap(p: simd<f32, 8>) -> simd<f32, 8> { pick(p >= all8(1.0), p - all8(1.0), p) }
+
+/// Two to the power `x`, right to a hundredth of a cent.
+@inline pub fn pow2(x: f32) -> f32 {
+    let c = std.f32.clamp(x, -60.0, 60.0)
+    let i = std.f32.floor(c)
+    let f = c - i
+    let m = 1.0 + f * (0.693147181 + f * (0.240226507 + f * (0.0555041087 + f * (0.00961812911 + f * (0.00133335581 + f * 0.000154035304)))))
+    std.f32.from_bits((i.to_i32() + 127).to_u32() << 23) * m
+}
+/// Bends loud signals like a transistor.
+@inline pub fn soften(x: simd<f32, 8>) -> simd<f32, 8> {
+    let c = std.simd.f32x8.clamp(x, -3.0, 3.0)
+    let q = c * c
+    c * (all8(27.0) + q) / (all8(27.0) + all8(9.0) * q)
+}
+@inline pub fn soften1(x: f32) -> f32 {
+    let c = std.f32.clamp(x, -3.0, 3.0)
+    c * (27.0 + c * c) / (27.0 + 9.0 * c * c)
+}
+/// Rounds the edge of a waveform over two samples, which removes most of the aliasing.
+@inline pub fn edge(p: simd<f32, 8>, step: simd<f32, 8>, per_step: simd<f32, 8>) -> simd<f32, 8> {
+    let one = all8(1.0)
+    let a = p * per_step
+    let b = (p - one) * per_step
+    pick(p < step, a + a - a * a - one, pick(p > one - step, b * b + b + b + one, all8(0.0)))
+}
+/// Sine of a phase from 0 to 1.
+@inline pub fn round_wave(p: simd<f32, 8>) -> simd<f32, 8> {
+    // Fold to a quarter wave each side of zero, where a short polynomial is exact enough.
+    let x = pick(p > all8(0.75), p - all8(1.0), pick(p > all8(0.25), all8(0.5) - p, p)) * all8(std.f32.TAU)
+    let q = x * x
+    x * (all8(1.0) + q * (all8(-0.16666667) + q * (all8(0.0083333310) + q * all8(-0.00019840874))))
+}
+/// The warp a filter needs so that its corner lands on `hz`.
+@inline pub fn warp(hz: f32, rate: f32) -> f32 {
+    let x = std.f32.PI * std.f32.clamp(hz, 8.0, rate * 0.225) / rate
+    let q = x * x
+    x * (1.0 + q * (0.33333333 + q * (0.13333333 + q * 0.053968254)))
+}
+
+/// Values that move in a straight line during a tick.
+@derive(Copy) pub struct Ramp { now: simd<f32, 8>, step: simd<f32, 8> }
+pub fn Ramp.new(x: f32) -> Ramp { Ramp { now: all8(x), step: all8(0.0) } }
+@inline pub fn Ramp.aim(mut r: Ramp, to: simd<f32, 8>) { r.step = (to - r.now) * all8(FINE_STEP) }
+@inline pub fn Ramp.next(mut r: Ramp) -> simd<f32, 8> { r.now = r.now + r.step; r.now }
+
+/// How much of the way to its goal something goes in one tick.
+pub fn pace(seconds: f32, tick_time: f32) -> f32 { 1.0 - std.f32.exp(0.0 - tick_time / seconds) }

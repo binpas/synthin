@@ -1,0 +1,103 @@
+/// MIDI on Windows: WinMM. It sends what devices play as messages to our thread, in order.
+namespace kit.io
+
+priv const TO_THREAD: u32 = 0x20000
+priv const MM_DATA: u32 = 0x3C3
+/// The names of the two ports as Windows gives them: the second one gets a number in front.
+fn is_port(have: str, want: str) -> bool {
+    if !have.contains("Ableton Push 2") && !have.contains("Push 2 User") { return false }
+    let second = have.starts_with("MIDIIN2") || have.starts_with("MIDIOUT2") || have.contains("User")
+    second == (want == USER_PORT)
+}
+/// The name in a description of a device: 32 letters from the fifth word on.
+fn mm_name(caps: [u16]) -> str {
+    let name = ""
+    for i in 4..36u64 { if caps[i] == 0 { break }; std.text.push_byte(mut name, if caps[i] < 128 { caps[i].to_u8() } else { '?' }) }
+    name
+}
+@derive(Copy) struct Input { handle: u64, pads: bool }
+
+/// Reads MIDI from every device until the synth stops.
+fn mm_hear(b: kit.Board) needs { Os, std.Unsafe } {
+    if !(std.os.target() is .Windows) { return }
+    let msg: [u64; 6] = [0; 6]
+    // The first look at the queue makes it.
+    let _ = Os.peek_message(mut msg, 0, 0, 0, 0)
+    let me = Os.thread_id().to_u64()
+    let inputs: Vec<Input> = []
+    let seen: u32 = 0xFFFFFFFF
+    let push = false
+    let held: [u32; 64] = [255; 64]
+    while b.word(.Running) == 1 {
+        let wanted = b.word(.PushWanted) == 1
+        let count = Os.mm_inputs()
+        if count != seen || wanted != push {
+            seen = count
+            push = wanted
+            for i in inputs { mm_close(i) }
+            if inputs.len() > 0 { drop_pads(b, mut held); let _ = b.send(.Midi, kit.midi(0xB0, 123, 0)) }
+            inputs.clear()
+            let devices: u32 = 0
+            for i in 0..count {
+                let caps: [u16; 38] = [0; 38]
+                if Os.mm_input_caps(i.to_u64(), mut caps, 76) != 0 { continue }
+                let name = mm_name(caps)
+                let pads = is_port(name, USER_PORT)
+                if pads && !push || is_port(name, LIVE_PORT) || !pads && b.word(.DevicesWanted) == 0 { continue }
+                let handle: u64 = 0
+                if Os.mm_input(mut handle, i, me, 0, TO_THREAD) != 0 { continue }
+                let _ = Os.mm_input_start(handle)
+                inputs.push(Input { handle, pads })
+                if !pads { devices += 1 }
+            }
+            b.set_word(.Devices, devices)
+        }
+        let _ = Os.wait_message(0, 0, 0, 60, 0x4FF)
+        while Os.peek_message(mut msg, 0, 0, 0, 1) != 0 {
+            if (msg[1] & 0xFFFFFFFF).to_u32() != MM_DATA { continue }
+            let m = (msg[3] & 0xFFFFFF).to_u32()
+            if m & 0xFF < 0x80 || m & 0xFF >= 0xF0 { continue }
+            b.set_word(.MidiSeen, 1)
+            let pads = false
+            for i in inputs { if i.handle == msg[2] { pads = i.pads } }
+            if pads { play_pads(b, m, mut held) } else { let _ = b.send(.Midi, m) }
+        }
+    }
+    for i in inputs { mm_close(i) }
+    drop_pads(b, mut held)
+}
+fn mm_close(i: Input) needs { Os } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = Os.mm_input_reset(i.handle); let _ = Os.mm_input_close(i.handle)
+}
+
+fn mm_hub() -> Option<Hub> needs { Os } {
+    if !(std.os.target() is .Windows) { return .None }
+    .Some(Hub { seq: 0, buffer: Os.calloc(256, 1) })
+}
+/// The number of an output, which `Hub.link` opens.
+fn mm_find(name: str) -> Option<u64> needs { Os } {
+    if !(std.os.target() is .Windows) { return .None }
+    for i in 0..Os.mm_outputs() {
+        let caps: [u16; 42] = [0; 42]
+        if Os.mm_output_caps(i.to_u64(), mut caps, 84) == 0 && is_port(mm_name(caps), name) { return .Some(i.to_u64()) }
+    }
+    .None
+}
+/// Sends a long message and waits until it is out.
+fn mm_long(hub: Hub, to: u64, bytes: [u8]) -> bool needs { Os, std.Unsafe } {
+    if !(std.os.target() is .Windows) { return false }
+    let header = hub.buffer
+    let data = std.ffi.MutPtr.from_raw<u8>(header + 128)
+    let n = std.num.min(bytes.len(), 127)
+    for i in 0..n { data.write_at(i, bytes[i]) }
+    for i in 0..15u64 { std.ffi.MutPtr.from_raw<u64>(header).write_at(i, 0) }
+    std.ffi.MutPtr.from_raw<u64>(header).write(header + 128)
+    std.ffi.MutPtr.from_raw<u32>(header + 8).write(n.to_u32())
+    if Os.mm_prepare(to, header, 120) != 0 { return false }
+    let good = Os.mm_long(to, header, 120) == 0
+    // Bit 1 of the flags: done.
+    for _ in 0..100u64 { if !good || word(header, 24) & 1 != 0 { break }; let _ = Os.wait_message(0, 0, 0, 1, 0) }
+    let _ = Os.mm_unprepare(to, header, 120)
+    good
+}

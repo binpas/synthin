@@ -1,0 +1,214 @@
+namespace juniper
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// Puts controls where `text` says, without effects, drift or detuning.
+fn dry(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "drift 0;u.fine 0;l.fine 0;chorus 0;reverb_mix 0;drive 0;spread 0;$text", false)
+    b
+}
+/// How much of `hz` a sound has while one key is down.
+fn heard(text: str, note: u32, hz: f32) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    tone(hear(mut e, b, 24000)[9600..24000], hz)
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+
+test "each oscillator plays the pitch and the range that it says" {
+    for (text, hz) in [("u.mix 0", 440.0f32), ("u.mix 0;u.range1 3", 1760.0), ("u.mix 1", 440.0), ("u.mix 1;u.range2 7", 659.26), ("u.mix 1;u.wave2 0;u.range2 -12", 220.0), ("u.mix 0;u.wave1 0", 440.0), ("u.mix 0;u.wave1 3", 440.0)] {
+        let b = dry(text)
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let xs = hear(mut e, b, 24000)
+        let there = tone(xs[4800..24000], hz)
+        assert there > 0.02
+        assert there > 30.0 * tone(xs[4800..24000], hz * 1.0595) && there > 30.0 * tone(xs[4800..24000], hz * 0.9439)
+    }
+}
+
+test "sync ties the second oscillator to the first one, without a loud alias" {
+    let free = dry("u.mix 1;u.range2 7;u.cutoff 18000;u.f_key 0")
+    let tied = dry("u.mix 1;u.range2 7;u.sync 1;u.cutoff 18000;u.f_key 0")
+    for (b, base) in [(free, false), (tied, true)] {
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let xs = hear(mut e, b, 24000)
+        // Only the tied one repeats at the pitch of the first oscillator.
+        assert (tone(xs[4800..24000], 440.0) > 0.01) == base
+    }
+    let b = dry("u.mix 1;u.range2 7;u.sync 1;u.cutoff 18000;u.f_key 0")
+    let e = engine(48000.0)
+    e.midi(b, on(93))
+    let xs = hear(mut e, b, 24000)
+    let there = tone(xs[4800..24000], 1760.0)
+    for hz in [640.0f32, 1330.0, 2600.0, 4400.0] { assert tone(xs[4800..24000], hz) < there * 0.02 }
+}
+
+test "the filter falls twice as steeply with four poles, and resonance lifts its corner" {
+    let four = heard("u.mix 0;u.f_key 0;u.cutoff 440;u.slope 0", 57, 3520.0) / heard("u.mix 0;u.f_key 0;u.cutoff 440;u.slope 0", 57, 220.0)
+    let two = heard("u.mix 0;u.f_key 0;u.cutoff 440;u.slope 1", 57, 3520.0) / heard("u.mix 0;u.f_key 0;u.cutoff 440;u.slope 1", 57, 220.0)
+    // Three octaves above the corner: about 36 dB more.
+    assert two / four > 30.0 && two / four < 120.0
+    assert heard("u.mix 0;u.f_key 0;u.cutoff 440;u.res .8", 57, 440.0) / heard("u.mix 0;u.f_key 0;u.cutoff 440;u.res .8", 57, 220.0) > 1.6 * heard("u.mix 0;u.f_key 0;u.cutoff 440;u.res 0", 57, 440.0) / heard("u.mix 0;u.f_key 0;u.cutoff 440;u.res 0", 57, 220.0)
+}
+
+test "the upper and the lower sound share the keyboard as the key mode says" {
+    // The upper sound is a sine an octave up, the lower one a sine an octave down.
+    let text = "u.mix 1;u.wave2 0;u.range2 12;l.mix 1;l.wave2 0;l.range2 -12;split 24"
+    for (mode, note, high, low) in [(0u32, 48u32, true, false), (1, 48, true, true), (2, 48, false, true), (2, 60, true, false), (2, 59, false, true)] {
+        let b = dry("$text;mode $mode")
+        let e = engine(48000.0)
+        e.midi(b, on(note))
+        let xs = hear(mut e, b, 24000)
+        let hz = 440.0 * kit.pow2((note.to_f32() - 69.0) / 12.0)
+        assert (tone(xs[4800..24000], hz * 2.0) > 0.01) == high
+        assert (tone(xs[4800..24000], hz * 0.5) > 0.01) == low
+    }
+}
+
+/// The notes that start, in order, while the arpeggio runs.
+fn steps(mut e: kit.Engine<Voices>, b: kit.Board, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let was: [bool; 8] = [false; 8]
+    for _ in 0..200000u64 {
+        if out.len() >= count { break }
+        let _ = hear(mut e, b, 16)
+        for i in 0..8u64 { let v = b.voice(i); if v.down && !was[i] { out.push(v.note) }; was[i] = v.down }
+    }
+    out
+}
+test "the arpeggio climbs through its octaves, holds, and leaves the upper side of a split alone" {
+    for (mode, range, want) in [(1u32, 0u32, [48u32, 52, 55, 48, 52, 55]), (2, 0, [55, 52, 48, 55, 52, 48]), (3, 0, [48, 52, 55, 52, 48, 52]), (1, 1, [48, 52, 55, 60, 64, 67])] {
+        let b = dry("arp_mode $mode;arp_range $range;arp_rate 20")
+        let e = engine(48000.0)
+        for n in [55u32, 48, 52] { e.midi(b, on(n)) }
+        assert steps(mut e, b, 6) == want
+        for n in [55u32, 48, 52] { e.midi(b, off(n)) }
+        let _ = hear(mut e, b, 96000)
+        assert e.sounding() == 0
+    }
+    let b = dry("arp_mode 1;arp_rate 20;hold 1")
+    let e = engine(48000.0)
+    e.midi(b, on(48))
+    e.midi(b, off(48))
+    assert steps(mut e, b, 3) == [48u32, 48, 48]
+    // A new chord takes the place of the held one.
+    e.midi(b, on(60))
+    let _ = steps(mut e, b, 1)
+    assert steps(mut e, b, 2) == [60u32, 60]
+    b.set_param(HOLD, 0.0)
+    e.midi(b, off(60))
+    let _ = hear(mut e, b, 96000)
+    assert e.sounding() == 0
+    let s = dry("mode 2;split 24;arp_mode 1;arp_rate 20")
+    let f = engine(48000.0)
+    f.midi(s, on(72))
+    let _ = hear(mut f, s, 24000)
+    let down: u64 = 0
+    for i in 0..8u64 { if s.voice(i).down { down += 1; assert s.voice(i).note == 72 } }
+    assert down == 1
+}
+
+test "poly 2 cuts the end of the chord before, and poly 1 lets it ring" {
+    for (assign, ringing) in [(2u32, 6u64), (3, 3)] {
+        let b = dry("assign $assign;u.r2 5")
+        let e = engine(48000.0)
+        for n in [48u32, 52, 55] { e.midi(b, on(n)) }
+        let _ = hear(mut e, b, 4800)
+        for n in [48u32, 52, 55] { e.midi(b, off(n)) }
+        for n in [50u32, 53, 57] { e.midi(b, on(n)) }
+        let _ = hear(mut e, b, 4800)
+        assert e.sounding() == ringing
+    }
+}
+
+test "an inverted envelope closes the filter that a normal one opens" {
+    let text = "u.mix 0;u.cutoff 600;u.f_env .3;u.a1 .0015;u.s1 1"
+    assert heard("$text;u.polarity 0", 45, 1100.0) > 4.0 * heard("$text;u.polarity 1", 45, 1100.0)
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+
+test "the audio thread never allocates" {
+    let b = board()
+    kit.load_text(b, "mode 1;arp_mode 3;arp_rate 20", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(CUTOFF, n.to_f32() / 60.0)
+        if n == 30 { b.set_param(ARP_MODE, 0.0); b.set_param(ASSIGN, 0.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "every factory sound names real controls, and is as loud as the others" {
+    let table = model()
+    for i in 0..FACTORY.len() {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } }
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 120000)
+        assert loudest(xs) > 0.08 && loudest(xs) < 0.99
+    }
+}
+
+pub fn bench_two_sounds(mut t: std.perf.Bencher) -> u64 {
+    let b = board()
+    kit.load_factory(b, 8)
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

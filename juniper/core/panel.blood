@@ -1,0 +1,132 @@
+/// Where everything is on the panel of juniper. Its sliders show one sound at a time: two buttons choose
+/// between the upper and the lower one.
+namespace juniper
+
+/// A run of controls under one bar or heading.
+struct Section { title: str, first: u64, count: u64 }
+priv const SOUND_SECTIONS: [Section; 10] = [
+    Section { title: "LFO", first: LFO_RATE, count: 3 }, Section { title: "VCO MODULATOR", first: MOD_LFO, count: 5 }, Section { title: "VCO-1", first: CROSS, count: 3 }
+    Section { title: "VCO-2", first: SYNC, count: 5 }, Section { title: "MIXER", first: MIX, count: 1 }, Section { title: "HPF", first: HPF, count: 1 }
+    Section { title: "VCF", first: CUTOFF, count: 7 }, Section { title: "VCA", first: LEVEL, count: 2 }, Section { title: "ENV-1", first: A1, count: 6 }, Section { title: "ENV-2", first: A2, count: 5 },
+]
+/// The small levers beside the tube, by group.
+struct Group { title: str, ids: [u64; 9], count: u64 }
+priv const GROUPS: [Group; 5] = [
+    Group { title: "KEYBOARD", ids: [ARP_RATE, SPLIT_AT, PORTAMENTO, 0, 0, 0, 0, 0, 0], count: 3 }
+    Group { title: "VELOCITY", ids: [VEL_VCF, VEL_VCA, 0, 0, 0, 0, 0, 0, 0], count: 2 }
+    Group { title: "AFTER TOUCH", ids: [TOUCH_VCF, TOUCH_LFO, 0, 0, 0, 0, 0, 0, 0], count: 2 }
+    Group { title: "VOICES", ids: [DRIFT, SPREAD, MPE, 0, 0, 0, 0, 0, 0], count: 3 }
+    Group { title: "EFFECTS", ids: [DRIVE, CHORUS, CHORUS_SPEED, CHORUS_DEPTH, DELAY_TIME, DELAY_FEED, DELAY_MIX, REVERB_TIME, REVERB_DAMP], count: 9 },
+]
+
+pub const SIZE: (f32, f32) = (1600.0, 690.0)
+priv const EDGE: f32 = 18.0
+priv const BAR_Y: f32 = 58.0
+priv const SOUND_Y: f32 = 84.0
+priv const SLIDE: f32 = 80.0
+priv const BUTTONS_Y: f32 = 290.0
+priv const BUTTON: f32 = 36.0
+priv const SMALL_Y: f32 = 366.0
+priv const SMALL: f32 = 42.0
+priv const THROW: f32 = 50.0
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 690.0, keys: kit.Keybed { x: 196.0, y: 520.0, w: 1386.0, foot: 676.0, black: 94.0, rear: 0xD6D5D0, front: 0xF6F5F1 }
+    glass: kit.Spot { x: 24.0, y: 366.0, w: 274.0, h: 118.0 }, dot: 1.6, light: 0xFF5236
+    ribbon: kit.Spot { x: 34.0, y: 622.0, w: 134.0, h: 46.0 }
+    lamps: [kit.Spot { x: 1470.0, y: 430.0, w: 56.0, h: 42.0 }, kit.Spot { x: 756.0, y: 282.0, w: 830.0, h: 26.0 }, kit.Spot { x: 20.0, y: 612.0, w: 164.0, h: 66.0 }]
+    store: kit.Spot { x: 1474.0, y: 384.0, w: 48.0, h: 34.0 }, memory: kit.Spot { x: 1530.0, y: 384.0, w: 48.0, h: 34.0 }
+    push: kit.Spot { x: 1474.0, y: 436.0, w: 48.0, h: 34.0 }, off: kit.Spot { x: 1530.0, y: 436.0, w: 48.0, h: 34.0 }
+    mark: 0xFFFFFF
+}
+
+fn look_of(id: u64) -> kit.Look {
+    match id {
+        LFO_WAVE | RANGE_1 | WAVE_1 | RANGE_2 | FINE | WAVE_2 | MIX => .Knob
+        MOD_TO | PWM_BY | SYNC | LOW_FREQ | SLOPE | F_BY | A_LFO | KEY_1 | POLARITY | KEY_2 | MPE | CHORUS => .Choice
+        _ => .Slider
+    }
+}
+/// How much room a control takes. A switch needs more for the names beside it.
+fn room_of(b: kit.Board, id: u64) -> f32 {
+    match look_of(id) {
+        .Knob => 50.0
+        .Choice => {
+            let most: u64 = 0
+            for i in 0..b.spec(id).steps.to_u64() + 1 { most = std.num.max(most, b.spec(id).choice(i).len()) }
+            24.0 + most.to_f32() * 4.6
+        }
+        _ => 32.0
+    }
+}
+/// The left side of control `id` of a sound. The sections stand a little apart.
+fn sound_x(b: kit.Board, id: u64) -> f32 {
+    let x = EDGE + 4.0
+    for s in SOUND_SECTIONS {
+        for i in s.first..s.first + s.count { if i == id { return x }; x += room_of(b, i) }
+        x += SOUND_GAP
+    }
+    x
+}
+priv const SOUND_GAP: f32 = 12.4
+
+/// The rows of buttons that move controls, from the left.
+struct Bank { id: u64, x: f32 }
+priv const BANKS: [Bank; 5] = [Bank { id: ARP_RANGE, x: 24.0 }, Bank { id: ARP_MODE, x: 178.0 }, Bank { id: ASSIGN, x: 388.0 }, Bank { id: HOLD, x: 562.0 }, Bank { id: MODE, x: 630.0 }]
+/// The buttons that choose the sound on the panel, and those of the sixteen patches.
+fn shown_button(i: u64) -> kit.Spot { kit.Spot { x: 768.0 + i.to_f32() * BUTTON, y: BUTTONS_Y, w: BUTTON - 5.0, h: 34.0 } }
+fn patch_button(i: u64) -> kit.Spot { kit.Spot { x: 880.0 + i.to_f32() * 42.0 + (if i >= 8 { 26.0 } else { 0.0 }), y: BUTTONS_Y, w: 34.0, h: 34.0 } }
+
+pub struct Face {
+    /// 0 for the upper sound, 1 for the lower one.
+    shown: u64 = 0
+}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+
+fn small_lever(id: u64, x: f32) -> kit.Control { kit.Control { id, look: .Lever, x, y: SMALL_Y, w: SMALL, h: 122.0, slot: 28.0, long: THROW } }
+fn round(id: u64, x: f32) -> kit.Control { kit.Control { id, look: .Knob, x, y: SMALL_Y, w: 62.0, h: 122.0, slot: 50.0 } }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for i in 0..LAYER_COUNT {
+            let look = look_of(i)
+            let k = kit.Control { id: f.shown * LAYER_COUNT + i, look, x: sound_x(b, i), y: SOUND_Y, w: room_of(b, i), h: 170.0 }
+            out.push(match look { .Slider => kit.Control { slot: 48.0, long: SLIDE, ..k }, .Choice => kit.Control { slot: 58.0, long: 15.0, ..k }, _ => kit.Control { slot: 86.0, ..k } })
+        }
+        for r in BANKS { out.push(kit.Control { id: r.id, look: .Row, x: r.x, y: BUTTONS_Y - 14.0, w: (if r.id == HOLD { 1.0 } else { b.spec(r.id).steps.to_f32() + 1.0 }) * BUTTON, h: 64.0, long: BUTTON }) }
+        out.push(round(VOLUME, 308.0))
+        out.push(round(BALANCE, 370.0))
+        out.push(round(TUNE, 432.0))
+        let x: f32 = 510.0
+        for g in GROUPS {
+            for i in 0..g.count {
+                let id = g.ids[i]
+                let w = if look_of(id) == .Choice { room_of(b, id) + 4.0 } else { SMALL }
+                out.push(if look_of(id) == .Choice { kit.Control { id, look: .Choice, x, y: SMALL_Y, w, h: 122.0, slot: 28.0, long: 15.0 } } else { small_lever(id, x) })
+                x += w
+            }
+            // The ninth effect has a neighbour that does not fit into the table.
+            if g.count == 9 { out.push(small_lever(REVERB_MIX, x)); x += SMALL }
+            x += 24.0
+        }
+        for i in 0..4u64 { let ids: [u64; 4] = [BEND_VCO, BEND_VCF, WHEEL_VCO, WHEEL_VCF]; out.push(kit.Control { id: ids[i], look: .Lever, x: 18.0 + i.to_f32() * SMALL, y: 500.0, w: SMALL, h: 112.0, slot: 26.0, long: 42.0 }) }
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        for i in 0..2u64 { if shown_button(i).has(x, y) { if f.shown == 1 - i { return .Done }; f.shown = 1 - i; return .Rearranged } }
+        for i in 0..16u64 { if patch_button(i).has(x, y) { kit.load_factory(b, i); return .Done } }
+        .Missed
+    }
+    /// `--sound lower` shows the sliders of the lower sound.
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool {
+        if name != "--sound" { return false }
+        f.shown = if value == "lower" { 1 } else { 0 }
+        true
+    }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {}
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time, f.shown) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

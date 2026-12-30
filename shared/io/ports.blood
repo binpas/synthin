@@ -1,0 +1,95 @@
+/// The two threads of the devices. One waits for MIDI and does nothing else, so that a note is never
+/// late. The other thinks for the Push 2, whose display takes several milliseconds for each picture.
+namespace kit.io
+
+linear struct Seat { board: std.sync.Shared<kit.Board> }
+fn Seat.close(move s: Seat) { let Seat { board } = move s; std.sync.Shared.release(move board) }
+priv const SEAT: std.hot.BoxKey<Seat> = std.hot.box_key<Seat>()
+
+/// The running threads. `stop` ends them.
+pub linear struct Ports { priv midi: u64, priv push: u64 }
+
+pub fn start(board: std.sync.Shared<kit.Board>) -> Ports needs { Os } {
+    board.with { b => b.set_word(.MidiOpen, 0); b.set_word(.Running, 1) }
+    Ports { midi: spawn(board, Os.midi_thread()), push: spawn(board, Os.push_thread()) }
+}
+fn spawn(board: std.sync.Shared<kit.Board>, body: std.ffi.CFn<fn(u64) -> u64>) -> u64 needs { Os } {
+    let seat = Seat { board: board.share() }
+    let h = match std.hot.try_box_new_shared<Seat>(move seat) { .Ok(h) => h, .Err(back) => { Seat.close(move back); return 0 } }
+    let id: u64 = 0
+    match std.os.target() {
+        .Windows => { id = Os.win_thread(0, 0, body, h, 0, 0) }
+        _ => if Os.thread(mut id, 0, body, h) != 0 { id = 0 }
+    }
+    if id == 0 && std.hot.try_box_into_inner<Seat>(h) is .Some(s) { Seat.close(move s) }
+    id
+}
+fn finish(thread: u64) needs { Os } {
+    if thread == 0 { return }
+    match std.os.target() {
+        .Windows => { let _ = Os.win_wait(thread, 0xFFFFFFFF); let _ = Os.win_close(thread) }
+        _ => { let _ = Os.join(thread, 0) }
+    }
+}
+pub fn stop(move p: Ports, board: std.sync.Shared<kit.Board>) needs { Os } {
+    let Ports { midi, push } = move p
+    board.with { b => b.set_word(.Running, 0) }
+    finish(midi)
+    finish(push)
+}
+
+/// Reads MIDI until the synth stops.
+fn hear(b: kit.Board) needs { Os, std.Unsafe } { match std.os.target() { .Linux => alsa_hear(b), .Windows => mm_hear(b), _ => {} } }
+@c_fn("kit_midi_thread")
+pub fn midi_thread(h: u64) -> u64 {
+    if std.hot.try_box_into_inner<Seat>(h) is .Some(seat) {
+        provide { std.Unsafe } { provide { Os } {
+            match std.os.target() { .MacOs => core_hear(seat.board), _ => seat.board.with { b => hear(b) } }
+        } }
+        Seat.close(move seat)
+    }
+    0
+}
+@c_fn("kit_push_thread")
+pub fn push_thread(h: u64) -> u64 {
+    if std.hot.try_box_into_inner<Seat>(h) is .Some(seat) {
+        provide { std.Unsafe } { provide { Os, std.sys.Host } { seat.board.with { b => attend(b) } } }
+        Seat.close(move seat)
+    }
+    0
+}
+
+/// The names of the two ports of a Push 2. Pads, buttons and lights are on the second one.
+pub const LIVE_PORT: str = "Ableton Push 2 Live Port"
+pub const USER_PORT: str = "Ableton Push 2 User Port"
+
+@inline fn byte(at: u64, i: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u8>(at).read_at(i).to_u32() }
+@inline fn word(at: u64, i: u64) -> i32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<i32>(at).byte_add(i).read() }
+
+/// Ends the notes of pads that can no longer be released, because the Push is gone.
+fn drop_pads(b: kit.Board, mut held: [u32; 64]) {
+    for i in 0..64u64 { if held[i] < 128 { let _ = b.send(.Midi, kit.midi(0x80, held[i], 0)); held[i] = 255 } }
+}
+/// Pads play the notes that the brain gave them; everything else goes to the brain.
+fn play_pads(b: kit.Board, m: u32, mut held: [u32; 64]) {
+    let kind = m & 0xF0
+    let n = (m >> 8) & 127
+    let v = (m >> 16) & 127
+    if (kind == 0x90 || kind == 0x80 || kind == 0xA0) && n >= 36 && n < 100 {
+        let pad = (n - 36).to_u64()
+        if kind == 0x90 && v > 0 {
+            if b.pad_note(pad) is .Some(note) {
+                held[pad] = note
+                let _ = b.send(.Midi, kit.midi(0x90, note, v))
+            }
+        } else if held[pad] < 128 {
+            // A pad lets go of the note that it started, even after a change of the scale.
+            let _ = b.send(.Midi, kit.midi(if kind == 0xA0 { 0xA0 } else { 0x80 }, held[pad], v))
+            if kind != 0xA0 { held[pad] = 255 }
+        }
+        return
+    }
+    // Pressure, the touch strip and the pedals play; buttons and encoders control.
+    let to: kit.Ring = if kind == 0xD0 || kind == 0xE0 || (kind == 0xB0 && (n == 64 || n == 69)) { .Midi } else { .Push }
+    let _ = b.send(to, m)
+}

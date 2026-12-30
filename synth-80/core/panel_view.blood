@@ -1,0 +1,333 @@
+/// How the panel looks: satin black metal, ivory print, and coloured caps that tell what a control is
+/// for. White moves the pitch, green the brightness, red the resonance; black shapes a contour, yellow
+/// ends it, and grey is loudness.
+namespace synth80
+
+priv const IVORY: u32 = 0xDDD8C6
+priv const WHITE: u32 = 0xE4E0D2
+priv const GREEN: u32 = 0x2F7A48
+priv const RED: u32 = 0xB3262E
+priv const BLACK: u32 = 0x24252A
+priv const YELLOW: u32 = 0xDBAA1E
+priv const GREY: u32 = 0x9296A0
+
+priv const VOICE_CAPS: [u32; 27] = [
+    WHITE, GREY, GREY, GREEN, GREEN, WHITE, GREY, GREEN, RED, GREEN, RED, BLACK, BLACK, BLACK, BLACK, YELLOW,
+    GREY, GREY, BLACK, BLACK, BLACK, YELLOW, GREY, GREEN, GREY, GREEN, GREY,
+]
+priv const SHARED_CAPS: [u32; 39] = [
+    BLACK, WHITE, GREEN, RED, WHITE, WHITE, WHITE, WHITE, WHITE, GREEN, GREY, GREY, WHITE, GREY, BLACK, YELLOW, GREEN,
+    GREEN, GREEN, GREY, GREY, WHITE, WHITE, WHITE, WHITE, WHITE, WHITE, GREY, WHITE, WHITE, WHITE, GREY, RED,
+    BLACK, BLACK, GREY, YELLOW, GREEN, GREY,
+]
+fn cap_of(id: u64) -> u32 { if id < MIX { VOICE_CAPS[id % LAYER_COUNT] } else { SHARED_CAPS[id - MIX] } }
+
+/// What is printed at a control: the upper end, the lower end, and the name.
+struct Legend { top: str, foot: str, name: str }
+priv const VOICE_LEGENDS: [Legend; 27] = [
+    Legend { top: "", foot: "", name: "FEET" }, Legend { top: "10", foot: "0", name: "SAW" }, Legend { top: "10", foot: "0", name: "SQUARE" }
+    Legend { top: "95%", foot: "50%", name: "PW" }, Legend { top: "10", foot: "0", name: "PWM" }, Legend { top: "FAST", foot: "SLOW", name: "SPEED" }, Legend { top: "10", foot: "0", name: "NOISE" }
+    Legend { top: "HIGH", foot: "LOW", name: "HPF" }, Legend { top: "HIGH", foot: "LOW", name: "RES" }, Legend { top: "HIGH", foot: "LOW", name: "LPF" }, Legend { top: "HIGH", foot: "LOW", name: "RES" }
+    Legend { top: "-5", foot: "0", name: "IL" }, Legend { top: "+5", foot: "0", name: "AL" }, Legend { top: "LONG", foot: "SHORT", name: "A" }, Legend { top: "LONG", foot: "SHORT", name: "D" }, Legend { top: "LONG", foot: "SHORT", name: "R" }
+    Legend { top: "10", foot: "0", name: "VCF LEVEL" }, Legend { top: "10", foot: "0", name: "SINE" }, Legend { top: "LONG", foot: "SHORT", name: "A" }, Legend { top: "LONG", foot: "SHORT", name: "D" }, Legend { top: "10", foot: "0", name: "S" }, Legend { top: "LONG", foot: "SHORT", name: "R" }, Legend { top: "10", foot: "0", name: "LEVEL" }
+    Legend { top: "10", foot: "0", name: "BRILLIANCE" }, Legend { top: "10", foot: "0", name: "LEVEL" }, Legend { top: "10", foot: "0", name: "BRILLIANCE" }, Legend { top: "10", foot: "0", name: "LEVEL" },
+]
+/// Two lines for each control that both voices share.
+priv const SHARED_NAMES: [(str, str); 39] = [
+    ("MIX", ""), ("DETUNE", ""), ("BRILLIANCE", ""), ("RESONANCE", ""), ("TUNE", ""), ("VOLUME", "")
+    ("FUNCTION", ""), ("SPEED", ""), ("VCO", ""), ("VCF", ""), ("VCA", ""), ("AFTER", "TOUCH")
+    ("SPEED", ""), ("DEPTH", ""), ("ATTACK", ""), ("DECAY", ""), ("MOD", "")
+    ("BRILL", "LOW"), ("BRILL", "HIGH"), ("LEVEL", "LOW"), ("LEVEL", "HIGH"), ("PORTA", "MENTO"), ("GLISS", ""), ("ONSET", "BEND"), ("DRIFT", ""), ("VOICES", ""), ("BEND", "RANGE"), ("SPREAD", ""), ("MPE", "")
+    ("CHORUS", ""), ("SPEED", ""), ("DEPTH", ""), ("DRIVE", ""), ("DELAY", "TIME"), ("DELAY", "FEED"), ("DELAY", "LEVEL"), ("REVERB", "TIME"), ("REVERB", "DAMP"), ("REVERB", "LEVEL"),
+]
+
+fn small(align: kit.Align) -> kit.Type { kit.Type { size: 8.4, ink: IVORY, a: 0.86, align, bold: true } }
+fn name_type() -> kit.Type { kit.Type { size: 9.6, ink: IVORY, align: .Middle, bold: true } }
+
+/// The foot of the value of a control: one line for all that stand in a row.
+fn value_y(k: kit.Control) -> f32 { if k.look == .Slider { k.y + 160.0 } else { k.y + 100.0 } }
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    let x = k.x + k.w * 0.5
+    // What changes has the colour of the tube; what is printed never changes.
+    if k.look != .Choice { c.print(x, value_y(k), b.spec(k.id).short_reading(at), kit.Type { size: 8.8, ink: if hot { 0xF2FFFB } else { 0x9DBDB4 }, align: .Middle }) }
+    match k.look {
+        .Slider => paddle(mut c, x, k.cap(at), if k.id % LAYER_COUNT == FEET { 11.5 } else { 14.5 }, cap_of(k.id), hot)
+        .Lever => paddle(mut c, x, k.cap(at), 12.5, cap_of(k.id), hot)
+        .Choice => {
+            let spec = b.spec(k.id)
+            let steps = spec.steps
+            let now = std.f32.round(at * steps.to_f32()).to_u64()
+            let sx = k.x + 11.0
+            let y = k.y + k.slot + (now.to_f32() + 0.5) * CHOICE_STEP
+            c.shadow(kit.Plate { x: sx - 5.0, y: y - 3.0, w: 10.0, h: 10.0 }, 4.0, 0.8)
+            c.plate(kit.Plate { x: sx - 5.0, y: y - 5.0, w: 10.0, h: 10.0, r: 1.5 }, lit(WHITE, hot, 0.12), lit(WHITE, hot, -0.30), 1.0)
+            for i in 0..steps.to_u64() + 1 { c.print(k.x + 22.0, k.y + k.slot + (i.to_f32() + 0.5) * CHOICE_STEP + 3.0, spec.choice(i), kit.Type { size: 8.4, ink: IVORY, a: if i == now { 1.0 } else { 0.5 }, bold: true }) }
+        }
+        .Row => {}
+        .Knob => {
+            let y = k.y + 36.0
+            let (s, o) = ((0.625 + at * 0.75) * std.f32.TAU).sin_cos()
+            c.shadow(kit.Plate { x: x - 26.0, y: y - 21.0, w: 52.0, h: 54.0, r: 27.0 }, 8.0, 0.9)
+            c.plate(kit.Plate { x: x - 26.0, y: y - 26.0, w: 52.0, h: 52.0, r: 26.0 }, 0x3A3B40, 0x111214, 1.0)
+            c.plate(kit.Plate { x: x - 20.0, y: y - 20.0, w: 40.0, h: 40.0, r: 20.0 }, if hot { 0x3C3D43 } else { 0x2C2D31 }, 0x1C1D20, 1.0)
+            c.line(x + s * 9.0, y - o * 9.0, x + s * 24.0, y - o * 24.0, 2.4, IVORY, 1.0)
+        }
+    }
+}
+/// A colour in more or less light, from -1 to 1.
+fn lit(ink: u32, hot: bool, by: f32) -> u32 {
+    let k = by + (if hot { 0.14 } else { 0.0 })
+    if k > 0.0 { kit.between(ink, 0xFFFFFF, k) } else { kit.between(ink, 0x000000, 0.0 - k) }
+}
+/// The cap of a slider, seen from a little above: a lit top edge and a front that falls into shade.
+fn paddle(mut c: kit.Canvas, x: f32, y: f32, half: f32, ink: u32, hot: bool) {
+    let p = kit.Plate { x: x - half, y: y - 7.5, w: half * 2.0, h: 17.0, r: 1.6 }
+    c.shadow(kit.Plate { y: p.y + 6.0, ..p }, 6.0, 0.85)
+    c.plate(p, lit(ink, hot, -0.02), lit(ink, hot, -0.42), 1.0)
+    c.plate(kit.Plate { h: 6.4, ..p }, lit(ink, hot, 0.34), lit(ink, hot, 0.12), 1.0)
+    c.rect(p.x + 1.0, y - 1.0, half * 2.0 - 2.0, 0.8, if ink == BLACK { IVORY } else { 0x000000 }, if ink == BLACK { 0.9 } else { 0.30 })
+}
+
+/// The family of a tone, in the colours of the CS-80: yellow for strings and plucked sounds, red for
+/// brass, white for pipes, green for the filter that talks.
+priv const TONE_INKS: [u32; 12] = [YELLOW, YELLOW, RED, RED, WHITE, YELLOW, YELLOW, YELLOW, WHITE, YELLOW, YELLOW, GREEN]
+
+/// A tone tablet with its name in one or two lines. The one that plays is pressed in, and its lamp is on.
+fn draw_tablet(mut c: kit.Canvas, layer: u64, tone: u64, down: bool) {
+    let s = tablet(layer, tone)
+    let ink = TONE_INKS[tone]
+    let y = if down { s.y + 1.5 } else { s.y }
+    let face = if down { kit.between(ink, 0x000000, 0.24) } else { ink }
+    if !down { c.shadow(kit.Plate { x: s.x, y: s.y + 3.0, w: s.w, h: s.h, r: 3.0 }, 4.0, 0.8) }
+    c.plate(kit.Plate { x: s.x, y, w: s.w, h: s.h, r: 3.0 }, kit.between(face, 0x000000, 0.34), kit.between(face, 0x000000, 0.46), 1.0)
+    c.plate(kit.Plate { x: s.x + 1.5, y: y + 1.0, w: s.w - 3.0, h: s.h - 4.5, r: 2.4 }, kit.between(face, 0xFFFFFF, if down { 0.0 } else { 0.10 }), face, 1.0)
+    let t = kit.Type { size: 9.2, ink: if ink == RED || ink == GREEN { 0xF2EEDF } else { 0x17171A }, align: .Middle, bold: true, track: 0.0 }
+    let name = TONES[tone].print.clone()
+    let mid = s.x + s.w * 0.5
+    // Break at the space or hyphen nearest to the middle.
+    let cut: u64 = 0
+    let bytes: [u8] = name
+    let half = bytes.len().to_f32() * 0.5
+    for k in 1..bytes.len() { if (bytes[k] == ' ' || bytes[k] == '-') && (cut == 0 || (k.to_f32() - half).abs() < (cut.to_f32() - half).abs()) { cut = k } }
+    if cut == 0 { c.print(mid, y + 23.0, name, t) } else {
+        c.print(mid, y + 18.0, name[0..if bytes[cut] == '-' { cut + 1 } else { cut }].clone(), t)
+        c.print(mid, y + 28.5, name[cut + 1..name.len()].clone(), t)
+    }
+    if down {
+        c.disc(s.x + s.w * 0.5, y + 6.0, 1.9, 0xFF3A2C, 1.0)
+        c.glow(s.x + s.w * 0.5, y + 6.0, s.x + s.w * 0.5, y + 6.0, 6.0, 0xFF3A2C, 0.7)
+    }
+}
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32) {
+    let on = kit.push_lamp(b, time)
+    let x = PLACES.push.x + 7.0
+    let y = PLACES.push.y + PLACES.push.h * 0.5 - 1.0
+    c.disc(x, y, 2.2, if on { 0xFF3A2C } else { 0x3A1512 }, 1.0)
+    if on { c.glow(x, y, x, y, 7.0, 0xFF3A2C, 0.7) }
+    let r = PLACES.ribbon
+    c.plate(kit.Plate { x: r.x + r.w * (0.5 + 0.5 * b.level(.Bend)) - 1.5, y: r.y - 2.0, w: 3.0, h: r.h + 4.0, r: 1.0 }, 0xE8E4D6, 0x9A968A, 1.0)
+}
+
+/// The picture that belongs to a control: the wave, the filter, a contour or a response.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let k = id % LAYER_COUNT
+    let kind = if id >= MIX { if id == BRILLIANCE || id == RESONANCE { 2u64 } else { 0 } }
+        else if k <= NOISE { 1 } else if k <= LPF_RES { 2 } else if k <= F_RELEASE { 3 } else if k == FILTERED || k == SINE || k == LEVEL { 0 } else if k <= RELEASE { 4 } else { 5 }
+    if kind == 0 { return false }
+    let front = if id < MIX { id / LAYER_COUNT } else { 0 }
+    // The other voice stays visible behind, for comparison.
+    for pass in 0..2u64 {
+        let layer = if pass == 0 { 1 - front } else { front }
+        let base = layer * LAYER_COUNT
+        let t = kit.trace(if pass == 0 { 0.28 } else { 1.0 })
+        match kind {
+            1 => if pass == 1 { graph_wave(mut s.beam, kit.PLOT, t, b, base) }
+            2 => graph_filter(mut s.beam, kit.PLOT, t, b, base)
+            3 => graph_contour(mut s.beam, kit.PLOT, t, b, base)
+            4 => graph_loudness(mut s.beam, kit.PLOT, t, b, base)
+            _ => if pass == 1 {
+                let from = if k >= TOUCH_BRIGHT { TOUCH_BRIGHT } else { VEL_BRIGHT }
+                let bright = k == VEL_BRIGHT || k == TOUCH_BRIGHT
+                graph_curve(mut s.beam, kit.PLOT, kit.trace(if bright { 1.0 } else { 0.28 }), b.param(base + from), false)
+                graph_curve(mut s.beam, kit.PLOT, kit.trace(if bright { 0.28 } else { 1.0 }), b.param(base + from + 1), true)
+            }
+        }
+    }
+    true
+}
+
+fn graph_wave(mut c: kit.Canvas, g: kit.Spot, line: kit.Trail, b: kit.Board, base: u64) {
+    let t = line
+    let width = b.plain(base + WIDTH)
+    let saw = b.param(base + SAW)
+    let square = b.param(base + SQUARE)
+    let noise = b.param(base + NOISE)
+    let grit = 5u32
+    for i in 0..160u64 {
+        let ph = (i.to_f32() / 159.0 * 3.0 + 0.0001).fract()
+        grit = kit.random(grit)
+        let y = (ph * 2.0 - 1.0) * saw + (if ph < width { 1.0 } else { -1.0 }) * square * 0.8 + ((grit >> 8).to_f32() / 8388608.0 - 1.0) * noise * 0.8
+        t.to(mut c, g.x + g.w * i.to_f32() / 159.0, g.y + g.h * (0.5 - 0.46 * std.f32.tanh(y * 0.75)))
+    }
+}
+fn graph_filter(mut c: kit.Canvas, g: kit.Spot, line: kit.Trail, b: kit.Board, base: u64) {
+    let t = line
+    let more = b.plain(RESONANCE)
+    let lift = kit.pow2(b.plain(BRILLIANCE) * 3.0)
+    let high = b.plain(base + HPF) * lift.sqrt()
+    let low = b.plain(base + LPF) * lift
+    let kh = 2.0 - 1.85 * std.f32.clamp(b.param(base + HPF_RES) + more * 0.5, 0.0, 1.0)
+    let kl = 2.0 - 1.93 * std.f32.clamp(b.param(base + LPF_RES) + more, 0.0, 1.0)
+    for i in 0..81u64 {
+        let hz = 20.0 * kit.pow2(i.to_f32() / 80.0 * 9.97)
+        let u = hz / high
+        let v = hz / low
+        let gain = u * u / ((1.0 - u * u) * (1.0 - u * u) + kh * kh * u * u).sqrt() / ((1.0 - v * v) * (1.0 - v * v) + kl * kl * v * v).sqrt()
+        let db = 20.0 * std.f32.log10(gain + 1.0e-6)
+        t.to(mut c, g.x + g.w * i.to_f32() / 80.0, g.y + g.h * (1.0 - std.f32.clamp((db + 36.0) / 62.0, 0.0, 1.0)))
+    }
+}
+/// How wide a time is in a graph.
+fn span_of(id: u64, b: kit.Board) -> f32 { 0.06 + 0.94 * b.param(id) }
+fn graph_contour(mut c: kit.Canvas, g: kit.Spot, line: kit.Trail, b: kit.Board, base: u64) {
+    let t = line
+    let unit = g.w / 3.35
+    let rise = span_of(base + F_ATTACK, b) * unit
+    let fall = span_of(base + F_DECAY, b) * unit
+    let zero = g.y + g.h * 0.5
+    let up = zero - b.param(base + F_LEVEL) * g.h * 0.5
+    let down = zero + b.param(base + F_INITIAL) * g.h * 0.5
+    for i in 0..27u64 { c.line(g.x + i.to_f32() * 6.0 + 2.5, zero + 0.5, g.x + i.to_f32() * 6.0 + 3.5, zero + 0.5, 1.0, kit.beam(0.25), 1.0) }
+    t.to(mut c, g.x, down)
+    t.to(mut c, g.x + rise, up)
+    kit.curve(mut t, mut c, g.x + rise, up, fall, zero)
+    t.to(mut c, g.x + rise + fall + 0.35 * unit, zero)
+    kit.curve(mut t, mut c, g.x + rise + fall + 0.35 * unit, zero, span_of(base + F_RELEASE, b) * unit, down)
+}
+fn graph_loudness(mut c: kit.Canvas, g: kit.Spot, line: kit.Trail, b: kit.Board, base: u64) {
+    let t = line
+    let unit = g.w / 3.35
+    let foot = g.y + g.h
+    let rise = span_of(base + ATTACK, b) * unit
+    let fall = span_of(base + DECAY, b) * unit
+    let hold = foot - b.param(base + SUSTAIN) * g.h
+    t.to(mut c, g.x, foot)
+    t.to(mut c, g.x + rise, g.y)
+    kit.curve(mut t, mut c, g.x + rise, g.y, fall, hold)
+    t.to(mut c, g.x + rise + fall + 0.35 * unit, hold)
+    kit.curve(mut t, mut c, g.x + rise + fall + 0.35 * unit, hold, span_of(base + RELEASE, b) * unit, foot)
+}
+fn graph_curve(mut c: kit.Canvas, g: kit.Spot, line: kit.Trail, amount: f32, bent: bool) {
+    let t = line
+    for i in 0..41u64 {
+        let u = i.to_f32() / 40.0
+        t.to(mut c, g.x + g.w * u, g.y + g.h * (1.0 - amount * (if bent { u * u } else { u })))
+    }
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    // Satin paint, and what it throws back: a street lamp on the left, a grey window on the right.
+    c.fill(0x191A1B)
+    c.sheen(700.0, 440.0, 900.0, 500.0, 0x101112, 1.0)
+    c.sheen(300.0, 20.0, 330.0, 120.0, 0x2E1809, 1.0)
+    c.sheen(1010.0, 640.0, 360.0, 130.0, 0x151A1E, 1.0)
+
+    let line = 1.3
+    c.outline(kit.Plate { x: FRAME_X, y: VOICES_Y, w: FRAME_W, h: VOICES_H, r: 9.0 }, line, IVORY, 0.92)
+    c.outline(kit.Plate { x: FRAME_X, y: SHARED_Y, w: FRAME_W, h: SHARED_H, r: 9.0 }, line, IVORY, 0.92)
+    c.outline(kit.Plate { x: FRAME_X, y: PLAY_Y, w: FRAME_W, h: PLAY_H, r: 9.0 }, line, IVORY, 0.92)
+
+    // The headings of the voices stand between the rows and count for both.
+    let mid = 204.0
+    for s in VOICE_SECTIONS { heading(mut c, slider_x(s.first) + 4.0, slider_x(s.first + s.count - 1) + PITCH - 4.0, mid, s.title, 0.0) }
+    for (row, word) in [(ROW_ONE, "I"), (ROW_TWO, "II")] {
+        c.print(35.0, row + 76.0, word, kit.Type { size: 19.0, ink: IVORY, align: .Middle, bold: true, track: 0.06 })
+        for (first, name) in [(VEL_BRIGHT, "INITIAL"), (TOUCH_BRIGHT, "AFTER")] { heading(mut c, slider_x(first) + PITCH * 0.5, slider_x(first + 1) + PITCH * 0.5, row - 5.0, name, 5.0) }
+    }
+    for k in controls { control_base(mut c, b, k) }
+    for s in SHARED_SECTIONS {
+        let from: f32 = 9999.0
+        let to: f32 = 0.0
+        for k in controls { if k.id >= s.first && k.id < s.first + s.count { from = std.f32.min(from, k.x); to = std.f32.max(to, k.x + k.w) } }
+        heading(mut c, from + 6.0, to - 6.0, SHARED_Y + 14.0, s.title, 5.0)
+    }
+
+    // The tube sits in a black frame, behind glass.
+    c.plate(kit.Plate { x: PLACES.glass.x - 6.0, y: PLACES.glass.y - 5.0, w: PLACES.glass.w + 12.0, h: PLACES.glass.h + 10.0, r: 11.0 }, 0x0B0B0C, 0x2A2B2D, 1.0)
+    c.plate(kit.Plate { x: PLACES.glass.x, y: PLACES.glass.y, w: PLACES.glass.w, h: PLACES.glass.h, r: 8.0 }, 0x0A0E0E, 0x121817, 1.0)
+
+    heading(mut c, TABLETS.x + 2.0, TABLETS.x + TABLETS.w - 5.0, PLAY_Y + 20.0, "TONE SELECTOR", 5.0)
+    for (layer, word) in [(0u64, "I"), (1, "II")] { c.print(353.0, tablet(layer, 0).y + 25.5, word, kit.Type { size: 13.0, ink: IVORY, align: .Middle, bold: true, track: 0.06 }) }
+    for (s, word) in [(PLACES.store, "STORE"), (PLACES.memory, "MEMORY"), (PLACES.push, "PUSH 2"), (PLACES.off, "ALL OFF")] {
+        c.shadow(kit.Plate { x: s.x, y: s.y + 3.0, w: s.w, h: s.h, r: 2.5 }, 4.0, 0.8)
+        c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 2.5 }, 0x17181A, 0x0E0E10, 1.0)
+        c.plate(kit.Plate { x: s.x + 1.2, y: s.y + 0.8, w: s.w - 2.4, h: s.h - 3.4, r: 2.0 }, 0x46474C, 0x35363A, 1.0)
+        c.print(s.x + s.w * 0.5 + (if word == "PUSH 2" { 4.0 } else { 0.0 }), s.y + 14.0, word, kit.Type { size: 8.8, ink: IVORY, align: .Middle, bold: true })
+    }
+
+    c.print(FRAME_X + 6.0, 727.0, "synth-80", kit.Type { size: 31.0, ink: IVORY, bold: true, track: -0.01 })
+    // The ribbon is felt.
+    c.plate(kit.Plate { x: PLACES.ribbon.x - 1.0, y: PLACES.ribbon.y - 1.0, w: PLACES.ribbon.w + 2.0, h: PLACES.ribbon.h + 2.0, r: 2.0 }, 0x060606, 0x333436, 1.0)
+    c.plate(kit.Plate { x: PLACES.ribbon.x, y: PLACES.ribbon.y, w: PLACES.ribbon.w, h: PLACES.ribbon.h, r: 1.5 }, 0x3A1714, 0x54211C, 1.0)
+    c.rect(PLACES.ribbon.x + PLACES.ribbon.w * 0.5 - 0.5, PLACES.ribbon.y - 5.0, 1.0, 4.0, IVORY, 0.9)
+
+    PLACES.keys.draw(mut c)
+}
+/// A printed line with its title in the middle. `drop` bends the ends down to what belongs to it.
+fn heading(mut c: kit.Canvas, from: f32, to: f32, y: f32, title: str, drop: f32) {
+    let t = kit.Type { size: 9.6, ink: IVORY, align: .Middle, bold: true, track: 0.05 }
+    let half = kit.print_width(title, t) * 0.5 + 6.0
+    let mid = (from + to) * 0.5
+    c.line(from, y, mid - half, y, 1.0, IVORY, 0.85)
+    c.line(mid + half, y, to, y, 1.0, IVORY, 0.85)
+    if drop > 0.0 { c.line(from, y, from, y + drop, 1.0, IVORY, 0.85); c.line(to, y, to, y + drop, 1.0, IVORY, 0.85) }
+    c.print(mid, y + 3.4, title, t)
+}
+fn control_base(mut c: kit.Canvas, b: kit.Board, k: kit.Control) {
+    let x = k.x + k.w * 0.5
+    let top = k.y + k.slot
+    let long = k.long
+    match k.look {
+        .Slider => {
+            let l = VOICE_LEGENDS[k.id % LAYER_COUNT]
+            let feet = k.id % LAYER_COUNT == FEET
+            if feet { for i in 0..6u64 { c.print(x + 14.0, top + long * (1.0 - i.to_f32() / 5.0) + 3.0, b.spec(k.id).choice(i), small(.Left)) } }
+            let lines = if feet { 6u64 } else { 9 }
+            for i in 0..lines { let y = top + long * i.to_f32() / (lines - 1).to_f32(); c.line(x - 11.0, y, x + 11.0, y, 0.8, IVORY, 0.62) }
+            slot(mut c, x, top, long)
+            c.print(x, top - 11.0, l.top, small(.Middle))
+            c.print(x, top + long + 19.5, l.foot, small(.Middle))
+            c.print(x, top + long + 30.5, l.name, name_type())
+        }
+        .Lever => {
+            for i in 0..5u64 { let y = top + long * i.to_f32() / 4.0; c.line(x - 10.0, y, x + 10.0, y, 0.8, IVORY, if i == 2 && b.spec(k.id).lo < 0.0 { 1.0 } else { 0.5 }) }
+            slot(mut c, x, top, long)
+            if k.id == MIX { c.print(x, top - 11.0, "II", small(.Middle)); c.print(x, top + long + 17.5, "I", small(.Middle)) }
+            let (first, second) = shared_name(k.id)
+            let y = if k.id == MIX { top + long + 29.0 } else { top + long + 21.0 }
+            c.print(x, y, first, kit.Type { size: 8.8, ..name_type() })
+            c.print(x, y + 9.6, second, kit.Type { size: 8.8, ..name_type() })
+        }
+        .Choice => {
+            let steps = b.spec(k.id).steps
+            slot(mut c, k.x + 11.0, k.y + k.slot + CHOICE_STEP * 0.5, CHOICE_STEP * steps.to_f32())
+            let (first, _) = shared_name(k.id)
+            c.print(k.x + 5.0, k.y + 12.0 + THROW + 21.0, first, kit.Type { size: 8.8, align: .Left, ..name_type() })
+        }
+        .Row => {}
+        .Knob => {
+            let y = k.y + 36.0
+            for i in 0..11u64 {
+                let (s, o) = ((0.625 + 0.075 * i.to_f32()) * std.f32.TAU).sin_cos()
+                c.line(x + s * 30.0, y - o * 30.0, x + s * 34.0, y - o * 34.0, 1.0, IVORY, 0.85)
+            }
+            c.print(x, k.y + 12.0 + THROW + 33.0, "VOLUME", name_type())
+        }
+    }
+}
+fn shared_name(id: u64) -> (str, str) { let n = SHARED_NAMES[id - MIX]; (n.0.clone(), n.1.clone()) }
+fn slot(mut c: kit.Canvas, x: f32, top: f32, long: f32) {
+    c.plate(kit.Plate { x: x - 2.4, y: top - 5.0, w: 4.8, h: long + 12.0, r: 2.4 }, 0x020202, 0x0A0A0B, 1.0)
+    c.line(x + 2.6, top - 2.0, x + 2.6, top + long + 4.0, 0.6, 0x55565A, 0.7)
+}
