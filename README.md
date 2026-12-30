@@ -5,6 +5,7 @@ A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
 - **synth-80**, in the tradition of the Deckard's Dream and the Yamaha CS-80: eight keys, two complete voices for each key, and pressure for every finger.
 - **Juniper**, after the Roland Jupiter-8: eight keys, two sounds that play together or share the keyboard, an arpeggiator, and buttons in every colour.
 - **Dexter**, after the Yamaha DX7: sixteen keys, six operators in 32 algorithms, and it reads DX7 cartridges.
+- **Minnow**, after the Minimoog Model D: three oscillators, a ladder of transistors, one key at a time or eight.
 
 It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.20, because every release can break the syntax.
 
@@ -108,6 +109,22 @@ The 32 pictures along the upper edge choose the algorithm, and the 32 buttons ov
 
 Put `.syx` files into the folder of your own sounds (see below), as they are: banks of 32 voices or single ones. Their voices stand at the end of the list on the display. The effects and what the hands do are not part of a cartridge and start at their first positions.
 
+## Minnow
+
+### The sound
+
+- **Three oscillators** from 32 to 2 feet, with six waveforms. In the range `LO` they are LFOs. With `OSC. 3 CONTROL` off, the third one no longer follows the keys, and its frequency knob reaches over the whole range.
+- **Modulation**: the third oscillator, noise, or some of both, also at the speed of sound. The red rockers send it to the oscillators and to the filter, and the modulation wheel lets it in.
+- **Mixer**: every source has a rocker and a volume. `FEEDBACK` is the trick of a cable from the output to the external input: it makes the sound fatter, and in the end it growls.
+- **Filter**: four steps of transistors, each of which bends what is loud. Over 8 on `EMPHASIS` it whistles by itself; with both `KEYBOARD CONTROL` rockers on, one can play that whistle.
+- **Contours**: attack, decay and sustain. The rocker `DECAY` beside the keys lets a sound ring after the key; without it, it stops at once. `GLIDE` works only with its rocker.
+
+### Playing
+
+`MONO` plays one key at a time. `PRIORITY` chooses between the last key and, as on the original, the lowest one. With `SINGLE`, the contours start only after all keys were up. `UNISON` puts eight voices on a key, and `POLY` plays chords.
+
+The plate in the wood holds what the original never had: these modes, an arpeggiator, velocity, pressure, chorus, drive, echo and reverb.
+
 ## Your own sounds
 
 They are text files, in a folder for each synth:
@@ -124,15 +141,16 @@ A program connects to every MIDI device by itself, also when it is plugged in la
 
 Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1) work at once, and so do these controllers. For an MPE controller, turn `MPE` on: each channel then has its own bend over 48 semitones, pressure, and brilliance on 74.
 
-| Number | synth-80 | Juniper | Dexter |
-|---|---|---|---|
-| 5, 7 | Portamento, volume | The same | The same |
-| 8 | Mix of the voices | Balance of the sounds | |
-| 71, 74 | Resonance, brilliance | Resonance, cutoff | Feedback, bright |
-| 72, 73 | | Release, attack | |
-| 76, 77 | Sub oscillator | | LFO speed and pitch |
-| 91, 93 | Reverb, chorus | The same | The same |
-| 94 | Detune | | |
+| Number | synth-80 | Juniper | Dexter | Minnow |
+|---|---|---|---|---|
+| 5, 7 | Portamento, volume | The same | The same | The same |
+| 8 | Mix of the voices | Balance of the sounds | | |
+| 71, 74 | Resonance, brilliance | Resonance, cutoff | Feedback, bright | Emphasis, cutoff |
+| 72, 73 | | Release, attack | | 73: attack |
+| 76, 77 | Sub oscillator | | LFO speed and pitch | |
+| 91, 93 | Reverb, chorus | The same | The same | The same |
+| 94 | Detune | | | |
+| 65, 75 | | | | Glide on and off, decay |
 
 ## Push 2
 
@@ -143,7 +161,7 @@ A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it
 | Pads | Play in a scale, each with its own pressure |
 | Buttons over the screen | The eight pages of controls |
 | Eight encoders | The controls on the screen. Hold Shift for fine steps |
-| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off |
+| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off. Minnow uses only the last four |
 | Octave, Scale, arrows | Octave, next scale, presets |
 | Tempo, swing and master encoders | Preset, brilliance, volume |
 | Touch strip, pedal | Pitch bend, sustain |
@@ -158,7 +176,7 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
 - `shared/app`: the program, on SDL3.
 - `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
-- `synth-80/`, `juniper/` and `dexter/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `synth-80/`, `juniper/`, `dexter/` and `minnow/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
 
 A new synth needs a folder like `juniper/`, a line in `workspace.blood`, and its name in `build.sh`.

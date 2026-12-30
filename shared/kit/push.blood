@@ -85,8 +85,8 @@ pub fn Brain.event(mut m: Brain, b: Board, msg: u32) {
         return
     }
     match n {
-        20 | 21 => { m.layer = n - 20; m.both = false }
-        22 => { m.both = !m.both }
+        20 | 21 => if b.model.desk.voices.len() == 2 { m.layer = n - 20; m.both = false }
+        22 => { m.both = !m.both && b.model.desk.voices.len() == 2 }
         24 | 58 => { m.scale = (m.scale + (if m.shift { SCALES.len() - 1 } else { 1 })) % SCALES.len(); m.laid = false }
         25 => { m.root = (m.root + (if m.shift { 11 } else { 1 })) % 12; m.laid = false }
         26 | 44 | 46 => ask_preset(b, -1)
@@ -145,6 +145,7 @@ pub fn Brain.lights(m: Brain, b: Board) -> Lights {
     l.buttons[22] = if m.both { LED_HOT } else { LED_FAINT }
     for n in 24..28u64 { l.buttons[n] = LED_ALL }
     let count = b.model.desk.voices.len()
+    if count == 0 { for n in 20..23u64 { l.buttons[n] = 0 } }
     if count > 2 {
         for i in 0..(if own { 6u64 } else { 4 }) {
             let on = i < count && (b.model.desk.switch is .None || b.param(i * b.model.layer + (b.model.desk.switch ?? 0)) > 0.5)
@@ -206,7 +207,7 @@ pub fn Brain.draw(mut m: Brain, b: Board, mut c: Canvas, dt: f32) {
                 foot(mut c, i, b.model.desk.voices[i], if on { b.model.desk.inks[i % 2] } else { 0x5A6478 }, i == m.layer)
             }
         }
-    } else {
+    } else if count == 2 {
         foot(mut c, 0, b.model.desk.voices[0], b.model.desk.inks[0], own && (m.layer == 0 || m.both))
         foot(mut c, 1, b.model.desk.voices[1], b.model.desk.inks[1], own && (m.layer == 1 || m.both))
         foot(mut c, 2, "LINK", 0xFFFFFF, m.both)

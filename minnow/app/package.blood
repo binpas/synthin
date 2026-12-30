@@ -1,0 +1,8 @@
+/// minnow as a program.
+Package {
+    name: "minnow.app"
+    version: "0.1.0"
+    entry: "minnow.app.main"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "minnow" }]
+    ffi: Ffi { symbols: ["synth_audio"] }
+}

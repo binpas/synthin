@@ -154,9 +154,11 @@ fn Engine.sound<V: Voices>(mut e: Engine<V>, note: u32, channel: u64, velocity: 
         .Poly | .Reuse => e.start(e.choose(note, channel), note, channel, velocity, true)
         .Unison | .Solo => {
             // A new key while another is down bends the note and does not strike it again.
-            let fresh = e.keys.stack.len() == 0
+            let fresh = e.keys.stack.len() == 0 || e.habits.again
             e.keys.stack.retain { n => n & 127 != note }
             if e.keys.stack.len() < 128 { e.keys.stack.push(note | (channel.to_u32() << 8)) }
+            // A key over the lowest one waits for its turn.
+            if e.keys.top(e.habits) & 127 != note { return }
             let count: u64 = if e.habits.assign == .Unison { 8 } else { 1 }
             for i in 0..count { e.start(i, note, channel, velocity, fresh) }
             for i in count..e.keys.count { e.keys.key[i].down = false; e.keys.key[i].held = false }
@@ -180,7 +182,7 @@ fn Engine.silence<V: Voices>(mut e: Engine<V>, channel: u64, note: u32) {
     if single && e.keys.stack.len() > 0 {
         e.keys.stack.retain { n => n & 127 != note }
         if e.keys.stack.len() > 0 {
-            let top = e.keys.stack[e.keys.stack.len() - 1]
+            let top = e.keys.top(e.habits)
             for i in 0..(if e.habits.assign == .Unison { 8u64 } else { 1 }) {
                 if e.keys.key[i].note != top & 127 {
                     e.keys.last_pitch = e.keys.key[i].pitch

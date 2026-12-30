@@ -30,6 +30,8 @@ namespace kit
     /// How far below or above a note starts, in semitones.
     onset: f32 = 0.0
     mpe: bool = false, bend_range: f32 = 2.0
+    /// For single notes: the lowest key wins and not the last one, and whether each key starts the envelopes.
+    lowest: bool = false, again: bool = false
     /// Keys go on sounding when the fingers leave.
     hold: bool = false
     /// Steps of the arpeggio in a second, or 0 for none; how many octaves; and which notes it takes.
@@ -52,6 +54,12 @@ pub struct Keys {
 }
 pub fn Keys.new(count: u64) -> Keys { Keys { key: [Key {}; 16], count, stack: Vec.with_capacity(128), chord: Vec.with_capacity(128) } }
 
+/// The key that wins when only one can sound.
+fn Keys.top(k: Keys, h: Habits) -> u32 {
+    let best = k.stack[k.stack.len() - 1]
+    if h.lowest { for n in k.stack { if n & 127 < best & 127 { best = n } } }
+    best
+}
 /// How far the wheels bend key `i`, in semitones.
 @inline pub fn Keys.bent(k: Keys, i: u64, h: Habits) -> f32 {
     let c = k.key[i].channel

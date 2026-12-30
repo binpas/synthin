@@ -3,7 +3,10 @@
 namespace kit
 
 @derive(Copy, Eq)
-pub enum Unit { Percent, Signed, Number, Hertz, Seconds, Cents, Semitones, Names }
+pub enum Unit { Percent, Signed, Number, Hertz, Seconds, Cents, Semitones, Names
+    /// A distance between two tones, in cents. Near the middle the control is finer.
+    Interval
+}
 
 /// A control. It is a number from 0 to 1, and this says what the number means.
 pub struct Spec {
@@ -43,7 +46,7 @@ pub struct Model {
     /// How many keys can sound at once: 8 or 16.
     keys: u64 = 8
     /// How many controls one layer has: a voice, or an operator. The first layer comes first, and what they
-    /// share comes last.
+    /// share comes last. A synth without layers has none here, and no names for them.
     layer: u64
     /// What stands before the name of a control of each layer, such as `II `.
     prefix: Vec<str>
@@ -69,11 +72,13 @@ pub fn Model.section_name(m: Model, id: u64) -> str { "${m.controls[id].section}
 pub fn Spec.plain(s: Spec, at: f32) -> f32 {
     let x = std.f32.clamp(at, 0.0, 1.0)
     if s.steps > 0 { return s.lo + std.f32.round(x * s.steps.to_f32()) * (s.hi - s.lo) / s.steps.to_f32() }
+    if s.unit == .Interval { let t = x * 2.0 - 1.0; return s.hi * t * t.abs() }
     if s.bent() { s.lo * std.f32.pow(s.hi / s.lo, x) } else { s.lo + (s.hi - s.lo) * x }
 }
 /// The position from 0 to 1 of a value in the unit of the control.
 pub fn Spec.position(s: Spec, value: f32) -> f32 {
     let v = std.f32.clamp(value, s.lo, s.hi)
+    if s.unit == .Interval { return 0.5 + 0.5 * std.f32.copysign(std.f32.sqrt(v.abs() / s.hi), v) }
     if s.bent() { std.f32.log2(v / s.lo) / std.f32.log2(s.hi / s.lo) } else { (v - s.lo) / (s.hi - s.lo) }
 }
 pub fn Spec.initial(s: Spec) -> f32 { s.position(s.init) }
@@ -95,6 +100,7 @@ pub fn Spec.reading(s: Spec, at: f32) -> str {
         .Signed => signed(v * 100.0)
         .Number => if s.lo < 0.0 { signed(v) } else { "$i" }
         .Cents => "${signed(v)} C"
+        .Interval => if v.abs() < 99.5 { "${signed(v)} C" } else { "${if v > 0.0 { "+" } else { "" }}${fixed(v / 100.0, 2)} ST" }
         .Hertz => if v >= 1000.0 { "${fixed(v / 1000.0, 2)} KHZ" } else if v >= 100.0 { "${fixed(v, 0)} HZ" } else { "${fixed(v, 2)} HZ" }
         .Seconds => if v >= 1.0 { "${fixed(v, 2)} S" } else if v <= 0.00101 { "OFF" } else { "${fixed(v * 1000.0, if v < 0.01 { 1 } else { 0 })} MS" }
         .Semitones => if s.lo < 0.0 { "${signed(v)} ST" } else { "$i ST" }
@@ -108,6 +114,7 @@ pub fn Spec.short_reading(s: Spec, at: f32) -> str {
         .Hertz => text.replace("KHZ", "kHz").replace("HZ", "Hz")
         .Seconds => text.replace("MS", "ms").replace(" S", " s")
         .Cents => text.replace(" C", " ct")
+        .Interval => text.replace(" C", " ct").replace(" ST", "")
         _ => text
     }
 }
@@ -128,6 +135,6 @@ pub fn Spec.understand(s: Spec, text: str) -> Option<f32> {
     let v = (std.num.parse_f64(up[from..end]) ?? std.f64.NAN).to_f32()
     if !v.is_finite() { return .None }
     let unit = up[end..up.len()].clone()
-    let scale = match s.unit { .Percent | .Signed => 0.01, .Hertz => if unit.starts_with("K") { 1000.0 } else { 1.0 }, .Seconds => if unit.starts_with("M") { 0.001 } else { 1.0 }, _ => 1.0 }
+    let scale = match s.unit { .Percent | .Signed => 0.01, .Hertz => if unit.starts_with("K") { 1000.0 } else { 1.0 }, .Seconds => if unit.starts_with("M") { 0.001 } else { 1.0 }, .Interval => if unit.starts_with("S") { 100.0 } else { 1.0 }, _ => 1.0 }
     .Some(s.position(v * scale))
 }
