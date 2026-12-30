@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=junebug
+Comment=Eight-voice synthesizer with a sub oscillator and a bucket-brigade chorus
+Exec=junebug
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;polyphonic;midi;push;

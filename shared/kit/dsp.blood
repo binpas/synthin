@@ -91,3 +91,33 @@ pub fn Env.step(mut e: Env, a: f32, d: f32, s: f32, r: f32, quick: [f32; 8], fol
         } else { e.level[i] += (s - e.level[i]) * std.f32.min(decay * k, 1.0) }
     }
 }
+
+/// A low-pass of four equal poles. Each of them is an amplifier that bends what is loud, and a capacitor.
+@derive(Copy) pub struct Poles { priv pole: [simd<f32, 8>; 4] }
+pub fn Poles.new() -> Poles { Poles { pole: [all8(0.0); 4] } }
+/// The next sample. `g` is the warp of the corner and `peak` the feedback, which whistles from 4 on. `rough` says
+/// how much the poles bend, and `round` how much the feedback does.
+@inline pub fn Poles.next(mut f: Poles, sum: simd<f32, 8>, g: simd<f32, 8>, most: simd<f32, 8>, rough: simd<f32, 8>, round: simd<f32, 8>) -> simd<f32, 8> {
+    let one = all8(1.0)
+    let two = all8(2.0)
+    // How far each pole bends is taken from the charges that are there; with that, the filter and its
+    // feedback are solved at once for this very sample.
+    let peak = most * slope(f.pole[3] * round)
+    let g0 = g * slope((sum - peak * f.pole[3] - f.pole[0]) * rough)
+    let g1 = g * slope((f.pole[0] - f.pole[1]) * rough)
+    let g2 = g * slope((f.pole[1] - f.pole[2]) * rough)
+    let g3 = g * slope((f.pole[2] - f.pole[3]) * rough)
+    let (d0, d1, d2, d3) = (one / (one + g0), one / (one + g1), one / (one + g2), one / (one + g3))
+    // The last pole as `rest + pass * input`.
+    let rest = ((f.pole[0] * d0 * g1 + f.pole[1]) * d1 * g2 + f.pole[2]) * d2 * g3 * d3 + f.pole[3] * d3
+    let pass = g0 * d0 * g1 * d1 * g2 * d2 * g3 * d3
+    let out = (rest + pass * sum) / (one + peak * pass)
+    let q0 = (f.pole[0] + g0 * (sum - peak * out)) * d0
+    let q1 = (f.pole[1] + g1 * q0) * d1
+    let q2 = (f.pole[2] + g2 * q1) * d2
+    f.pole[0] = q0 * two - f.pole[0]
+    f.pole[1] = q1 * two - f.pole[1]
+    f.pole[2] = q2 * two - f.pole[2]
+    f.pole[3] = out * two - f.pole[3]
+    out
+}

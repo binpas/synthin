@@ -1,0 +1,120 @@
+/// The controls of junebug and what is special about it. The first ones follow the Roland Juno-106; from the
+/// arpeggio on come those that it never had.
+namespace junebug
+
+pub const LFO_RATE: u64 = 0
+pub const LFO_DELAY: u64 = 1
+pub const RANGE: u64 = 2
+pub const DCO_LFO: u64 = 3
+pub const PWM: u64 = 4
+pub const PWM_BY: u64 = 5
+pub const PULSE: u64 = 6
+pub const SAW: u64 = 7
+pub const SUB: u64 = 8
+pub const NOISE: u64 = 9
+pub const HPF: u64 = 10
+pub const CUTOFF: u64 = 11
+pub const RES: u64 = 12
+pub const POLARITY: u64 = 13
+pub const ENV: u64 = 14
+pub const VCF_LFO: u64 = 15
+pub const KEYS: u64 = 16
+pub const VCA_BY: u64 = 17
+pub const LEVEL: u64 = 18
+pub const ATTACK: u64 = 19
+pub const DECAY: u64 = 20
+pub const SUSTAIN: u64 = 21
+pub const RELEASE: u64 = 22
+pub const CHORUS: u64 = 23
+pub const HOLD: u64 = 24
+pub const ASSIGN: u64 = 25
+pub const VOLUME: u64 = 26
+pub const PORTAMENTO: u64 = 27
+pub const PORTA_ON: u64 = 28
+pub const BEND: u64 = 29
+pub const BEND_VCF: u64 = 30
+pub const BEND_LFO: u64 = 31
+pub const ARP_MODE: u64 = 32
+pub const ARP_RANGE: u64 = 33
+pub const ARP_RATE: u64 = 34
+pub const VEL_FILTER: u64 = 35
+pub const VEL_LEVEL: u64 = 36
+pub const TOUCH_FILTER: u64 = 37
+pub const TOUCH_LFO: u64 = 38
+pub const TUNE: u64 = 39
+pub const AGE: u64 = 40
+pub const DETUNE: u64 = 41
+pub const SPREAD: u64 = 42
+pub const MPE: u64 = 43
+pub const DRIVE: u64 = 44
+pub const DELAY_TIME: u64 = 45
+pub const DELAY_FEED: u64 = 46
+pub const DELAY_MIX: u64 = 47
+pub const REVERB_TIME: u64 = 48
+pub const REVERB_DAMP: u64 = 49
+pub const REVERB_MIX: u64 = 50
+pub const CONTROL_COUNT: u64 = 51
+
+fn turn(key: str, name: str, section: str, choices: str, init: f32) -> kit.Spec {
+    let top = choices.split("|").len().to_u32() - 1
+    kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Names, hi: top.to_f32(), init, steps: top, choices: choices.clone() }
+}
+fn switch(key: str, name: str, section: str, init: f32) -> kit.Spec { turn(key, name, section, "OFF|ON", init) }
+fn amount(key: str, name: str, section: str, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Percent, init } }
+fn seconds(key: str, name: str, section: str, lo: f32, hi: f32, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Seconds, lo, hi, init } }
+fn hertz(key: str, name: str, section: str, lo: f32, hi: f32, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Hertz, lo, hi, init } }
+
+fn specs() -> Vec<kit.Spec> {
+    let out = [
+        hertz("lfo_rate", "RATE", "LFO ", 0.1, 30.0, 4.5), seconds("lfo_delay", "DELAY", "LFO ", 0.001, 3.0, 0.001)
+        turn("range", "RANGE", "", "16'|8'|4'", 1.0), amount("dco_lfo", "LFO", "DCO ", 0.0), amount("pwm", "PWM", "", 0.3), turn("pwm_by", "PWM BY", "", "LFO|MAN", 0.0)
+        switch("pulse", "PULSE", "", 0.0), switch("saw", "SAW", "", 1.0), amount("sub", "SUB", "", 0.0), amount("noise", "NOISE", "", 0.0)
+        turn("hpf", "HPF", "", "0|1|2|3", 1.0)
+        hertz("cutoff", "CUTOFF", "", 16.0, 20480.0, 1800.0), amount("res", "RES", "", 0.1), turn("polarity", "POLARITY", "", "UP|DOWN", 0.0), amount("env", "ENV", "VCF ", 0.2), amount("vcf_lfo", "LFO", "VCF ", 0.0), amount("keys", "KYBD", "", 0.5)
+        turn("vca_by", "VCA BY", "", "ENV|GATE", 0.0), kit.Spec { key: "level", name: "LEVEL", unit: .Number, lo: -5.0, hi: 5.0 }
+        seconds("attack", "ATTACK", "", 0.0015, 3.0, 0.003), seconds("decay", "DECAY", "", 0.0015, 12.0, 0.6), amount("sustain", "SUSTAIN", "", 0.7), seconds("release", "RELEASE", "", 0.0015, 12.0, 0.3)
+        turn("chorus", "CHORUS", "", "OFF|I|II|I+II", 1.0)
+        switch("hold", "HOLD", "", 0.0), turn("assign", "ASSIGN", "", "POLY 1|POLY 2|UNISON", 0.0), amount("volume", "VOLUME", "", 0.55)
+        seconds("portamento", "TIME", "Glide ", 0.002, 5.0, 0.12), switch("porta_on", "GLIDE", "", 0.0)
+        kit.Spec { key: "bend", name: "DCO", section: "Bend ", unit: .Semitones, hi: 12.0, init: 2.0, steps: 12 }, amount("bend_vcf", "VCF", "Bend ", 0.0), amount("bend_lfo", "LFO", "Bend ", 0.4)
+        turn("arp_mode", "ARPEGGIO", "", "OFF|UP|DOWN|U&D|RANDOM", 0.0), turn("arp_range", "RANGE", "Arp ", "1|2|3|4", 0.0), hertz("arp_rate", "RATE", "Arp ", 1.0, 20.0, 8.0)
+        amount("vel_filter", "FILTER", "Velocity ", 0.2), amount("vel_level", "LEVEL", "Velocity ", 0.3), amount("touch_filter", "FILTER", "Touch ", 0.2), amount("touch_lfo", "LFO", "Touch ", 0.0)
+        kit.Spec { key: "tune", name: "TUNE", unit: .Cents, lo: -100.0, hi: 100.0 }, amount("age", "AGE", "", 0.3), amount("detune", "DETUNE", "", 0.3), amount("spread", "SPREAD", "", 0.0), switch("mpe", "MPE", "", 0.0)
+        amount("drive", "DRIVE", "", 0.0), seconds("delay_time", "DELAY", "", 0.02, 1.6, 0.38), amount("delay_feed", "FEED", "Delay ", 0.35), amount("delay_mix", "ECHO", "", 0.0)
+        seconds("reverb_time", "SPACE", "", 0.3, 30.0, 2.5), amount("reverb_damp", "DAMP", "", 0.4), amount("reverb_mix", "REVERB", "", 0.1),
+    ]
+    out
+}
+
+priv const PUSH_PAGES: [[u64; 8]; 8] = [
+    [LFO_RATE, LFO_DELAY, RANGE, DCO_LFO, PWM, PWM_BY, PULSE, SAW]
+    [SUB, NOISE, HPF, VCA_BY, LEVEL, ASSIGN, DETUNE, AGE]
+    [CUTOFF, RES, POLARITY, ENV, VCF_LFO, KEYS, HPF, DRIVE]
+    [ATTACK, DECAY, SUSTAIN, RELEASE, ENV, VCA_BY, LEVEL, CHORUS]
+    [CUTOFF, RES, ENV, SUB, PWM, CHORUS, REVERB_MIX, DELAY_MIX]
+    [PORTAMENTO, PORTA_ON, BEND, BEND_VCF, BEND_LFO, SPREAD, TUNE, MPE]
+    [ARP_MODE, ARP_RANGE, ARP_RATE, HOLD, VEL_FILTER, VEL_LEVEL, TOUCH_FILTER, TOUCH_LFO]
+    [DRIVE, DELAY_TIME, DELAY_FEED, DELAY_MIX, REVERB_TIME, REVERB_DAMP, REVERB_MIX, VOLUME]
+]
+/// The red, blue and orange of the panel.
+priv const PUSH_PALETTE: [kit.Paint; 8] = [
+    kit.Paint { index: kit.LED_ONE, ink: 0x2080FF }, kit.Paint { index: kit.LED_ONE_DIM, ink: 0x082860 }, kit.Paint { index: kit.LED_TWO, ink: 0xFF9000 }, kit.Paint { index: kit.LED_TWO_DIM, ink: 0x703800 }
+    kit.Paint { index: kit.LED_ALL, ink: 0xFF2818 }, kit.Paint { index: kit.LED_SCALE, ink: 0xD0E8FF }, kit.Paint { index: kit.LED_FAINT, ink: 0x606870 }
+    kit.Paint { index: kit.LED_HOT, ink: 0xFFFFFF },
+]
+priv const WIRING: [kit.Wiring; 10] = [
+    kit.Wiring { cc: 5, id: PORTAMENTO }, kit.Wiring { cc: 7, id: VOLUME }, kit.Wiring { cc: 65, id: PORTA_ON }, kit.Wiring { cc: 71, id: RES }, kit.Wiring { cc: 72, id: RELEASE }, kit.Wiring { cc: 73, id: ATTACK }
+    kit.Wiring { cc: 74, id: CUTOFF }, kit.Wiring { cc: 76, id: LFO_RATE }, kit.Wiring { cc: 91, id: REVERB_MIX }, kit.Wiring { cc: 93, id: CHORUS },
+]
+
+pub fn model() -> kit.Model {
+    kit.Model {
+        // The class spells "junebug" and "vst3 v1".
+        name: "junebug", class: (0x6A756E6562756700, 0x7673743320763101), controls: specs(), layer: 0, prefix: []
+        factory: [f.clone() for f in FACTORY], first: 0, wiring: [w for w in WIRING]
+        desk: kit.Desk {
+            tabs: ["LFO+DCO", "MIX", "FILTER", "ENVELOPE", "QUICK", "BENDER", "PLAYING", "SPACE"], pages: PUSH_PAGES, own: 0
+            inks: [0x58AEFF, 0xFFA030, 0xFF6A50], palette: PUSH_PALETTE, voices: [], master: VOLUME, swing: CUTOFF
+        }
+    }
+}

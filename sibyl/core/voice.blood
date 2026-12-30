@@ -29,7 +29,7 @@ priv const OFF_TIME: [f32; 8] = [0.25, -0.70, 0.50, 0.90, -0.20, -0.95, 0.65, -0
     priv step_a: kit.Ramp, priv step_b: kit.Ramp, priv width_a: kit.Ramp, priv width_b: kit.Ramp
     priv mix_a: kit.Ramp, priv mix_b: kit.Ramp, priv noise: kit.Ramp, priv poly: kit.Ramp, priv depth: kit.Ramp, priv lfo: kit.Ramp
     priv low: kit.Ramp, priv peak: kit.Ramp, priv gain: kit.Ramp
-    priv pink: [simd<f32, 8>; 3], priv pole: [simd<f32, 8>; 4]
+    priv pink: [simd<f32, 8>; 3], priv poles: kit.Poles
     filter: kit.Env = kit.Env {}, loud: kit.Env = kit.Env {}
 }
 fn Bank.new() -> Bank {
@@ -41,7 +41,7 @@ fn Bank.new() -> Bank {
         // Free oscillators never start together.
         phase_a: std.simd.f32x8.from_array([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), phase_b: std.simd.f32x8.from_array([0.52, 0.12, 0.35, 0.88, 0.07, 0.64, 0.81, 0.26])
         last_a: z, last_b: z, step_a: s, step_b: s, width_a: w, width_b: w, mix_a: r, mix_b: r, noise: r, poly: r, depth: r, lfo: r
-        low: kit.Ramp.new(0.05), peak: r, gain: r, pink: [z; 3], pole: [z; 4]
+        low: kit.Ramp.new(0.05), peak: r, gain: r, pink: [z; 3], poles: kit.Poles.new()
     }
 }
 fn Bank.strike(mut y: Bank, lane: u64) { y.filter.rising[lane] = true; y.loud.rising[lane] = true }
@@ -122,7 +122,6 @@ fn Bank.play(mut state: Bank, v: [f32], moved: bool, hiss: [f32], from: u64, sid
     // Work on a copy: it stays in registers during the loop.
     let y = state
     let one = kit.all8(1.0)
-    let two = kit.all8(2.0)
     let half = kit.all8(0.5)
     let near = one - side
     let shape_a = waves(v[SAW_A], 0.0, v[PULSE_A])
@@ -181,29 +180,9 @@ fn Bank.play(mut state: Bank, v: [f32], moved: bool, hiss: [f32], from: u64, sid
         let sum = a * y.mix_a.next() + y.last_b * y.mix_b.next() + raw * (y.noise.next() + kit.all8(0.00001))
         y.last_b = b
 
-        // Four equal poles. Each step is an amplifier that bends what is loud, and a capacitor. How far each
-        // bends is taken from the charges that are there; with that, the filter and its feedback are solved
-        // at once for this very sample.
         let g = y.low.next()
         if filter || poly_filter { g = std.simd.f32x8.clamp(g * kit.lift((if filter { sway * kit.all8(3.0) } else { kit.all8(0.0) }) + (if poly_filter { push * kit.all8(3.5) } else { kit.all8(0.0) })), 0.0003, 1.6) }
-        let peak = y.peak.next() * kit.slope(y.pole[3] * round)
-        let g0 = g * kit.slope((sum - peak * y.pole[3] - y.pole[0]) * rough)
-        let g1 = g * kit.slope((y.pole[0] - y.pole[1]) * rough)
-        let g2 = g * kit.slope((y.pole[1] - y.pole[2]) * rough)
-        let g3 = g * kit.slope((y.pole[2] - y.pole[3]) * rough)
-        let (d0, d1, d2, d3) = (one / (one + g0), one / (one + g1), one / (one + g2), one / (one + g3))
-        // The last pole as `rest + pass * input`.
-        let rest = ((y.pole[0] * d0 * g1 + y.pole[1]) * d1 * g2 + y.pole[2]) * d2 * g3 * d3 + y.pole[3] * d3
-        let pass = g0 * d0 * g1 * d1 * g2 * d2 * g3 * d3
-        let out = (rest + pass * sum) / (one + peak * pass)
-        let q0 = (y.pole[0] + g0 * (sum - peak * out)) * d0
-        let q1 = (y.pole[1] + g1 * q0) * d1
-        let q2 = (y.pole[2] + g2 * q1) * d2
-        y.pole[0] = q0 * two - y.pole[0]
-        y.pole[1] = q1 * two - y.pole[1]
-        y.pole[2] = q2 * two - y.pole[2]
-        y.pole[3] = out * two - y.pole[3]
-        let heard = out * y.gain.next()
+        let heard = y.poles.next(sum, g, y.peak.next(), rough, round) * y.gain.next()
         left[n] += std.simd.f32x8.reduce_add(heard * near)
         right[n] += std.simd.f32x8.reduce_add(heard * side)
     }

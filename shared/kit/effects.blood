@@ -77,17 +77,32 @@ pub fn zeros(n: u64) -> Vec<f32> {
     old - into * by
 }
 
+/// The filter before and after a chain of buckets: three poles, flat almost to 10 kHz.
+@derive(Copy) struct Smooth { a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0 }
+@inline fn Smooth.run(mut s: Smooth, x: f32, one: f32, two: f32) -> f32 {
+    let v = (x - s.a) * one / (1.0 + one)
+    let y = v + s.a
+    s.a = y + v
+    let high = y - s.c
+    let band = (s.b + two * high) / (1.0 + two * (two + 0.479))
+    let low = s.c + two * band
+    s.b = band * 2.0 - s.b
+    s.c = low * 2.0 - s.c
+    low
+}
+
 /// Where the controls of the effects stand, in their units.
 @derive(Copy) pub struct Settings {
     drive: f32 = 0.0
-    /// 0 is off, 1 a chorus, 2 an ensemble and 3 a tremolo.
+    /// 0 is off, 1 a chorus, 2 an ensemble and 3 a tremolo. 4 is a chorus of two bucket brigades that move
+    /// against each other, and 5 the same with both of them together.
     chorus: u64 = 0, chorus_speed: f32 = 0.6, chorus_depth: f32 = 0.4
     delay_time: f32 = 0.4, delay_feed: f32 = 0.0, delay_mix: f32 = 0.0
     reverb_time: f32 = 3.0, reverb_damp: f32 = 0.4, reverb_mix: f32 = 0.0, volume: f32 = 0.7
 }
 pub struct Effects {
     priv rate: f32
-    priv swirl_l: Line, priv swirl_r: Line, priv slow: f32 = 0.0, priv fast: f32 = 0.0
+    priv swirl_l: Line, priv swirl_r: Line, priv slow: f32 = 0.0, priv fast: f32 = 0.0, priv into: Smooth = Smooth {}, priv from_l: Smooth = Smooth {}, priv from_r: Smooth = Smooth {}
     priv echo_l: Line, priv echo_r: Line, priv echo_back: f32 = 4000.0, priv dull_l: f32 = 0.0, priv dull_r: f32 = 0.0
     priv wait: Line, priv smear: Vec<Line>, priv smear_len: [u64; 4]
     /// Eight delay lines side by side: sample `t` of line `i` is at `t * 8 + i`.
@@ -170,12 +185,13 @@ fn Effects.swirl(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 16]
     let depth = s.chorus_depth
     let slow = s.chorus_speed / e.rate
     let fast = std.f32.min(s.chorus_speed * 9.7, 11.0) / e.rate
+    let (one, two) = if kind >= 4 { (warp(8842.0, e.rate), warp(9773.0, e.rate)) } else { (0.0f32, 0.0f32) }
     for i in 0..TICK {
         e.slow += slow
         if e.slow >= 1.0 { e.slow -= 1.0 }
         e.fast += fast
         if e.fast >= 1.0 { e.fast -= 1.0 }
-        e.swirl_l.write(l[i])
+        if kind < 4 { e.swirl_l.write(l[i]) }
         e.swirl_r.write(r[i])
         if kind == 1 {
             let a = wave(e.slow)
@@ -199,6 +215,15 @@ fn Effects.swirl(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 16]
             let a = wave((e.slow * 1.0).fract())
             l[i] *= 1.0 - depth * 0.5 * (1.0 + a)
             r[i] *= 1.0 - depth * 0.5 * (1.0 - a)
+        } else if kind >= 4 {
+            // Both chains get the same sound. A triangle moves their clocks between 1.66 and 5.35 ms, and what
+            // is loud bends in the buckets.
+            e.swirl_l.write(soften1(e.into.run((l[i] + r[i]) * 0.5, one, two)))
+            let turn = (1.0 - (e.slow * 4.0 - 2.0).abs()) * 1.845 * depth
+            let x = e.from_l.run(e.swirl_l.tap((3.505 + turn) * ms), one, two)
+            let y = e.from_r.run(e.swirl_l.tap((3.505 + (if kind == 4 { 0.0 - turn } else { turn })) * ms), one, two)
+            l[i] = (l[i] + x) * 0.72
+            r[i] = (r[i] + y) * 0.72
         }
     }
 }

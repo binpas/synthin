@@ -1,0 +1,230 @@
+/// How junebug looks: grey metal between black ends, red bars over the sliders and blue ones over the
+/// memory, and flat buttons in cream, orange and blue.
+namespace junebug
+
+priv const PRINT: u32 = 0xF1F1EE
+priv const PANEL: u32 = 0x59585E
+priv const RED: u32 = 0xD93B33
+priv const BLUE: u32 = 0x4FA0E4
+priv const CREAM: u32 = 0xEDEBDF
+priv const ORANGE: u32 = 0xF3A01E
+
+fn label(size: f32) -> kit.Type { kit.Type { size, ink: PRINT, align: .Middle, bold: true, track: 0.04 } }
+
+/// A flat button of plastic in a black frame.
+fn draw_button(mut c: kit.Canvas, s: kit.Spot, ink: u32, hot: bool) {
+    let face = if hot { kit.between(ink, 0xFFFFFF, 0.35) } else { ink }
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 1.5 }, 0x101012, 0x1C1C1F, 1.0)
+    c.plate(kit.Plate { x: s.x + 1.4, y: s.y + 1.4, w: s.w - 2.8, h: s.h - 2.8, r: 1.2 }, kit.between(face, 0xFFFFFF, 0.12), kit.between(face, 0x000000, 0.14), 1.0)
+    c.rect(s.x + 2.4, s.y + s.h - 5.0, s.w - 4.8, 2.6, 0x000000, 0.16)
+}
+/// The cap of a slider: dark plastic with a white line across.
+fn draw_cap(mut c: kit.Canvas, x: f32, y: f32, half: f32, hot: bool) {
+    let p = kit.Plate { x: x - half, y: y - 6.5, w: half * 2.0, h: 13.0, r: 1.6 }
+    c.shadow(kit.Plate { y: p.y + 4.0, ..p }, 5.0, 0.8)
+    c.plate(p, if hot { 0x8A8A90 } else { 0x6C6C72 }, 0x1B1B1E, 1.0)
+    c.plate(kit.Plate { x: p.x + 1.2, y: p.y + 4.2, w: p.w - 2.4, h: 4.6, r: 0.8 }, if hot { 0x55555B } else { 0x3C3C41 }, 0x2A2A2E, 1.0)
+    c.rect(p.x + 0.6, y - 0.9, p.w - 1.2, 1.8, 0xFFFFFF, 1.0)
+}
+fn run_ink(id: u64, i: u64) -> u32 { match id { HOLD => ORANGE, CHORUS => if i == 0 { CREAM } else { ORANGE }, _ => CREAM } }
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    if k.id >= ARP_MODE { kit.draw_small(mut c, b, k, at, hot, SMALL); return }
+    let x = k.x + k.w * 0.5
+    match k.look {
+        .Slider => draw_cap(mut c, x, k.cap(at), 13.0, hot)
+        .Lever => draw_cap(mut c, x, k.cap(at), 10.0, hot)
+        .Knob => c.knob(x, k.y + k.slot, 14.0, at, false, 0.0, hot)
+        .Choice => {
+            let y = k.y + k.slot + k.long * (0.5 + at)
+            c.plate(kit.Plate { x: x - 6.0, y: y - 7.0, w: 12.0, h: 14.0, r: 1.5 }, if hot { 0x77777D } else { 0x5A5A60 }, 0x242428, 1.0)
+            c.rect(x - 5.0, y - 0.8, 10.0, 1.6, 0xFFFFFF, 0.95)
+        }
+        .Row => {
+            let one = b.spec(k.id).steps == 1
+            let now = std.f32.round(at * b.spec(k.id).steps.to_f32()).to_u64()
+            for i in 0..(if one { 1u64 } else { b.spec(k.id).steps.to_u64() + 1 }) {
+                let left = k.x + i.to_f32() * k.long
+                draw_button(mut c, kit.Spot { x: left, y: k.y + 24.0, w: k.long, h: 26.0 }, run_ink(k.id, i), hot)
+                c.lamp(left + k.long * 0.5, k.y + 13.0, if one { now == 1 } else { now == i })
+            }
+        }
+    }
+}
+
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32, asked: Option<u64>) {
+    let now = patch(b)
+    let (one, two) = if asked is .Some(n) { (n % 8 + 1, if (time * 3.0).fract() < 0.5 { kit.DARK } else { 8 }) } else if now is .Some(i) { (i / 8 % 8 + 1, i % 8 + 1) } else { (kit.DASH, kit.DASH) }
+    c.figure(856.0, 254.0, one)
+    c.figure(884.0, 254.0, two)
+    c.lamp(PLACES.push.x + 16.0, BUTTONS_Y - 11.0, kit.push_lamp(b, time))
+    let group = if asked is .Some(n) { n / 8 } else if now is .Some(i) { i / 64 } else { 2 }
+    for i in 0..2u64 { c.lamp(560.0, BUTTONS_Y + 5.0 + i.to_f32() * 16.0, group == i) }
+    // The bender leans the way that the pitch goes.
+    let r = PLACES.ribbon
+    let x = r.x + r.w * 0.5
+    let to = x + b.level(.Bend) * r.w * 0.34
+    c.shadow(kit.Plate { x: to - 15.0, y: r.y + 10.0, w: 30.0, h: 18.0, r: 4.0 }, 6.0, 0.9)
+    c.plate(kit.Plate { x: to - 15.0, y: r.y + 5.0, w: 30.0, h: 20.0, r: 4.0 }, 0x4C4C52, 0x101012, 1.0)
+    c.plate(kit.Plate { x: to - 12.0, y: r.y + 7.0, w: 24.0, h: 6.0, r: 3.0 }, 0x7A7A82, 0x3C3C42, 1.0)
+    if PLACES.wheel is .Some(w) { draw_cap(mut c, w.x + w.w * 0.5, w.y + w.h - 8.0 - b.level(.Wheel) * (w.h - 16.0), 9.0, false) }
+}
+
+/// The picture on the display that belongs to a control.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let t = kit.trace(1.0)
+    match id {
+        LFO_RATE | LFO_DELAY | DCO_LFO | VCF_LFO => graph_lfo(mut s.beam, t, b)
+        RANGE | PWM | PWM_BY | PULSE | SAW | SUB => graph_wave(mut s.beam, t, b)
+        CUTOFF | RES | KEYS => kit.graph_poles(mut s.beam, t, b.plain(CUTOFF), std.f32.min(b.param(RES) * 4.5, 3.95))
+        ATTACK | DECAY | SUSTAIN | RELEASE => kit.graph_env(mut s.beam, t, [b.param(ATTACK), b.param(DECAY), b.param(SUSTAIN), b.param(RELEASE)], false)
+        ENV | POLARITY => kit.graph_env(mut s.beam, t, [b.param(ATTACK), b.param(DECAY), b.param(SUSTAIN), b.param(RELEASE)], b.param(POLARITY) > 0.5)
+        _ => { return false }
+    }
+    true
+}
+/// A triangle that grows while the delay lets it in.
+fn graph_lfo(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let wait = if b.plain(LFO_DELAY) <= 0.0011 { 0.0 } else { b.param(LFO_DELAY) }
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0
+        let tall = if wait <= 0.0 { 1.0 } else { std.f32.clamp((u - wait * 0.35) / (wait * 0.45), 0.0, 1.0) }
+        t.to(mut c, g.x + g.w * u, g.y + g.h * (0.5 - 0.42 * tall * (1.0 - ((u * 6.0 + 0.25).fract() * 4.0 - 2.0).abs())))
+    }
+}
+/// The sum of the waves that are on, with the tone an octave below them.
+fn graph_wave(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let width = 0.5 + 0.45 * b.param(PWM)
+    let below = b.param(SUB) * b.param(SUB) * 1.3
+    let (saw, pulse) = (b.param(SAW), b.param(PULSE))
+    let most = std.f32.max(saw + pulse + below, 1.0)
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0 * 4.0 + 0.0001
+        let ph = u.fract()
+        let y = saw * (ph * 2.0 - 1.0) + pulse * (if ph < width { 1.0 } else { -1.0 }) + below * (if (u * 0.5).fract() < 0.5 { 1.0 } else { -1.0 })
+        t.to(mut c, g.x + g.w * i.to_f32() / 159.0, g.y + g.h * (0.5 - 0.45 * y / most))
+    }
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    c.fill(PANEL)
+    c.sheen(700.0, 60.0, 900.0, 170.0, 0x6A696F, 0.7)
+    c.fade(0.0, 0.0, 1600.0, 14.0, 0xFFFFFF, 0.16, 0.0)
+    c.fade(0.0, 412.0, 1600.0, 20.0, 0x000000, 0.0, 0.42)
+    c.rect(0.0, 432.0, 1600.0, 204.0, 0x3A3A3F, 1.0)
+    c.fade(0.0, 432.0, 1600.0, 12.0, 0x000000, 0.65, 0.0)
+    // The black ends.
+    for x in [0.0f32, 1576.0] {
+        c.shadow(kit.Plate { x, y: 0.0, w: 24.0, h: 636.0, r: 1.0 }, 7.0, 0.6)
+        c.plate(kit.Plate { x, y: -4.0, w: 24.0, h: 644.0, r: 1.0 }, 0x222225, 0x0E0E10, 1.0)
+        c.rect(if x == 0.0 { 22.4 } else { 1576.0 }, 0.0, 1.2, 636.0, 0x4A4A50, 0.7)
+    }
+
+    // The bars, with a thin gap between them, and the lines that end each section.
+    c.rect(30.0, BAR_Y, 268.0, 12.0, CREAM, 1.0)
+    c.rect(30.0, RULE_Y, 268.0, 5.0, CREAM, 1.0)
+    for s in SECTIONS {
+        c.rect(s.0 + 1.0, BAR_Y, s.1 - s.0 - 2.0, 22.0, RED, 1.0)
+        c.rect(s.0 + 1.0, RULE_Y, s.1 - s.0 - 2.0, 5.0, RED, 1.0)
+        c.print((s.0 + s.1) * 0.5, BAR_Y + 16.6, s.2, label(15.0))
+        c.rect(s.0 - 0.6, TOP_Y - 2.0, 1.2, RULE_Y - TOP_Y - 4.0, PRINT, 0.85)
+    }
+    c.rect(1371.4, TOP_Y - 2.0, 1.2, RULE_Y - TOP_Y - 4.0, PRINT, 0.85)
+    c.rect(1374.0, BAR_Y, 196.0, 12.0, BLUE, 1.0)
+    c.rect(1374.0, RULE_Y - 50.0, 196.0, 5.0, BLUE, 1.0)
+    c.print(1472.0, RULE_Y - 62.0, "JUNEBUG", kit.Type { size: 39.0, ink: 0xFBFBFA, align: .Middle, bold: true, track: 0.02 })
+    c.print(1472.0, RULE_Y - 29.0, "EIGHT-VOICE POLYPHONIC SYNTHESIZER", label(8.6))
+
+    // Lines behind the sliders, with their numbers on the side that has room.
+    for (from, to, top, foot, right) in [(320.0f32, 350.0f32, 10i32, 0i32, true), (516.0, 546.0, 10, 0, false), (689.0, 719.0, 10, 0, true), (763.0, 763.0, 3, 0, true), (818.0, 848.0, 10, 0, false), (921.0, 981.0, 10, 0, true), (1066.0, 1066.0, 5, -5, true), (1110.0, 1200.0, 10, 0, true)] {
+        let rows: i32 = if top == 3 { 3 } else { 10 }
+        for i in 0..rows + 1 {
+            let y = SLOT_Y + THROW * i.to_f32() / rows.to_f32()
+            c.rect(from - 13.0, y - 0.4, to - from + 26.0, 0.9, PRINT, 0.75)
+            if rows == 10 && i % 5 != 0 { continue }
+            c.print(if right { to + 15.5 } else { from - 15.5 }, y + 2.8, "${top + (foot - top) * i / rows}", kit.Type { align: if right { .Left } else { .Right }, ..label(7.4) })
+        }
+    }
+    for s in SLIDERS { slot(mut c, s.1, SLOT_Y, THROW); c.print(s.1, 78.0, s.2, label(8.6)) }
+    c.icon(689.0, 63.0, 3, PRINT)
+
+    // Buttons with their names over them.
+    for i in 0..3u64 { c.print(408.0 + i.to_f32() * BUTTON, 91.0, b.spec(RANGE).choice(i), label(8.8)) }
+    c.print(440.0, 74.0, "RANGE", label(8.6))
+    c.icon(624.0, 84.0, 3, PRINT)
+    c.icon(656.0, 84.0, 0, PRINT)
+    // The pulse belongs to the slider of its width.
+    c.line(546.0, 67.0, 546.0, 62.0, 1.0, PRINT, 0.85)
+    c.line(546.0, 62.0, 624.0, 62.0, 1.0, PRINT, 0.85)
+    c.line(624.0, 62.0, 624.0, 76.0, 1.0, PRINT, 0.85)
+    c.line(586.0, 62.0, 586.0, 98.0, 1.0, PRINT, 0.85)
+    for i in 0..4u64 { c.print(1252.0 + i.to_f32() * BUTTON, 84.0, b.spec(CHORUS).choice(i), label(9.0)) }
+    for (x, upper, lower) in [(586.0f32, "LFO", "MAN"), (1032.0, "ENV", "GATE")] { c.print(x, 113.0, upper, label(8.4)); c.print(x, 166.0, lower, label(8.4)) }
+    bump(mut c, 882.0, 108.0, 1.0)
+    bump(mut c, 882.0, 164.0, -1.0)
+    c.line(882.0, 96.0, 882.0, 62.0, 1.0, PRINT, 0.85)
+    c.line(882.0, 62.0, 921.0, 62.0, 1.0, PRINT, 0.85)
+    c.line(921.0, 62.0, 921.0, 67.0, 1.0, PRINT, 0.85)
+    for s in SWITCHES { pit(mut c, s.1, 120.0, 34.0) }
+
+    // The memory.
+    c.print(320.0, BUTTONS_Y - 22.0, "HOLD", label(8.4))
+    c.print(400.0, BUTTONS_Y - 32.0, "ASSIGN", label(8.4))
+    for i in 0..3u64 { c.print(368.0 + i.to_f32() * BUTTON, BUTTONS_Y - 21.0, ["1", "2", "UNI"][i], label(8.6)) }
+    c.print(480.0, BUTTONS_Y - 22.0, "PUSH 2", kit.Type { ink: 0x86C4F8, ..label(8.4) })
+    c.print(528.0, BUTTONS_Y - 10.0, "GROUP", label(8.4))
+    c.print(551.0, BUTTONS_Y + 8.0, "A", label(8.0))
+    c.print(551.0, BUTTONS_Y + 24.0, "B", label(8.0))
+    for (x, word) in [(BANK_X, "BANK"), (PATCH_X, "PATCH NUMBER")] {
+        c.rect(x, 216.0, BUTTON * 8.0, 14.0, BLUE, 1.0)
+        c.print(x + BUTTON * 4.0, 226.8, word, label(9.6))
+        for i in 0..8u64 {
+            let s = button_at(x + i.to_f32() * BUTTON)
+            draw_button(mut c, s, BLUE, false)
+            c.print(s.x + 16.0, BUTTONS_Y - 9.0, "${i + 1}", label(10.0))
+        }
+    }
+    draw_button(mut c, PLACES.push, BLUE, false)
+    draw_button(mut c, select_button(), CREAM, false)
+    for (s, word, ink) in [(PLACES.memory, "MEMORY", CREAM), (PLACES.store, "WRITE", ORANGE), (PLACES.off, "ALL OFF", ORANGE)] { draw_button(mut c, s, ink, false); c.print(s.x + 16.0, BUTTONS_Y - 10.0, word, label(8.4)) }
+    c.plate(kit.Plate { x: 844.0, y: 244.0, w: 78.0, h: 46.0, r: 2.0 }, 0x120606, 0x1C0908, 1.0)
+    c.line(832.0, 223.0, 868.0, 223.0, 1.0, BLUE, 1.0)
+    c.line(868.0, 223.0, 868.0, 230.0, 1.0, BLUE, 1.0)
+    c.line(934.0, 223.0, 896.0, 223.0, 1.0, BLUE, 1.0)
+    c.line(896.0, 223.0, 896.0, 230.0, 1.0, BLUE, 1.0)
+    c.print(883.0, 240.0, "BANK  PATCH", label(7.4))
+
+    let g = PLACES.glass
+    c.plate(kit.Plate { x: g.x - 5.0, y: g.y - 5.0, w: g.w + 10.0, h: g.h + 10.0, r: 4.0 }, 0x17171A, 0x77767D, 1.0)
+    c.plate(kit.Plate { x: g.x, y: g.y, w: g.w, h: g.h, r: 2.5 }, 0x07101A, 0x0B1724, 1.0)
+    let _ = kit.draw_annex(mut c, b, controls, groups(), SMALL)
+
+    // The block of the left hand, and the keys.
+    c.plate(kit.Plate { x: 28.0, y: 436.0, w: 170.0, h: 186.0, r: 2.0 }, 0x46464B, 0x36363A, 1.0)
+    for (x, word) in [(70.0f32, "VOLUME"), (150.0, "PORTAMENTO")] {
+        for i in 0..11u64 { let (s, o) = kit.aim(i.to_f32() / 10.0); c.line(x + s * 16.5, 469.0 - o * 16.5, x + s * 19.5, 469.0 - o * 19.5, 1.0, PRINT, 0.9) }
+        c.print(x, 445.6, word, label(7.8))
+    }
+    for i in 0..7u64 { c.rect(44.0, LEVER_Y + LEVER_THROW * i.to_f32() / 6.0 - 0.4, 84.0, 0.8, PRINT, 0.6) }
+    for l in LEVERS { slot(mut c, l.1, LEVER_Y, LEVER_THROW); c.print(l.1, LEVER_Y - 11.0, l.2, label(7.8)) }
+    c.print(166.0, LEVER_Y - 7.0, "OFF", label(7.4))
+    c.print(166.0, LEVER_Y + 37.0, "ON", label(7.4))
+    pit(mut c, 166.0, LEVER_Y, 28.0)
+    c.print(94.0, 567.0, "BENDER", label(7.8))
+    let r = PLACES.ribbon
+    c.plate(kit.Plate { x: r.x, y: r.y, w: r.w, h: r.h, r: 4.0 }, 0x08080A, 0x1C1C1F, 1.0)
+    if PLACES.wheel is .Some(w) { slot(mut c, w.x + 11.0, w.y + 8.0, w.h - 16.0); c.print(w.x + 11.0, 618.0, "LFO", label(7.4)) }
+    PLACES.keys.draw(mut c)
+}
+fn slot(mut c: kit.Canvas, x: f32, y: f32, long: f32) { c.plate(kit.Plate { x: x - 2.6, y: y - 6.0, w: 5.2, h: long + 12.0, r: 1.6 }, 0x050506, 0x0D0D0F, 1.0) }
+fn pit(mut c: kit.Canvas, x: f32, y: f32, long: f32) { c.plate(kit.Plate { x: x - 8.0, y: y - 2.0, w: 16.0, h: long + 4.0, r: 1.5 }, 0x060607, 0x121214, 1.0) }
+/// The small picture of an envelope, upward or downward.
+fn bump(mut c: kit.Canvas, x: f32, y: f32, way: f32) {
+    let points: [(f32, f32); 5] = [(-8.0, 4.0), (-4.0, -4.0), (-1.0, -1.0), (4.0, -1.0), (8.0, 4.0)]
+    for i in 0..4u64 { c.line(x + points[i].0, y + points[i].1 * way, x + points[i + 1].0, y + points[i + 1].1 * way, 1.2, PRINT, 1.0) }
+}

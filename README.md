@@ -7,6 +7,7 @@ A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
 - **Dexter**, after the Yamaha DX7: sixteen keys, six operators in 32 algorithms, and it reads DX7 cartridges.
 - **Minnow**, after the Minimoog Model D: three oscillators, a ladder of transistors, one key at a time or eight.
 - **Sibyl**, after the Sequential Circuits Prophet-5: eight voices that are not quite alike, poly-mod, sync, and two filters.
+- **Junebug**, after the Roland Juno-106: one oscillator with a sub oscillator, sliders for everything, and the chorus.
 
 It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.20, because every release can break the syntax.
 
@@ -142,6 +143,26 @@ There are 40 programs in five banks of eight, as on the original. The buttons `1
 
 The plate in the wood holds what the original never had: an arpeggiator, velocity, pressure, chorus, drive, echo and reverb.
 
+## Junebug
+
+### The sound
+
+- **DCO**: one clock makes the pulse, the saw and a square an octave below (`SUB`), so they stay together and no voice drifts. `PWM` makes the pulse narrower, by hand (`MAN`) or with the LFO.
+- **HPF** has four places: `0` adds bass, `1` leaves all as it is, `2` and `3` take the bass away.
+- **VCF**: four poles that bend what is loud. At full `RES` it whistles, and with `KYBD` at 10 it can be played. The switch beside `ENV` turns the envelope over.
+- **VCA**: `ENV` follows the envelope, `GATE` only the key. `LEVEL` makes your sounds equally loud.
+- **CHORUS**: `I` is slow and `II` is faster. `I+II` is the fast tremble of the older Juno-60; the Juno-106 could not do it.
+- **LFO**: `DELAY` lets it in late. It waits again only when all keys were up.
+- **ASSIGN**: `1` lets old notes ring, `2` cuts them when you play a new one, and `UNI` puts all eight voices on one key.
+
+### The panel
+
+Press a `BANK` and then a `PATCH NUMBER`. `GROUP` changes between A, the 64 sounds of the synth, and B, your own sounds in the order of the list. `WRITE` keeps a sound, and `MEMORY` opens the list.
+
+The three levers at the bender say how far it moves the pitch and the filter, and how much of the LFO comes in when you push it away. For that, there is a small lever beside it; the modulation wheel does the same.
+
+The black plate holds what the original never had: an arpeggiator, velocity, pressure, differences between the voices, drive, echo and reverb.
+
 ## Your own sounds
 
 They are text files, in a folder for each synth:
@@ -158,16 +179,16 @@ A program connects to every MIDI device by itself, also when it is plugged in la
 
 Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1) work at once, and so do these controllers. For an MPE controller, turn `MPE` on: each channel then has its own bend over 48 semitones, pressure, and brilliance on 74.
 
-| Number | synth-80 | Juniper | Dexter | Minnow | Sibyl |
-|---|---|---|---|---|---|
-| 5, 7 | Portamento, volume | The same | The same | The same | The same |
-| 8 | Mix of the voices | Balance of the sounds | | | |
-| 71, 74 | Resonance, brilliance | Resonance, cutoff | Feedback, bright | Emphasis, cutoff | Resonance, cutoff |
-| 72, 73 | | Release, attack | | 73: attack | Release, attack |
-| 76, 77 | Sub oscillator | | LFO speed and pitch | | 76: LFO |
-| 91, 93 | Reverb, chorus | The same | The same | The same | The same |
-| 94 | Detune | | | | |
-| 65, 75 | | | | Glide on and off, decay | |
+| Number | synth-80 | Juniper | Dexter | Minnow | Sibyl | Junebug |
+|---|---|---|---|---|---|---|
+| 5, 7 | Portamento, volume | The same | The same | The same | The same | The same |
+| 8 | Mix of the voices | Balance of the sounds | | | | |
+| 71, 74 | Resonance, brilliance | Resonance, cutoff | Feedback, bright | Emphasis, cutoff | Resonance, cutoff | Resonance, cutoff |
+| 72, 73 | | Release, attack | | 73: attack | Release, attack | Release, attack |
+| 76, 77 | Sub oscillator | | LFO speed and pitch | | 76: LFO | 76: LFO |
+| 91, 93 | Reverb, chorus | The same | The same | The same | The same | The same |
+| 94 | Detune | | | | | |
+| 65, 75 | | | | Glide on and off, decay | | 65: Glide on and off |
 
 ## Push 2
 
@@ -178,7 +199,7 @@ A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it
 | Pads | Play in a scale, each with its own pressure |
 | Buttons over the screen | The eight pages of controls |
 | Eight encoders | The controls on the screen. Hold Shift for fine steps |
-| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off. Minnow and Sibyl use only the last four |
+| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off. Minnow, Sibyl and Junebug use only the last four |
 | Octave, Scale, arrows | Octave, next scale, presets |
 | Tempo, swing and master encoders | Preset, brilliance, volume |
 | Touch strip, pedal | Pitch bend, sustain |
@@ -189,11 +210,11 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 
 ## The source
 
-- `shared/kit`: all that the synths have in common, without devices. `model.blood` describes a synth as a table of controls; `keys.blood` and `engine.blood` give notes to voices and run the audio; `dsp.blood` and `effects.blood` are the building blocks of sound; `board.blood` is what the threads share, all in atomic words; `panel.blood`, `print.blood`, `keybed.blood` and `screen.blood` draw and read the mouse; `wood.blood` and `annex.blood` hold the walnut, the knobs and the small plate that Minnow and Sibyl share; `push.blood` is the mind of the Push.
+- `shared/kit`: all that the synths have in common, without devices. `model.blood` describes a synth as a table of controls; `keys.blood` and `engine.blood` give notes to voices and run the audio; `dsp.blood` and `effects.blood` are the building blocks of sound; `board.blood` is what the threads share, all in atomic words; `panel.blood`, `print.blood`, `keybed.blood` and `screen.blood` draw and read the mouse; `wood.blood`, `annex.blood` and `figures.blood` hold the walnut, the knobs, the small plate, the red figures and the lamps that several synths share; `push.blood` is the mind of the Push.
 - `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
 - `shared/app`: the program, on SDL3.
 - `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
-- `synth-80/`, `juniper/`, `dexter/`, `minnow/` and `sibyl/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
 
 A new synth needs a folder like `juniper/`, a line in `workspace.blood`, and its name in `build.sh`.

@@ -1,0 +1,116 @@
+/// Where everything is on the panel of junebug. The upper part is that of the Juno-106: sliders under red
+/// bars, and a row of buttons. A small plate under it holds what that one never had.
+namespace junebug
+
+pub const SIZE: (f32, f32) = (1600.0, 636.0)
+priv const BAR_Y: f32 = 26.0
+priv const TOP_Y: f32 = 56.0
+/// The sliders: where the cap is at its highest, and how far it goes.
+priv const SLOT_Y: f32 = 94.0
+priv const THROW: f32 = 84.0
+priv const RULE_Y: f32 = 200.0
+priv const BUTTONS_Y: f32 = 260.0
+priv const BUTTON: f32 = 32.0
+priv const PLATE_Y: f32 = 312.0
+priv const BANK_X: f32 = 576.0
+priv const PATCH_X: f32 = 934.0
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 636.0, keys: kit.Keybed { x: 206.0, y: 444.0, w: 1364.0, foot: 620.0, black: 108.0, rear: 0xDADADC, front: 0xFAFAFA }
+    glass: kit.Spot { x: 38.0, y: 74.0, w: 246.0, h: 98.0 }, dot: 1.42, light: 0x8CCBFF
+    ribbon: kit.Spot { x: 42.0, y: 574.0, w: 104.0, h: 34.0 }, wheel: .Some(kit.Spot { x: 160.0, y: 556.0, w: 22.0, h: 52.0 })
+    lamps: [kit.Spot { x: 464.0, y: 234.0, w: 106.0, h: 54.0 }, kit.Spot { x: 844.0, y: 244.0, w: 78.0, h: 46.0 }, kit.Spot { x: 34.0, y: 548.0, w: 158.0, h: 70.0 }]
+    store: kit.Spot { x: 1250.0, y: 260.0, w: 32.0, h: 26.0 }, memory: kit.Spot { x: 1208.0, y: 260.0, w: 32.0, h: 26.0 }, push: kit.Spot { x: 464.0, y: 260.0, w: 32.0, h: 26.0 }, off: kit.Spot { x: 1292.0, y: 260.0, w: 32.0, h: 26.0 }
+    mark: 0xFFFFFF
+}
+fn button_at(x: f32) -> kit.Spot { kit.Spot { x, y: BUTTONS_Y, w: BUTTON, h: 26.0 } }
+
+/// The red bars: where each one starts and ends, and its title.
+priv const SECTIONS: [(f32, f32, str); 7] = [(300.0, 378.0, "LFO"), (378.0, 746.0, "DCO"), (746.0, 790.0, "HPF"), (790.0, 1008.0, "VCF"), (1008.0, 1092.0, "VCA"), (1092.0, 1228.0, "ENV"), (1228.0, 1372.0, "CHORUS")]
+/// The middle of each slider, and its name.
+priv const SLIDERS: [(u64, f32, str); 17] = [
+    (LFO_RATE, 320.0, "RATE"), (LFO_DELAY, 350.0, "DELAY"), (DCO_LFO, 516.0, "LFO"), (PWM, 546.0, "PWM"), (SUB, 689.0, "SUB"), (NOISE, 719.0, "NOISE"), (HPF, 763.0, "FREQ")
+    (CUTOFF, 818.0, "FREQ"), (RES, 848.0, "RES"), (ENV, 921.0, "ENV"), (VCF_LFO, 951.0, "LFO"), (KEYS, 981.0, "KYBD"), (LEVEL, 1066.0, "LEVEL")
+    (ATTACK, 1110.0, "A"), (DECAY, 1140.0, "D"), (SUSTAIN, 1170.0, "S"), (RELEASE, 1200.0, "R"),
+]
+/// Small switches with two places, by the middle of the slot.
+priv const SWITCHES: [(u64, f32); 3] = [(PWM_BY, 586.0), (POLARITY, 882.0), (VCA_BY, 1032.0)]
+/// Runs of buttons: the control, where the first one starts, and its upper edge.
+priv const RUNS: [(u64, f32, f32); 4] = [(RANGE, 392.0, 112.0), (CHORUS, 1236.0, 112.0), (HOLD, 304.0, BUTTONS_Y), (ASSIGN, 352.0, BUTTONS_Y)]
+/// The two waves have a button each.
+priv const WAVES: [(u64, f32); 2] = [(PULSE, 608.0), (SAW, 640.0)]
+/// The levers over the bender, and the two knobs over those.
+priv const LEVERS: [(u64, f32, str); 3] = [(BEND, 56.0, "DCO"), (BEND_VCF, 86.0, "VCF"), (BEND_LFO, 116.0, "LFO")]
+priv const LEVER_Y: f32 = 506.0
+priv const LEVER_THROW: f32 = 36.0
+
+fn select_button() -> kit.Spot { button_at(512.0) }
+fn bank_button(i: u64) -> kit.Spot { button_at(BANK_X + i.to_f32() * BUTTON) }
+fn patch_button(i: u64) -> kit.Spot { button_at(PATCH_X + i.to_f32() * BUTTON) }
+
+/// The small controls on the plate, by group.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "ARPEGGIO", parts: [(ARP_MODE, "MODE"), (ARP_RANGE, "OCTAVES"), (ARP_RATE, "RATE")] }
+    kit.Group { title: "HANDS", parts: [(VEL_FILTER, "VEL VCF"), (VEL_LEVEL, "VEL VCA"), (TOUCH_FILTER, "TCH VCF"), (TOUCH_LFO, "TCH LFO")] }
+    kit.Group { title: "VOICES", parts: [(TUNE, "TUNE"), (AGE, "AGE"), (DETUNE, "DETUNE"), (SPREAD, "SPREAD"), (MPE, "MPE")] }
+    kit.Group { title: "SPACE", parts: [(DRIVE, "DRIVE"), (DELAY_TIME, "DELAY"), (DELAY_FEED, "FEED"), (DELAY_MIX, "ECHO"), (REVERB_TIME, "SPACE"), (REVERB_DAMP, "DAMP"), (REVERB_MIX, "REVERB")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 300.0, y: PLATE_Y, light: 0x58AEFF, ink: 0xB8DCFF }
+
+/// Group A holds the sounds of the synth, and group B those of the player: eight banks of eight in each.
+priv const PATCHES: u64 = 64
+pub struct Face {
+    /// The group and the bank that wait for their patch, and what played when they were chosen.
+    priv chosen: u64 = 0, priv asked: Option<u32> = .None
+}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+/// The patch that plays, counted through both groups. INIT is in none.
+fn patch(b: kit.Board) -> Option<u64> {
+    let i = b.word(.PresetIndex).to_u64()
+    if i < PATCHES { if b.name() == b.model.factory[i].name { .Some(i) } else { .None } }
+    else if i > PATCHES && i <= PATCHES * 2 { .Some(i - 1) } else { .None }
+}
+fn Face.waits(f: Face, b: kit.Board) -> bool { f.asked == .Some(b.word(.PresetSerial)) }
+/// Group and bank as one number from 0 to 15.
+fn Face.bank(f: Face, b: kit.Board) -> u64 { if f.waits(b) { f.chosen } else { (patch(b) ?? 0) / 8 } }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for s in SLIDERS { out.push(kit.Control { id: s.0, look: .Slider, x: s.1 - 15.0, y: TOP_Y, w: 30.0, h: RULE_Y - TOP_Y - 4.0, slot: SLOT_Y - TOP_Y, long: THROW }) }
+        for s in SWITCHES { out.push(kit.Control { id: s.0, look: .Choice, x: s.1 - 18.0, y: 106.0, w: 36.0, h: 62.0, slot: 14.0, long: 17.0 }) }
+        for r in RUNS {
+            let count = if r.0 == HOLD { 1.0 } else { b.spec(r.0).steps.to_f32() + 1.0 }
+            out.push(kit.Control { id: r.0, look: .Row, x: r.1, y: r.2 - 24.0, w: count * BUTTON, h: 54.0, long: BUTTON })
+        }
+        for w in WAVES { out.push(kit.Control { id: w.0, look: .Row, x: w.1, y: 88.0, w: BUTTON, h: 54.0, long: BUTTON }) }
+        for l in LEVERS { out.push(kit.Control { id: l.0, look: .Lever, x: l.1 - 15.0, y: LEVER_Y - 18.0, w: 30.0, h: LEVER_THROW + 26.0, slot: 18.0, long: LEVER_THROW }) }
+        out.push(kit.Control { id: PORTA_ON, look: .Choice, x: 148.0, y: LEVER_Y - 14.0, w: 36.0, h: 56.0, slot: 14.0, long: 14.0 })
+        out.push(kit.Control { id: VOLUME, look: .Knob, x: 46.0, y: 438.0, w: 48.0, h: 50.0, slot: 31.0 })
+        out.push(kit.Control { id: PORTAMENTO, look: .Knob, x: 126.0, y: 438.0, w: 48.0, h: 50.0, slot: 31.0 })
+        kit.place_small(b, groups(), SMALL, mut out)
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        let now = f.bank(b)
+        let next: Option<u64> = if select_button().has(x, y) { .Some((now + 8) % 16) } else { .None }
+        for i in 0..8u64 {
+            if bank_button(i).has(x, y) { next = .Some(now / 8 * 8 + i) }
+            if !patch_button(i).has(x, y) { continue }
+            let to = now * 8 + i
+            // The sounds of the player are in files; the thread that may read those loads them.
+            if to < PATCHES { kit.load_factory(b, to) } else { kit.ask_exactly(b, to + 1) }
+            f.asked = .None
+            return .Done
+        }
+        if next is .Some(n) { f.chosen = n; f.asked = .Some(b.word(.PresetSerial)); return .Done }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {}
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time, if f.waits(b) { .Some(f.chosen) } else { .None }) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

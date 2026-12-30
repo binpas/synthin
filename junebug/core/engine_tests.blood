@@ -1,0 +1,226 @@
+namespace junebug
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// Puts controls where `text` says, without effects, drift or detuning.
+fn dry(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "age 0;env 0;chorus 0;reverb_mix 0;spread 0;vel_filter 0;keys 0;$text", false)
+    b
+}
+/// How much of `hz` a sound has while one key is down.
+fn heard(text: str, note: u32, hz: f32) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    tone(hear(mut e, b, 24000)[9600..24000], hz)
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+/// The filter wide open and still, and little in it.
+priv const OPEN: str = "cutoff 20000;res 0;sustain 1;saw 1"
+/// The pitch with the most sound near `hz`, and how much.
+fn peak_near(xs: [f32], hz: f32) -> (f32, f32) {
+    let best: (f32, f32) = (0.0, 0.0)
+    for i in 0..121u32 { let f = hz * kit.pow2((i.to_f32() - 60.0) / 240.0); let t = tone(xs, f); if t > best.1 { best = (f, t) } }
+    best
+}
+
+test "the range moves all waves by octaves, and the sub oscillator is one below" {
+    for (text, hz) in [("range 1", 440.0f32), ("range 0", 220.0), ("range 2", 880.0), ("saw 0;pulse 1", 440.0), ("saw 0;sub 1", 220.0), ("range 2;saw 0;sub 1", 440.0)] {
+        let there = heard("$OPEN;$text", 69, hz)
+        assert there > 0.01
+        assert there > 30.0 * heard("$OPEN;$text", 69, hz * 1.0595)
+    }
+    // A square has no even tones; a quarter off its width brings them.
+    let square = "$OPEN;saw 0;pulse 1;pwm_by 1"
+    assert heard("$square;pwm 0", 45, 220.0) < 0.01 * heard("$square;pwm 0", 45, 110.0)
+    assert heard("$square;pwm .5", 45, 220.0) > 0.3 * heard("$square;pwm .5", 45, 110.0)
+}
+
+test "one clock drives all voices, so none of them drifts" {
+    let b = dry("$OPEN;age 1;release .002")
+    let e = engine(48000.0)
+    for _ in 0..3u32 {
+        e.midi(b, on(69))
+        let _ = hear(mut e, b, 4800)
+        assert (peak_near(hear(mut e, b, 48000), 440.0).0 - 440.0).abs() < 0.6
+        e.midi(b, off(69))
+        let _ = hear(mut e, b, 24000)
+    }
+}
+
+test "the high-pass has four places, and the lowest one adds bass" {
+    let level = [heard("$OPEN;saw 0;pulse 1;pwm 0;hpf $i", 33, 55.0) for i in 0..4u32]
+    let high = [heard("$OPEN;hpf $i", 93, 1760.0) for i in 0..4u32]
+    assert level[0] > level[1] * 1.6 && level[2] < level[1] * 0.35 && level[3] < level[2] * 0.5
+    for i in 0..4u64 { assert (high[i] / high[1] - 1.0).abs() < 0.12 }
+}
+
+test "the filter falls by 24 decibels for each octave, and its corner is where the slider says" {
+    let quiet = "res 0;sustain 1"
+    let flat = heard("$quiet;cutoff 20000", 57, 220.0)
+    // Four equal poles are 12 decibels down at the corner.
+    assert (20.0 * std.f32.log10(heard("$quiet;cutoff 220", 57, 220.0) / flat) + 12.04).abs() < 1.0
+    let fall = 20.0 * std.f32.log10(heard("$quiet;cutoff 27.5", 57, 220.0) / heard("$quiet;cutoff 27.5", 45, 110.0))
+    assert (fall + 23.3).abs() < 1.5
+}
+test "at full resonance the filter whistles, and plays in tune with the keys" {
+    for (keys, hz) in [(0u32, 440.0f32), (1, 880.0)] {
+        let b = dry("saw 0;res 1;cutoff 440;sustain 1;keys $keys")
+        let e = engine(48000.0)
+        e.midi(b, on(72))
+        let _ = hear(mut e, b, 48000)
+        let (at, much) = peak_near(hear(mut e, b, 48000), hz)
+        assert much > 0.02 && at > hz * 0.88 && at < hz * 1.02
+    }
+}
+test "the envelope opens the filter, and turned over it closes it" {
+    let text = "cutoff 700;res 0;sustain 1"
+    let still = heard(text, 57, 880.0)
+    assert heard("$text;env .3;polarity 0", 57, 880.0) > 2.0 * still && heard("$text;env .3;polarity 1", 57, 880.0) < 0.3 * still
+}
+
+test "with the gate, a sound is there at once and ends with its key" {
+    for (by, rings) in [(0u32, true), (1, false)] {
+        let b = dry("$OPEN;attack 1;release 3;vca_by $by")
+        let e = engine(48000.0)
+        e.midi(b, on(60))
+        // The slow attack holds back only what the envelope drives.
+        let _ = hear(mut e, b, 1200)
+        let early = loudest(hear(mut e, b, 1200))
+        let _ = hear(mut e, b, 72000)
+        assert (early < 0.3 * loudest(hear(mut e, b, 2400))) == rings
+        e.midi(b, off(60))
+        let _ = hear(mut e, b, 9600)
+        assert (loudest(hear(mut e, b, 2400)) > 0.02) == rings
+    }
+}
+
+test "the LFO waits for its delay, and only the first key of a phrase starts that again" {
+    let b = dry("$OPEN;dco_lfo 1;lfo_rate 5;lfo_delay 1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let _ = hear(mut e, b, 2400)
+    let still = tone(hear(mut e, b, 19200), 440.0)
+    let _ = hear(mut e, b, 48000)
+    assert tone(hear(mut e, b, 19200), 440.0) < 0.5 * still
+    // A second key joins while the first one is down.
+    e.midi(b, on(57))
+    let _ = hear(mut e, b, 2400)
+    assert tone(hear(mut e, b, 19200), 440.0) < 0.5 * still
+}
+
+test "the first assign mode lets old notes ring, the second one cuts them, and unison is one note" {
+    for (assign, rings) in [(0u32, true), (1, false)] {
+        let b = dry("$OPEN;release 5;assign $assign")
+        let e = engine(48000.0)
+        e.midi(b, on(57))
+        let _ = hear(mut e, b, 9600)
+        e.midi(b, off(57))
+        e.midi(b, on(69))
+        let _ = hear(mut e, b, 4800)
+        assert (tone(hear(mut e, b, 19200), 220.0) > 0.02) == rings
+    }
+    let b = dry("$OPEN;assign 2")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, 480)
+    assert e.sounding() == 8
+}
+
+test "both chorus speeds pull the sides apart, and the fast tremble is the same on both" {
+    for (chorus, apart) in [(0u32, false), (1, true), (2, true), (3, false)] {
+        let b = dry("$OPEN;chorus $chorus")
+        let e = engine(48000.0)
+        e.midi(b, on(57))
+        let l = kit.zeros(48000)
+        let r = kit.zeros(48000)
+        e.render(b, mut l, mut r)
+        let most: f32 = 0.0
+        for i in 4800..48000u64 { most = std.f32.max(most, (l[i] - r[i]).abs()) }
+        assert (most > 0.02) == apart
+        assert loudest(l) < 0.95
+    }
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+test "the audio thread never allocates" {
+    let b = board()
+    kit.load_text(b, "arp_mode 3;arp_rate 20;pulse 1;sub .5;chorus 2;hpf 3", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(CUTOFF, n.to_f32() / 60.0)
+        if n == 30 { b.set_param(ARP_MODE, 0.0); b.set_param(ASSIGN, 1.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+test "every factory sound names real controls, and is as loud as the others" {
+    let table = model()
+    for i in 0..FACTORY.len() {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } }
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 120000)
+        assert loudest(xs) > 0.08 && loudest(xs) < 0.99
+    }
+}
+
+pub fn bench_eight_voices(mut t: std.perf.Bencher) -> u64 {
+    let b = board()
+    kit.load_text(b, "pulse 1;sub .5;noise .3;chorus 2;vcf_lfo .3;dco_lfo .2;hpf 2", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}
