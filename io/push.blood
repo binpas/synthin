@@ -1,0 +1,196 @@
+/// The Push 2 as a device: finding it, its lights, and its display.
+namespace synthin.io
+
+priv const VENDOR: u16 = 0x2982
+priv const PRODUCT: u16 = 0x1967
+priv const HEADER: [u8; 16] = [0xFF, 0xCC, 0xAA, 0x88, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// A way to send MIDI to one port.
+@derive(Copy) struct Wire { seq: u64, port: i32, to: Address, buffer: u64 }
+fn Wire.short(w: Wire, status: u32, n: u32, v: u32) -> bool needs { Os } {
+    let ev: [u8; 28] = [0; 28]
+    w.address(mut ev)
+    if status == 0x90 {
+        ev[0] = 6
+        ev[17] = n.to_u8()
+        ev[18] = v.to_u8()
+    } else {
+        ev[0] = 10
+        ev[20] = n.to_u8()
+        ev[24] = v.to_u8()
+    }
+    Os.seq_output(w.seq, mut ev) >= 0
+}
+fn Wire.address(w: Wire, mut ev: [u8; 28]) {
+    // Queue 253: send now.
+    ev[3] = 253
+    ev[13] = w.port.to_u8()
+    ev[14] = w.to.client.to_u8()
+    ev[15] = w.to.port.to_u8()
+}
+/// Sends a command of the Push: Ableton's number, the device, and then `body`.
+fn Wire.command(w: Wire, body: [u8]) -> bool needs { Os, std.Unsafe } {
+    let head: [u8; 6] = [0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01]
+    let mem = std.ffi.MutPtr.from_raw<u8>(w.buffer)
+    for i in 0..6u64 { mem.write_at(i, head[i]) }
+    for i in 0..body.len() { mem.write_at(6 + i, body[i]) }
+    mem.write_at(6 + body.len(), 0xF7)
+    let ev: [u8; 28] = [0; 28]
+    w.address(mut ev)
+    ev[0] = 130
+    ev[1] = 4
+    ev[16] = (body.len() + 7).to_u8()
+    for i in 0..8u64 { ev[20 + i] = ((w.buffer >> (i * 8)) & 255).to_u8() }
+    Os.seq_output(w.seq, mut ev) >= 0
+}
+
+struct Device { lights: Wire, live: Address, sent: synthin.Lights, known: bool = false, screen: u64 = 0 }
+
+fn find(seq: u64, name: str) -> Option<Address> needs { Os } {
+    for p in all_ports(seq) { if p.device && p.client == PUSH_CLIENT && p.port == name && p.caps & CAN_WRITE == CAN_WRITE { return .Some(p.at) } }
+    .None
+}
+fn open_push(seq: u64, port: i32, buffer: u64, usb: u64) -> Option<Device> needs { Os, std.Unsafe } {
+    let .Some(live) = find(seq, "Ableton Push 2 Live Port") else { return .None }
+    let .Some(user) = find(seq, "Ableton Push 2 User Port") else { return .None }
+    // The kernel opens the output of a device only for a port that is connected to it.
+    let _ = Os.seq_connect_to(seq, port, live.client, live.port)
+    let _ = Os.seq_connect_to(seq, port, user.client, user.port)
+    let w = Wire { seq, port, to: user, buffer }
+    // In the user mode, pads and buttons belong to us.
+    if !(Wire { seq, port, to: live, buffer }).command([0x0A, 1]) { leave(w, live); return .None }
+    // All lights and the display as bright as they go. On USB power alone, the Push holds both back.
+    let _ = w.command([0x06, 127])
+    let _ = w.command([0x08, 127, 1])
+    // Each pad reports its own pressure.
+    let _ = w.command([0x1E, 1])
+    // The strip bends the pitch and returns to the middle.
+    let _ = w.command([0x17, 0x68])
+    for p in synthin.PALETTE {
+        let r = ((p.ink >> 16) & 255).to_u8()
+        let g = ((p.ink >> 8) & 255).to_u8()
+        let l = (p.ink & 255).to_u8()
+        let _ = w.command([3, p.index, r & 127, r >> 7, g & 127, g >> 7, l & 127, l >> 7, r & 127, r >> 7])
+    }
+    let _ = w.command([5])
+    .Some(Device { lights: w, live, sent: synthin.Lights.dark(), screen: open_screen(usb) })
+}
+fn leave(w: Wire, live: Address) needs { Os } {
+    let _ = Os.seq_disconnect_to(w.seq, w.port, live.client, live.port)
+    let _ = Os.seq_disconnect_to(w.seq, w.port, w.to.client, w.to.port)
+}
+fn open_screen(usb: u64) -> u64 needs { Os } {
+    let d = Os.usb_open(usb, VENDOR, PRODUCT)
+    if d == 0 { return 0 }
+    if Os.usb_claim(d, 0) != 0 { Os.usb_close(d); return 0 }
+    d
+}
+fn close_screen(d: u64) needs { Os } {
+    if d == 0 { return }
+    let _ = Os.usb_release(d, 0)
+    Os.usb_close(d)
+}
+/// Sends what changed. False when the Push is gone.
+fn Device.light(mut d: Device, now: synthin.Lights) -> bool needs { Os } {
+    for i in 0..64u64 { if !d.known || d.sent.pads[i] != now.pads[i] { if !d.lights.short(0x90, 36 + i.to_u32(), now.pads[i].to_u32()) { return false } } }
+    for i in 0..120u64 {
+        // 71 to 79, 14 and 15 are encoders.
+        if d.sent.buttons[i] != now.buttons[i] { if !d.lights.short(0xB0, i.to_u32(), now.buttons[i].to_u32()) { return false } }
+    }
+    d.sent = now
+    d.known = true
+    true
+}
+fn send_frame(d: u64, wire: [u8]) -> bool needs { Os } {
+    let sent: i32 = 0
+    if Os.usb_send(d, 1, HEADER, 16, mut sent, 250) != 0 { return false }
+    let at: u64 = 0
+    while at < wire.len() {
+        let n = std.num.min(wire.len() - at, 16384)
+        if Os.usb_send(d, 1, wire[at..at + n], n.to_i32(), mut sent, 250) != 0 || sent.to_u64() != n { return false }
+        at += n
+    }
+    true
+}
+
+/// Looks for a Push 2 once a second and serves it until the synth stops.
+fn attend(b: synthin.Board) needs { Os, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let seq: u64 = 0
+    if Os.seq_open(mut seq, c"default", 3, 1) < 0 { return }
+    defer Os.seq_close(seq)
+    let _ = Os.seq_name(seq, c"synth-80 Push 2")
+    let port = Os.seq_port(seq, c"lights", CAN_READ | NO_EXPORT, 0x100000)
+    let usb: u64 = 0
+    if Os.usb_init(mut usb) != 0 { usb = 0 }
+    let buffer = Os.calloc(64, 1)
+    let device: Option<Device> = .None
+    let brain = synthin.Brain.new()
+    let pic = synthin.Canvas.new(synthin.PUSH_W, synthin.PUSH_H, 1.0)
+    let wire: Vec<u8> = Vec.with_capacity(synthin.WIRE_LEN)
+    for _ in 0..synthin.WIRE_LEN { wire.push(0) }
+    let looked: u64 = 0
+    let before = std.perf.now_ns()
+    while b.word(.Running) == 1 {
+        let now = std.perf.now_ns()
+        let wanted = b.word(.PushWanted) == 1
+        if !wanted || device is .None {
+            if device is .Some(d) { farewell(d, mut pic, mut wire); device = .None }
+            for i in 0..64u64 { b.set_pad_note(i, .None) }
+            b.set_word(.PushState, if wanted { synthin.PUSH_SEARCHING } else { synthin.PUSH_OFF })
+            if wanted && now - looked > 1000000000 {
+                looked = now
+                device = open_push(seq, port, buffer, usb)
+                brain.wake()
+                while b.receive(.Push) is .Some(_) {}
+            }
+            if device is .None { std.time.sleep(std.time.nanos(50000000)); continue }
+        }
+        let dt = std.f32.min((now - before).to_f32() / 1.0e9, 0.1)
+        before = now
+        while b.receive(.Push) is .Some(m) { brain.event(b, m) }
+        synthin.answer(b)
+        brain.lay(b)
+        let lights = brain.lights(b)
+        let gone = false
+        device = match move device {
+            .Some(d) => {
+                // Another program changed the mode of the Push: start again from the beginning.
+                gone = b.take_word(.PushTaken) == 1 || !d.light(lights)
+                if d.screen == 0 && now - looked > 1000000000 {
+                    looked = now
+                    d.screen = open_screen(usb)
+                    if find(seq, "Ableton Push 2 User Port") is .None { gone = true }
+                }
+                if d.screen != 0 {
+                    brain.draw(b, mut pic, dt)
+                    synthin.encode_frame(pic, mut wire)
+                    if !send_frame(d.screen, wire) { close_screen(d.screen); d.screen = 0; looked = now }
+                }
+                b.set_word(.PushState, if d.screen != 0 { synthin.PUSH_ONLINE } else { synthin.PUSH_NO_DISPLAY })
+                if gone { close_screen(d.screen); leave(d.lights, d.live); .None } else { .Some(move d) }
+            }
+            .None => .None
+        }
+        // About forty pictures a second.
+        let spent = std.perf.now_ns() - now
+        if spent < 24000000 { std.time.sleep(std.time.nanos(24000000 - spent)) }
+    }
+    if device is .Some(d) { farewell(d, mut pic, mut wire) }
+    b.set_word(.PushState, synthin.PUSH_OFF)
+    if usb != 0 { Os.usb_exit(usb) }
+    Os.free(buffer)
+}
+/// Leaves the Push dark and in the mode that it starts in.
+fn farewell(d: Device, mut pic: synthin.Canvas, mut wire: Vec<u8>) needs { Os, std.Unsafe } {
+    for i in 0..64u64 { let _ = d.lights.short(0x90, 36 + i.to_u32(), 0) }
+    for i in 0..120u64 { if d.sent.buttons[i] != 0 { let _ = d.lights.short(0xB0, i.to_u32(), 0) } }
+    let _ = d.lights.command([0x1E, 0])
+    if d.screen != 0 {
+        pic.fill(0)
+        synthin.encode_frame(pic, mut wire)
+        let _ = send_frame(d.screen, wire)
+        close_screen(d.screen)
+    }
+    let _ = (Wire { seq: d.lights.seq, port: d.lights.port, to: d.live, buffer: d.lights.buffer }).command([0x0A, 0])
+    leave(d.lights, d.live)
+}

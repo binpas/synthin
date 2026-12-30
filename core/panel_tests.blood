@@ -1,0 +1,158 @@
+namespace synthin
+
+fn middle_of(p: Panel, id: u64) -> (f32, f32) {
+    for k in p.controls { if k.id == id { return (k.x + k.w * 0.5, if k.look == .Slider || k.look == .Lever { slider_y(k, initial(id)) } else { k.y + 37.0 }) } }
+    (0.0, 0.0)
+}
+
+test "every control has its own place on the panel" {
+    let p = Panel.new()
+    assert p.controls.len() == PARAM_COUNT
+    for id in 0..PARAM_COUNT {
+        let (x, y) = middle_of(p, id)
+        let .Some(i) = p.control_at(x, y) else { assert false; continue }
+        assert p.controls[i].id == id
+        assert p.controls[i].x >= 0.0 && p.controls[i].x + p.controls[i].w <= PANEL_W && p.controls[i].y + p.controls[i].h <= KEYS_Y
+    }
+}
+
+test "a slider follows the mouse and tells the host when it starts and ends" {
+    let b = Board.new()
+    let p = Panel.new()
+    let id = LAYER_COUNT + LPF
+    let (x, y) = middle_of(p, id)
+    let before = b.param(id)
+    p.press(b, x, y, .Left, false)
+    p.drag(b, x, y + SLIDE * 0.25, false)
+    assert (b.param(id) - (before - 0.25)).abs() < 0.001
+    p.drag(b, x, y - 1000.0, false)
+    p.release(b)
+    assert b.param(id) == 1.0
+    assert p.edits[0].stroke == .Begin && p.edits[p.edits.len() - 1].stroke == .End
+    for e in p.edits { assert e.id == id }
+    // Without the button, the mouse moves nothing.
+    p.drag(b, x, y, false)
+    assert b.param(id) == 1.0
+    // Two quick clicks bring the first position back.
+    p.press(b, x, y, .Left, false)
+    p.release(b)
+    p.press(b, x, y, .Left, false)
+    p.release(b)
+    assert b.param(id) == initial(id)
+}
+
+test "a switch turns, a wheel steps, and the right button waits for a controller" {
+    let b = Board.new()
+    let p = Panel.new()
+    let (x, y) = middle_of(p, MPE)
+    p.press(b, x, y, .Left, false)
+    p.release(b)
+    assert b.param(MPE) == 1.0
+    let (u, v) = middle_of(p, CHORUS)
+    // The list reads downward, and so does the wheel.
+    p.wheel(b, u, v, -1.0, false)
+    assert reading(CHORUS, b.param(CHORUS)) == "ENSEMBLE"
+    let .Some(i) = p.control_at(u, v) else { assert false; return }
+    for (line, name) in [(0u64, "OFF"), (3, "TREMOLO"), (1, "CHORUS")] {
+        p.press(b, u, choice_y(p.controls[i]) + (line.to_f32() + 0.5) * CHOICE_STEP, .Left, false)
+        p.release(b)
+        assert reading(CHORUS, b.param(CHORUS)) == name
+    }
+    p.press(b, u, v, .Right, false)
+    assert b.word(.Learn) == CHORUS.to_u32() + 1
+    p.press(b, u, v, .Right, false)
+    assert b.word(.Learn) == 0
+}
+
+test "the keyboard plays what lies under the mouse and lets go of it" {
+    let b = Board.new()
+    let p = Panel.new()
+    for n in KEY_FIRST..KEY_FIRST + 61 {
+        let wide = KEYS_W / KEY_WHITES.to_f32()
+        let x = if is_black(n) { key_x(n) } else { key_x(n) + wide * 0.5 }
+        let y = if is_black(n) { KEYS_Y + 30.0 } else { PANEL_H - 20.0 }
+        p.press(b, x, y, .Left, false)
+        p.release(b)
+        let down = b.receive(.Hand) ?? 0
+        let up = b.receive(.Hand) ?? 0
+        assert down & 0xFF == 0x90 && (down >> 8) & 127 == n && down >> 16 > 0
+        assert up & 0xFF == 0x80 && (up >> 8) & 127 == n
+    }
+}
+
+test "a sound is saved under a typed name and found again in the bank" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = Board.new()
+        let p = Panel.new()
+        p.tend(b)
+        b.set_param(MIX, 0.75)
+        p.press(b, SPOT_STORE.x + 5.0, SPOT_STORE.y + 5.0, .Left, false)
+        assert p.typing()
+        let word: [u8] = "pris#x"
+        for c in word { p.key(c) }
+        p.key(8)
+        p.key(13)
+        p.tend(b)
+        assert !p.typing() && b.name() == "PRIS" && b.word(.PresetIndex).to_u64() == FACTORY_COUNT
+        ask_preset(b, 1)
+        p.tend(b)
+        assert b.name() == "INIT"
+        // The first press on the glass opens the list; the wheel goes to its end, where our sound is.
+        p.press(b, GLASS.x + 60.0, GLASS.y + 40.0, .Left, false)
+        p.tend(b)
+        for _ in 0..40 { p.wheel(b, GLASS.x + 60.0, GLASS.y + 40.0, -1.0, false) }
+        p.press(b, GLASS.x + 60.0, GLASS.y + GLASS_EDGE + (15.0 + 8.0 * (BANK_LINES - 1).to_f32()) * DOT, .Left, false)
+        p.tend(b)
+        assert b.name() == "PRIS" && (b.param(MIX) - 0.75).abs() < 0.001
+    }
+}
+
+test "a tablet changes its own voice only, and is lit while that voice stays as it is" {
+    let b = Board.new()
+    load_factory(b, 1)
+    let p = Panel.new()
+    let c = Canvas.new(70, 44, 0.05)
+    for layer in 0..2u64 {
+        for tone in 0..TONE_COUNT {
+            let before: Vec<f32> = [b.param(i) for i in 0..PARAM_COUNT]
+            let s = tablet(layer, tone)
+            p.press(b, s.x + 20.0, s.y + 20.0, .Left, false)
+            for i in 0..PARAM_COUNT { if layer_of(i) != layer { assert b.param(i) == before[i] } }
+            p.draw(b, mut c, 0.016)
+            for other in 0..TONE_COUNT { assert p.plays_tone(layer, other) == (other == tone) }
+        }
+    }
+    assert b.name() == "FUNKY" && p.plays_tone(0, 11) && p.plays_tone(1, 11)
+    // Text rounds, and the tablets stay lit; a moved slider puts one out.
+    load_text(b, save_text(b, true), false)
+    p.draw(b, mut c, 0.016)
+    assert p.plays_tone(0, 11) && p.plays_tone(1, 11)
+    b.set_param(LAYER_COUNT + LPF, 0.9)
+    p.draw(b, mut c, 0.016)
+    assert p.plays_tone(0, 11) && !p.plays_tone(1, 11)
+}
+
+test "the name of a sound tells where each voice came from" {
+    let b = Board.new()
+    load_factory(b, 1)
+    load_tone(b, 0, 2)
+    assert b.name() == "BRASS 1 / TEARS IN RAIN"
+    load_tone(b, 1, 4)
+    assert b.name() == "BRASS 1 / FLUTE" && tidy_name(b.name()) == "BRASS 1 FLUTE"
+    load_tone(b, 1, 2)
+    assert b.name() == "BRASS 1"
+    load_tone(b, 0, 7)
+    assert b.name() == "HARPSI / BRASS 1"
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = Board.new()
+    let p = Panel.new()
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / PANEL_W
+        let c = Canvas.new(w, std.num.max((PANEL_H * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        p.draw(b, mut c, 0.016)
+        assert c.px.len() == c.w * c.h
+    }
+}

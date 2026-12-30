@@ -1,0 +1,50 @@
+/// The C functions behind the devices.
+namespace synthin.io
+
+@repr(C) @derive(Copy) pub struct PollFd { fd: i32 = -1, events: i16 = 0, revents: i16 = 0 }
+
+pub extern service Os {
+    fn thread(mut id: u64, attributes: u64, body: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> i32 = "pthread_create"
+    fn join(id: u64, result: u64) -> i32 = "pthread_join"
+    fn poll(@ptr mut fds: [PollFd], n: u64, ms: i32) -> i32 = "poll"
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    @c_symbol("synthin_midi_thread") fn midi_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("synthin_push_thread") fn push_thread() -> std.ffi.CFn<fn(u64) -> u64>
+
+    fn seq_open(mut seq: u64, name: std.ffi.CStr, streams: i32, mode: i32) -> i32 = "snd_seq_open"
+    fn seq_close(seq: u64) -> i32 = "snd_seq_close"
+    fn seq_name(seq: u64, name: std.ffi.CStr) -> i32 = "snd_seq_set_client_name"
+    fn seq_id(seq: u64) -> i32 = "snd_seq_client_id"
+    fn seq_port(seq: u64, name: std.ffi.CStr, caps: u32, kind: u32) -> i32 = "snd_seq_create_simple_port"
+    fn seq_connect_from(seq: u64, port: i32, client: i32, from: i32) -> i32 = "snd_seq_connect_from"
+    fn seq_disconnect_from(seq: u64, port: i32, client: i32, from: i32) -> i32 = "snd_seq_disconnect_from"
+    fn seq_connect_to(seq: u64, port: i32, client: i32, to: i32) -> i32 = "snd_seq_connect_to"
+    fn seq_disconnect_to(seq: u64, port: i32, client: i32, to: i32) -> i32 = "snd_seq_disconnect_to"
+    fn seq_fds(seq: u64, @ptr mut fds: [PollFd], room: u32, events: i16) -> i32 = "snd_seq_poll_descriptors"
+    fn seq_input(seq: u64, mut event: u64) -> i32 = "snd_seq_event_input"
+    fn seq_output(seq: u64, @ptr mut event: [u8]) -> i32 = "snd_seq_event_output_direct"
+    fn client_info(mut info: u64) -> i32 = "snd_seq_client_info_malloc"
+    fn client_info_free(info: u64) = "snd_seq_client_info_free"
+    fn client_info_set(info: u64, client: i32) = "snd_seq_client_info_set_client"
+    fn client_info_id(info: u64) -> i32 = "snd_seq_client_info_get_client"
+    fn client_info_kind(info: u64) -> i32 = "snd_seq_client_info_get_type"
+    fn client_info_name(info: u64) -> std.ffi.CStr = "snd_seq_client_info_get_name"
+    fn next_client(seq: u64, info: u64) -> i32 = "snd_seq_query_next_client"
+    fn port_info(mut info: u64) -> i32 = "snd_seq_port_info_malloc"
+    fn port_info_free(info: u64) = "snd_seq_port_info_free"
+    fn port_info_client(info: u64, client: i32) = "snd_seq_port_info_set_client"
+    fn port_info_set(info: u64, port: i32) = "snd_seq_port_info_set_port"
+    fn port_info_id(info: u64) -> i32 = "snd_seq_port_info_get_port"
+    fn port_info_caps(info: u64) -> u32 = "snd_seq_port_info_get_capability"
+    fn port_info_name(info: u64) -> std.ffi.CStr = "snd_seq_port_info_get_name"
+    fn next_port(seq: u64, info: u64) -> i32 = "snd_seq_query_next_port"
+
+    fn usb_init(mut context: u64) -> i32 = "libusb_init"
+    fn usb_exit(context: u64) = "libusb_exit"
+    fn usb_open(context: u64, vendor: u16, product: u16) -> u64 = "libusb_open_device_with_vid_pid"
+    fn usb_close(device: u64) = "libusb_close"
+    fn usb_claim(device: u64, part: i32) -> i32 = "libusb_claim_interface"
+    fn usb_release(device: u64, part: i32) -> i32 = "libusb_release_interface"
+    fn usb_send(device: u64, endpoint: u8, @ptr data: [u8], len: i32, mut sent: i32, ms: u32) -> i32 = "libusb_bulk_transfer"
+}

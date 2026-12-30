@@ -1,0 +1,344 @@
+/// The window of the synth. The standalone program and the plugin show the same panel: they pass the
+/// mouse in and take a picture out.
+namespace synthin
+
+pub const PANEL_W: f32 = 1400.0
+pub const PANEL_H: f32 = 880.0
+
+/// How a control is built: a long slider, a short lever, a switch with its positions printed beside it,
+/// or the one round knob.
+@derive(Copy, Eq) enum Look { Slider, Lever, Choice, Knob }
+@derive(Copy) struct Control { id: u64, look: Look, x: f32, y: f32, w: f32, h: f32 }
+fn Control.has(c: Control, x: f32, y: f32) -> bool { x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h }
+
+/// A run of controls under one printed heading.
+struct Section { title: str, first: u64, count: u64 }
+priv const VOICE_SECTIONS: [Section; 4] = [
+    Section { title: "VCO", first: 0, count: 7 }, Section { title: "VCF", first: 7, count: 9 }
+    Section { title: "VCA", first: 16, count: 7 }, Section { title: "TOUCH RESPONSE", first: 23, count: 4 },
+]
+priv const SHARED_SECTIONS: [Section; 4] = [
+    Section { title: "SUB OSCILLATOR", first: SUB_WAVE, count: 6 }, Section { title: "RING MODULATOR", first: RING_SPEED, count: 5 }
+    Section { title: "KEYBOARD", first: KEY_BRIGHT_LOW, count: 12 }, Section { title: "EFFECTS", first: CHORUS, count: 10 },
+]
+/// The levers beside the tablets, in the order of the panel.
+priv const PERFORM: [u64; 5] = [MIX, DETUNE, BRILLIANCE, RESONANCE, TUNE]
+
+priv const FRAME_X: f32 = 14.0
+priv const FRAME_W: f32 = 1372.0
+priv const VOICES_Y: f32 = 14.0
+priv const VOICES_H: f32 = 384.0
+priv const ROW_ONE: f32 = 31.0
+priv const ROW_TWO: f32 = 226.0
+priv const SHARED_Y: f32 = 408.0
+priv const SHARED_H: f32 = 132.0
+priv const PLAY_Y: f32 = 550.0
+priv const PLAY_H: f32 = 148.0
+priv const PITCH: f32 = 45.4
+priv const PITCH_SMALL: f32 = 36.4
+priv const PITCH_CHOICE: f32 = 64.0
+priv const PITCH_SWITCH: f32 = 46.0
+
+priv const RIBBON: Spot = Spot { x: 150.0, y: 711.0, w: 1236.0, h: 14.0 }
+priv const KEYS_X: f32 = 14.0
+priv const KEYS_W: f32 = 1372.0
+priv const KEYS_Y: f32 = 744.0
+priv const KEY_FIRST: u32 = 36
+priv const KEY_WHITES: u32 = 36
+priv const BLACK_H: f32 = 80.0
+
+@derive(Copy) struct Spot { x: f32, y: f32, w: f32, h: f32 }
+fn Spot.has(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h }
+/// The glass of the tube; its dots begin `GLASS_EDGE` points inside.
+priv const GLASS: Spot = Spot { x: 28.0, y: 562.0, w: 306.0, h: 124.0 }
+priv const GLASS_EDGE: f32 = 9.0
+priv const DOT: f32 = 1.8
+/// A row of tone tablets for each voice.
+priv const TABLETS: Spot = Spot { x: 366.0, y: 584.0, w: 612.0, h: 90.0 }
+priv const TABLET_PITCH: f32 = 51.0
+priv const SPOT_STORE: Spot = Spot { x: 993.0, y: 574.0, w: 48.0, h: 23.0 }
+priv const SPOT_MEMORY: Spot = Spot { x: 993.0, y: 603.0, w: 48.0, h: 23.0 }
+priv const SPOT_PUSH: Spot = Spot { x: 993.0, y: 632.0, w: 48.0, h: 23.0 }
+priv const SPOT_OFF: Spot = Spot { x: 993.0, y: 661.0, w: 48.0, h: 23.0 }
+
+fn tablet(layer: u64, tone: u64) -> Spot { Spot { x: TABLETS.x + tone.to_f32() * TABLET_PITCH, y: TABLETS.y + layer.to_f32() * 46.0, w: TABLET_PITCH - 3.0, h: 42.0 } }
+fn tablet_at(x: f32, y: f32) -> Option<(u64, u64)> {
+    for layer in 0..2u64 { for tone in 0..TONE_COUNT { if tablet(layer, tone).has(x, y) { return .Some((layer, tone)) } } }
+    .None
+}
+
+@derive(Copy, Eq) pub enum Stroke { Begin, Move, End }
+/// A control that the player moves. A host records these.
+@derive(Copy) pub struct Edit { stroke: Stroke, id: u64 }
+@derive(Copy) enum Grab { Nothing, Knob { index: u64, y: f32, at: f32 }, Key { note: u32 }, Ribbon }
+@derive(Copy, Eq) enum Page { Main, Bank, Naming }
+
+pub struct Panel {
+    priv controls: Vec<Control>, priv base: Canvas
+    /// The base with all controls on it, and what they showed when it was drawn.
+    priv still: Canvas, priv seen: [f32; 93], priv seen_hot: Option<u64> = .None
+    /// Where each tone puts its voice, 27 numbers for each: this tells which tablet is lit.
+    priv tones: Vec<f32>
+    priv grab: Grab = .Nothing, priv hover: Option<u64> = .None
+    priv page: Page = .Main, priv names: Vec<str>, priv typed: str = "", priv save_due: bool = false, priv load_due: Option<u64> = .None, priv names_due: bool = true
+    /// The first line of the list on the tube.
+    priv scroll: u64 = 0
+    priv clicked: Option<u64> = .None, priv clicked_at: f32 = -9.0
+    priv time: f32 = 0.0, priv screen: Screen, priv wave: [f32; 720], priv levels: [f32; 8], priv note_line: str = "", priv note_until: f32 = 0.0
+    /// What the player did since the host last looked. The host clears it.
+    edits: Vec<Edit>
+}
+
+pub fn Panel.new() -> Panel {
+    let controls: Vec<Control> = Vec.with_capacity(PARAM_COUNT)
+    for layer in 0..2u64 {
+        let top = if layer == 0 { ROW_ONE } else { ROW_TWO }
+        for i in 0..LAYER_COUNT { controls.push(Control { id: layer * LAYER_COUNT + i, look: .Slider, x: slider_x(i), y: top, w: PITCH, h: 164.0 }) }
+    }
+    let x = FRAME_X + 12.0
+    for s in SHARED_SECTIONS {
+        for id in s.first..s.first + s.count {
+            let choice = is_choice(id)
+            let w = if !choice { PITCH_SMALL } else if range(id).steps == 1 { PITCH_SWITCH } else { PITCH_CHOICE }
+            controls.push(Control { id, look: if choice { .Choice } else { .Lever }, x, y: SHARED_Y + 22.0, w, h: SHARED_H - 26.0 })
+            x += w
+        }
+        x += SHARED_GAP
+    }
+    for i in 0..PERFORM.len() { controls.push(Control { id: PERFORM[i], look: .Lever, x: 1046.0 + i.to_f32() * 50.0, y: PLAY_Y + 32.0, w: 50.0, h: SHARED_H - 26.0 }) }
+    controls.push(Control { id: VOLUME, look: .Knob, x: 1297.0, y: PLAY_Y + 32.0, w: 82.0, h: SHARED_H - 26.0 })
+    let tones: Vec<f32> = Vec.with_capacity(TONE_COUNT * LAYER_COUNT)
+    for i in 0..TONE_COUNT { let goal = tone_goal(i); for v in goal { tones.push(v) } }
+    Panel { controls, tones, base: Canvas.new(0, 0, 1.0), still: Canvas.new(0, 0, 1.0), seen: [-1.0; 93], names: [], screen: Screen.new(), wave: [0.0; 720], levels: [0.0; 8], edits: Vec.with_capacity(32) }
+}
+priv const SHARED_GAP: f32 = 16.0
+/// Controls with a few named positions.
+fn is_choice(id: u64) -> bool { id >= MIX && range(id).steps > 0 && range(id).steps < 5 }
+/// The left side of slider `i` of a voice. The sections stand a little apart.
+fn slider_x(i: u64) -> f32 {
+    let gaps: f32 = 0.0
+    for s in VOICE_SECTIONS { if s.first > 0 && i >= s.first { gaps += 1.0 } }
+    52.0 + i.to_f32() * PITCH + gaps * 32.0
+}
+
+fn Panel.control_at(p: Panel, x: f32, y: f32) -> Option<u64> {
+    for i in 0..p.controls.len() { if p.controls[i].has(x, y) { return .Some(i) } }
+    .None
+}
+/// The key under a point.
+fn key_at(x: f32, y: f32) -> Option<u32> {
+    if y < KEYS_Y || y > PANEL_H - 8.0 || x < KEYS_X || x >= KEYS_X + KEYS_W { return .None }
+    let wide = KEYS_W / KEY_WHITES.to_f32()
+    if y < KEYS_Y + BLACK_H {
+        for n in KEY_FIRST..KEY_FIRST + 61 { if is_black(n) && (x - key_x(n)).abs() < wide * 0.3 { return .Some(n) } }
+    }
+    let white = std.num.min(((x - KEYS_X) / wide).to_u32(), KEY_WHITES - 1)
+    let steps: [u32; 7] = [0, 2, 4, 5, 7, 9, 11]
+    .Some(KEY_FIRST + white / 7 * 12 + steps[(white % 7).to_u64()])
+}
+fn is_black(n: u32) -> bool { let k = n % 12; k == 1 || k == 3 || k == 6 || k == 8 || k == 10 }
+/// The middle of a black key, the left edge of a white one.
+fn key_x(n: u32) -> f32 {
+    let slot: [f32; 12] = [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 4.0, 5.0, 5.0, 6.0, 6.0]
+    KEYS_X + ((n - KEY_FIRST) / 12 * 7).to_f32() * KEYS_W / KEY_WHITES.to_f32() + slot[(n % 12).to_u64()] * KEYS_W / KEY_WHITES.to_f32()
+}
+
+/// Mouse buttons and modifiers as the hosts report them.
+@derive(Copy, Eq) pub enum Button { Left, Right }
+
+pub fn Panel.press(mut p: Panel, b: Board, x: f32, y: f32, button: Button, fine: bool) {
+    if p.page == .Naming { p.page = .Main; return }
+    if GLASS.has(x, y) {
+        if p.page != .Bank { p.open_bank(b); return }
+        if bank_line(y) is .Some(line) && p.scroll + line < p.names.len() { p.load_due = .Some(p.scroll + line) }
+        return
+    }
+    if tablet_at(x, y) is .Some(at) { load_tone(b, at.0, at.1); p.page = .Main; return }
+    if SPOT_MEMORY.has(x, y) { if p.page == .Bank { p.page = .Main } else { p.open_bank(b) }; return }
+    if SPOT_STORE.has(x, y) { p.page = .Naming; p.typed = if b.word(.PresetIndex).to_u64() < FACTORY_COUNT { "" } else { b.name() }; return }
+    if SPOT_PUSH.has(x, y) { b.set_word(.PushWanted, 1 - std.num.min(b.word(.PushWanted), 1)); return }
+    if SPOT_OFF.has(x, y) { let _ = b.send(.Hand, midi(0xB0, 123, 0)); return }
+    if p.control_at(x, y) is .Some(i) {
+        let id = p.controls[i].id
+        // The tube is needed for what the hand does now.
+        p.page = .Main
+        if button == .Right {
+            // The right button waits for a controller; with Shift it takes the controller away.
+            if fine { b.unassign(id); b.set_word(.Learn, 0); p.say("${long_name(id)}: NO CONTROLLER") }
+            else { b.set_word(.Learn, if b.word(.Learn).to_u64() == id + 1 { 0 } else { id.to_u32() + 1 }) }
+            return
+        }
+        if p.clicked == .Some(i) && p.time - p.clicked_at < 0.35 && !is_choice(id) {
+            p.edits.push(Edit { stroke: .Begin, id })
+            b.set_param(id, initial(id))
+            p.edits.push(Edit { stroke: .Move, id })
+            p.edits.push(Edit { stroke: .End, id })
+            p.clicked = .None
+            return
+        }
+        p.clicked = .Some(i)
+        p.clicked_at = p.time
+        let steps = range(id).steps
+        p.edits.push(Edit { stroke: .Begin, id })
+        if steps == 1 { b.set_param(id, 1.0 - std.f32.round(b.param(id))); p.edits.push(Edit { stroke: .Move, id }) }
+        p.grab = .Knob { index: i, y, at: b.param(id) }
+        // A switch goes to the position under the mouse.
+        if p.controls[i].look == .Choice { p.drag(b, x, y, fine) }
+        return
+    }
+    if RIBBON.has(x, y) { p.grab = .Ribbon; p.drag(b, x, y, fine); return }
+    if key_at(x, y) is .Some(n) {
+        p.grab = .Key { note: n }
+        let _ = b.send(.Hand, midi(0x90, n, key_force(n, y)))
+    }
+}
+/// A key plays louder the nearer to its front edge it is hit.
+fn key_force(n: u32, y: f32) -> u32 {
+    let h = if is_black(n) { BLACK_H } else { PANEL_H - 8.0 - KEYS_Y }
+    (45.0 + 82.0 * std.f32.clamp((y - KEYS_Y) / h, 0.0, 1.0)).to_u32()
+}
+
+pub fn Panel.drag(mut p: Panel, b: Board, x: f32, y: f32, fine: bool) {
+    match p.grab {
+        .Nothing => { p.hover = p.control_at(x, y) }
+        .Knob { index, y: from, at } => {
+            let c = p.controls[index]
+            if range(c.id).steps == 1 { return }
+            if c.look == .Choice {
+                let steps = range(c.id).steps.to_f32()
+                let goal = std.f32.clamp(std.f32.floor((y - choice_y(c)) / CHOICE_STEP), 0.0, steps) / steps
+                if goal != b.param(c.id) { b.set_param(c.id, goal); p.edits.push(Edit { stroke: .Move, id: c.id }) }
+                return
+            }
+            // Levers are short, so the hand moves further than they do.
+            let reach = if c.look == .Slider { SLIDE } else { 130.0 }
+            let goal = std.f32.clamp(at + (from - y) / reach * (if fine { 0.15 } else { 1.0 }), 0.0, 1.0)
+            if goal != b.param(c.id) { b.set_param(c.id, goal); p.edits.push(Edit { stroke: .Move, id: c.id }) }
+            // Start again from here, so that Shift can change in the middle of a move.
+            p.grab = .Knob { index, y, at: goal }
+        }
+        .Key { note } => if key_at(x, y) is .Some(n) && n != note {
+            let _ = b.send(.Hand, midi(0x90, n, key_force(n, y)))
+            let _ = b.send(.Hand, midi(0x80, note, 0))
+            p.grab = .Key { note: n }
+        }
+        .Ribbon => {
+            let v = (std.f32.clamp((x - RIBBON.x) / RIBBON.w, 0.0, 1.0) * 16383.0).to_u32()
+            let _ = b.send(.Hand, midi(0xE0, v & 127, v >> 7))
+        }
+    }
+}
+pub fn Panel.release(mut p: Panel, b: Board) {
+    match p.grab {
+        .Knob { index, .. } => p.edits.push(Edit { stroke: .End, id: p.controls[index].id })
+        .Key { note } => { let _ = b.send(.Hand, midi(0x80, note, 0)) }
+        .Ribbon => { let _ = b.send(.Hand, midi(0xE0, 0, 64)) }
+        .Nothing => {}
+    }
+    p.grab = .Nothing
+}
+pub fn Panel.wheel(mut p: Panel, b: Board, x: f32, y: f32, turn: f32, fine: bool) {
+    if GLASS.has(x, y) {
+        if p.page == .Bank {
+            let last = p.names.len() - std.num.min(p.names.len(), BANK_LINES)
+            p.scroll = if turn > 0.0 { p.scroll - std.num.min(p.scroll, 1) } else { std.num.min(p.scroll + 1, last) }
+        } else { ask_preset(b, if turn > 0.0 { -1 } else { 1 }) }
+        return
+    }
+    if p.control_at(x, y) is .Some(i) {
+        let id = p.controls[i].id
+        let steps = range(id).steps
+        let by = if steps > 0 { std.f32.copysign(1.0 / steps.to_f32(), if is_choice(id) { 0.0 - turn } else { turn }) } else { turn * (if fine { 0.004 } else { 0.03 }) }
+        p.edits.push(Edit { stroke: .Begin, id })
+        b.set_param(id, b.param(id) + by)
+        p.edits.push(Edit { stroke: .Move, id })
+        p.edits.push(Edit { stroke: .End, id })
+    }
+}
+/// Opens the list with the sound that plays near the middle.
+fn Panel.open_bank(mut p: Panel, b: Board) {
+    let at = b.word(.PresetIndex).to_u64()
+    p.names_due = true
+    p.scroll = std.num.min(at - std.num.min(at, 2), p.names.len() - std.num.min(p.names.len(), BANK_LINES))
+    p.page = .Bank
+}
+/// The line of the list under a point of the glass.
+fn bank_line(y: f32) -> Option<u64> {
+    let row = ((y - GLASS.y - GLASS_EDGE) / DOT - 11.0) / 8.0
+    if row < 0.0 || row >= BANK_LINES.to_f32() { .None } else { .Some(row.to_u64()) }
+}
+priv const BANK_LINES: u64 = 6
+/// Whether the keyboard writes a name and must not play notes.
+pub fn Panel.typing(p: Panel) -> bool { p.page == .Naming }
+/// A character, 8 for the backspace, 13 for Enter or 27 for Escape.
+pub fn Panel.key(mut p: Panel, c: u8) {
+    if c == 27 { p.page = .Main; return }
+    if p.page != .Naming { return }
+    if c == 13 { p.save_due = !tidy_name(p.typed).is_empty(); p.page = .Main; return }
+    if c == 8 {
+        let n = p.typed.len()
+        if n > 0 { p.typed = p.typed[0..n - 1].clone() }
+    } else if c >= 32 && c < 127 && p.typed.len() < 24 { std.text.push_byte(mut p.typed, if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+}
+/// Shows a line of text for a moment.
+pub fn Panel.say(mut p: Panel, text: str) { p.note_line = text.clone(); p.note_until = p.time + 2.5 }
+
+/// Does what needs files: loading, saving, and reading the list of presets. Call it often.
+pub fn Panel.tend(mut p: Panel, b: Board) needs { std.sys.Env, std.sys.Fs } {
+    if p.save_due {
+        p.save_due = false
+        try {
+            save_preset(b, p.typed)?
+            p.say("SAVED ${tidy_name(p.typed)}")
+        } catch { std.sys.IoError { .. } => p.say("CANNOT WRITE THE PRESET") }
+        p.names_due = true
+    }
+    answer(b)
+    if p.names_due { p.names = preset_names(); p.names_due = false }
+    if p.load_due is .Some(i) {
+        p.load_due = .None
+        if !load_preset(b, p.names, i) { p.say("CANNOT READ THE PRESET"); p.names_due = true }
+    }
+}
+
+/// Draws everything. The picture keeps the shape of the panel; `c` says how large it is.
+pub fn Panel.draw(mut p: Panel, b: Board, mut c: Canvas, dt: f32) {
+    p.time += dt
+    p.draw_controls(b, c)
+    c.restore(p.still)
+    for i in 0..8u64 {
+        let v = b.voice(i)
+        p.levels[i] += ((if v.down { 1.0 } else { v.level * 0.6 }) - p.levels[i]) * std.f32.min(dt * 30.0, 1.0)
+    }
+    p.draw_screen(b, dt)
+    p.screen.show(mut c, GLASS.x + GLASS_EDGE, GLASS.y + (GLASS.h - DOTS_H.to_f32() * DOT) * 0.5, DOT)
+    p.draw_lamps(b, mut c)
+    p.draw_keys(b, mut c)
+    let waiting = b.word(.Learn).to_u64()
+    if waiting > 0 && (p.time * 3.0).fract() < 0.6 {
+        for k in p.controls { if k.id + 1 == waiting { c.outline(Plate { x: k.x + 1.0, y: k.y, w: k.w - 2.0, h: k.h, r: 4.0 }, 1.4, IVORY, 1.0) } }
+    }
+}
+/// Draws sliders and levers again, but only when one of them looks different.
+fn Panel.draw_controls(mut p: Panel, b: Board, c: Canvas) {
+    let same = true
+    if p.base.w != c.w || p.base.h != c.h {
+        p.base = Canvas.new(c.w, c.h, c.scale)
+        p.still = Canvas.new(c.w, c.h, c.scale)
+        draw_base(mut p.base, p.controls)
+        same = false
+    }
+    let hot: Option<u64> = match p.grab { .Knob { index, .. } => .Some(index), .Nothing => p.hover, _ => .None }
+    if hot != p.seen_hot { p.seen_hot = hot; same = false }
+    for i in 0..PARAM_COUNT { let v = b.param(i); if v != p.seen[i] { p.seen[i] = v; same = false } }
+    if same { return }
+    p.still.restore(p.base)
+    for layer in 0..2u64 { for tone in 0..TONE_COUNT { let down = p.plays_tone(layer, tone); draw_tablet(mut p.still, layer, tone, down) } }
+    for i in 0..p.controls.len() { draw_control(mut p.still, p.controls[i], p.seen[p.controls[i].id], hot == .Some(i)) }
+}
+/// Whether the controls of a voice, as last seen, still stand where a tone puts them.
+fn Panel.plays_tone(p: Panel, layer: u64, tone: u64) -> bool {
+    // A stored sound comes back through text, which rounds a little.
+    for i in 0..LAYER_COUNT { if (p.seen[layer * LAYER_COUNT + i] - p.tones[tone * LAYER_COUNT + i]).abs() > 0.002 { return false } }
+    true
+}

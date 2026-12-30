@@ -1,0 +1,67 @@
+namespace synthin
+
+fn cc(n: u32, v: u32) -> u32 { midi(0xB0, n, v) }
+
+test "the display gets the bytes that a real Push 2 shows as red, green, blue and white" {
+    let c = Canvas.new(PUSH_W, PUSH_H, 1.0)
+    c.px[0] = 0xFF0000
+    c.px[1] = 0x00FF00
+    c.px[2] = 0x0000FF
+    c.px[3] = 0xFFFFFF
+    let wire: Vec<u8> = []
+    for _ in 0..WIRE_LEN { wire.push(0) }
+    encode_frame(c, mut wire)
+    let want: [u8; 8] = [0xF8, 0xF3, 0x07, 0xF8, 0xE7, 0x0B, 0x18, 0x00]
+    for i in 0..8u64 { assert wire[i] == want[i] }
+    // Black fills the end of each line, and the last one too.
+    for at in [1916u64, 1920, 2044, 2048, WIRE_LEN - 4] { assert wire[at] == 0xE7 && wire[at + 1] == 0xF3 && wire[at + 2] == 0xE7 && wire[at + 3] == 0xFF }
+}
+
+test "encoders move the controls of the page, of one voice or of both" {
+    let b = Board.new()
+    let m = Brain.new()
+    m.event(b, cc(103, 127))
+    b.set_param(LPF, 0.5)
+    m.event(b, cc(73, 26))
+    assert (b.param(LPF) - 0.6).abs() < 0.001 && b.param(LAYER_COUNT + LPF) == initial(LAYER_COUNT + LPF)
+    // 127 is one step to the left.
+    m.event(b, cc(73, 127))
+    assert b.param(LPF) < 0.6 && b.take_touched(LPF)
+    m.event(b, cc(21, 127))
+    m.event(b, cc(22, 127))
+    m.event(b, cc(73, 5))
+    assert b.param(LPF) == b.param(LAYER_COUNT + LPF)
+    // A choice needs a few clicks of the encoder for each step.
+    m.event(b, cc(106, 127))
+    m.event(b, cc(71, 7))
+    assert reading(SUB_WAVE, b.param(SUB_WAVE)) == "SINE"
+    m.event(b, cc(71, 8))
+    assert reading(SUB_WAVE, b.param(SUB_WAVE)) == "SAW"
+}
+
+test "pads follow the scale, the root and the octave, and show their notes" {
+    let b = Board.new()
+    let m = Brain.new()
+    m.lay(b)
+    // C minor: each row starts three steps of the scale higher.
+    for (pad, note) in [(0u64, 36u32), (1, 38), (2, 39), (7, 48), (8, 41), (63, 84)] { assert b.pad_note(pad) == .Some(note) }
+    m.event(b, cc(55, 127))
+    m.event(b, cc(25, 127))
+    m.lay(b)
+    assert b.pad_note(0) == .Some(49)
+    b.set_voice(3, Sounding { note: 49, level: 1.0, touch: 0.1, down: true })
+    let l = m.lights(b)
+    assert l.pads[0] == LED_ONE && l.pads[1] == LED_SCALE && l.buttons[55] == 127
+    // At the ends of the range, pads stay silent instead of playing a wrong note.
+    for s in 0..SCALES.len() {
+        m.event(b, cc(58, 127))
+        for k in 0..12 { m.event(b, cc(25, 127)); for _ in 0..3 { m.event(b, cc(if k % 2 == 0 { 55 } else { 54 }, 127)) }; m.lay(b); let _ = m.lights(b) }
+    }
+}
+
+test "every page of the screen can be drawn" {
+    let b = Board.new()
+    let m = Brain.new()
+    let c = Canvas.new(PUSH_W, PUSH_H, 1.0)
+    for page in 102..110u32 { m.event(b, cc(page, 127)); m.draw(b, mut c, 0.02); assert c.px[8] != c.px[0] || c.px[(page - 102).to_u64() * 120 + 10] != 0 }
+}

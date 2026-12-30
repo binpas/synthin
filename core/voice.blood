@@ -1,0 +1,198 @@
+/// One of the two voices of all eight keys. Lane `i` of every vector belongs to key `i`, so the
+/// processor computes the eight notes at once.
+namespace synthin
+
+/// Samples between two looks at the controls. The sound itself runs at twice the sample rate.
+pub const TICK: u64 = 16
+pub const FINE: u64 = 32
+priv const FINE_STEP: f32 = 0.03125
+
+@inline pub fn all8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline fn pick(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+@inline fn wrap(p: simd<f32, 8>) -> simd<f32, 8> { pick(p >= all8(1.0), p - all8(1.0), p) }
+
+/// Two to the power `x`, right to a hundredth of a cent.
+@inline pub fn pow2(x: f32) -> f32 {
+    let c = std.f32.clamp(x, -60.0, 60.0)
+    let i = std.f32.floor(c)
+    let f = c - i
+    let m = 1.0 + f * (0.693147181 + f * (0.240226507 + f * (0.0555041087 + f * (0.00961812911 + f * (0.00133335581 + f * 0.000154035304)))))
+    std.f32.from_bits((i.to_i32() + 127).to_u32() << 23) * m
+}
+/// Bends loud signals like a transistor.
+@inline fn soften(x: simd<f32, 8>) -> simd<f32, 8> {
+    let c = std.simd.f32x8.clamp(x, -3.0, 3.0)
+    let q = c * c
+    c * (all8(27.0) + q) / (all8(27.0) + all8(9.0) * q)
+}
+@inline pub fn soften1(x: f32) -> f32 {
+    let c = std.f32.clamp(x, -3.0, 3.0)
+    c * (27.0 + c * c) / (27.0 + 9.0 * c * c)
+}
+/// Rounds the edge of a waveform over two samples, which removes most of the aliasing.
+@inline fn edge(p: simd<f32, 8>, step: simd<f32, 8>, per_step: simd<f32, 8>) -> simd<f32, 8> {
+    let one = all8(1.0)
+    let a = p * per_step
+    let b = (p - one) * per_step
+    pick(p < step, a + a - a * a - one, pick(p > one - step, b * b + b + b + one, all8(0.0)))
+}
+/// Sine of a phase from 0 to 1.
+@inline fn round_wave(p: simd<f32, 8>) -> simd<f32, 8> {
+    // Fold to a quarter wave each side of zero, where a short polynomial is exact enough.
+    let x = pick(p > all8(0.75), p - all8(1.0), pick(p > all8(0.25), all8(0.5) - p, p)) * all8(std.f32.TAU)
+    let q = x * x
+    x * (all8(1.0) + q * (all8(-0.16666667) + q * (all8(0.0083333310) + q * all8(-0.00019840874))))
+}
+/// The warp a filter needs so that its corner lands on `hz`.
+@inline fn warp(hz: f32, rate: f32) -> f32 {
+    let x = std.f32.PI * std.f32.clamp(hz, 8.0, rate * 0.225) / rate
+    let q = x * x
+    x * (1.0 + q * (0.33333333 + q * (0.13333333 + q * 0.053968254)))
+}
+
+/// What a voice should do during the next tick, lane by lane.
+@derive(Copy) pub struct Aim {
+    pitch: [f32; 8] = [0.0; 8]
+    /// Octaves that the filter of each lane opens beyond its slider.
+    bright: [f32; 8] = [0.0; 8]
+    gain: [f32; 8] = [0.0; 8]
+    gate: [bool; 8] = [false; 8]
+}
+
+/// Values that move in a straight line during a tick.
+@derive(Copy) struct Ramp { now: simd<f32, 8>, step: simd<f32, 8> }
+fn Ramp.new(x: f32) -> Ramp { Ramp { now: all8(x), step: all8(0.0) } }
+@inline fn Ramp.aim(mut r: Ramp, to: simd<f32, 8>) { r.step = (to - r.now) * all8(FINE_STEP) }
+@inline fn Ramp.next(mut r: Ramp) -> simd<f32, 8> { r.now = r.now + r.step; r.now }
+
+@derive(Copy) pub struct Layer {
+    priv phase: simd<f32, 8>, priv pwm: f32
+    priv step: Ramp, priv high: Ramp, priv low: Ramp, priv gain: Ramp
+    priv width: Ramp, priv saw: Ramp, priv square: Ramp, priv noise: Ramp, priv filtered: Ramp, priv sine: Ramp
+    priv high1: simd<f32, 8>, priv high2: simd<f32, 8>, priv low1: simd<f32, 8>, priv low2: simd<f32, 8>
+    env: [f32; 8], priv rising: [bool; 8]
+    sweep: [f32; 8], priv sweeping: [bool; 8]
+}
+pub fn Layer.new() -> Layer {
+    let z = all8(0.0)
+    let r = Ramp.new(0.0)
+    // Free oscillators never start together.
+    let phase = std.simd.f32x8.from_array([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66])
+    Layer {
+        phase, pwm: 0.0, step: Ramp.new(0.001), high: Ramp.new(0.001), low: Ramp.new(0.1), gain: r, width: Ramp.new(0.5)
+        saw: r, square: r, noise: r, filtered: r, sine: r, high1: z, high2: z, low1: z, low2: z
+        env: [0.0; 8], rising: [false; 8], sweep: [0.0; 8], sweeping: [false; 8]
+    }
+}
+/// Starts the envelopes of a lane. The loudness goes on from where it is, so a stolen key does not click.
+pub fn Layer.strike(mut y: Layer, lane: u64, p: [f32]) {
+    y.rising[lane] = true
+    y.sweeping[lane] = true
+    if y.env[lane] < 0.02 { y.sweep[lane] = 0.0 - p[F_INITIAL] }
+}
+/// How much of the way to its goal something goes in one tick.
+fn pace(seconds: f32, tick_time: f32) -> f32 { 1.0 - std.f32.exp(0.0 - tick_time / seconds) }
+
+/// Moves the envelopes and aims every ramp. `p` holds the controls of this voice in their units.
+pub fn Layer.aim(mut y: Layer, p: [f32], a: Aim, rate: f32) {
+    let fine = rate * 2.0
+    let dt = TICK.to_f32() / rate
+    // An envelope aims above its peak and stops there: the curve of a charging capacitor.
+    let attack = pace(p[ATTACK] * 0.62, dt)
+    let decay = pace(p[DECAY] * 0.33, dt)
+    let release = pace(p[RELEASE] * 0.25, dt)
+    let f_attack = pace(p[F_ATTACK] * 0.62, dt)
+    let f_decay = pace(p[F_DECAY] * 0.33, dt)
+    let f_release = pace(p[F_RELEASE] * 0.25, dt)
+    let step: [f32; 8] = [0.0; 8]
+    let high: [f32; 8] = [0.0; 8]
+    let low: [f32; 8] = [0.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    let feet: [f32; 6] = [-12.0, 0.0, 7.02, 12.0, 19.02, 24.0]
+    let octave = feet[std.num.min(p[FEET].to_u64(), 5)]
+    for i in 0..8u64 {
+        if !a.gate[i] {
+            y.rising[i] = false
+            y.sweeping[i] = false
+            y.env[i] -= y.env[i] * release
+            y.sweep[i] += (0.0 - p[F_INITIAL] - y.sweep[i]) * f_release
+        } else {
+            if y.rising[i] {
+                y.env[i] += (1.25 - y.env[i]) * attack
+                if y.env[i] >= 1.0 { y.env[i] = 1.0; y.rising[i] = false }
+            } else { y.env[i] += (p[SUSTAIN] - y.env[i]) * decay }
+            if y.sweeping[i] {
+                y.sweep[i] += (p[F_LEVEL] + 0.25 * (p[F_LEVEL] + p[F_INITIAL]) + 0.001 - y.sweep[i]) * f_attack
+                if y.sweep[i] >= p[F_LEVEL] { y.sweep[i] = p[F_LEVEL]; y.sweeping[i] = false }
+            } else { y.sweep[i] -= y.sweep[i] * f_decay }
+        }
+        let hz = 440.0 * pow2((a.pitch[i] + octave - 69.0) / 12.0)
+        step[i] = std.f32.min(hz / fine, 0.24)
+        let open = pow2(a.bright[i] + y.sweep[i] * 5.5)
+        low[i] = warp(p[LPF] * open, fine)
+        // The high-pass follows at half the pace, so the band stays open.
+        high[i] = warp(p[HPF] * std.f32.sqrt(open), fine)
+        gain[i] = y.env[i] * a.gain[i] * p[LEVEL] * p[LEVEL]
+    }
+    y.pwm = (y.pwm + p[PWM_SPEED] * dt).fract()
+    let sway = if y.pwm < 0.5 { y.pwm * 4.0 - 1.0 } else { 3.0 - y.pwm * 4.0 }
+    y.step.aim(std.simd.f32x8.from_array(step))
+    y.high.aim(std.simd.f32x8.from_array(high))
+    y.low.aim(std.simd.f32x8.from_array(low))
+    y.gain.aim(std.simd.f32x8.from_array(gain))
+    y.width.aim(all8(std.f32.clamp(p[WIDTH] + sway * p[PWM] * 0.42, 0.04, 0.96)))
+    y.saw.aim(all8(p[SAW]))
+    y.square.aim(all8(p[SQUARE] * 0.8))
+    y.noise.aim(all8(p[NOISE] * 0.9))
+    y.filtered.aim(all8(p[FILTERED]))
+    y.sine.aim(all8(p[SINE]))
+}
+
+/// Adds one tick of this voice to the two channels. `hiss` is white noise with room for every lane.
+pub fn Layer.play(mut state: Layer, p: [f32], resonance: f32, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    // Work on a copy: it stays in registers during the loop.
+    let y = state
+    let one = all8(1.0)
+    let two = all8(2.0)
+    let res = std.f32.clamp(p[LPF_RES] + resonance, 0.0, 1.0)
+    let damp_low = all8(2.0 - 1.93 * res)
+    let damp_high = all8(2.0 - 1.85 * std.f32.clamp(p[HPF_RES] + resonance * 0.5, 0.0, 1.0))
+    let near = one - side
+    for n in 0..FINE {
+        let step = y.step.next()
+        let per_step = one / step
+        y.phase = wrap(y.phase + step)
+        let width = y.width.next()
+        let ph = y.phase
+        let start = edge(ph, step, per_step)
+        let saw = ph * two - one - start
+        let late = wrap(ph + one - width)
+        let square = pick(ph < width, one, all8(-1.0)) + start - edge(late, step, per_step) - (width * two - one)
+        let white = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        // The tiny constant keeps the filters away from denormal numbers, which are slow.
+        let x = saw * y.saw.next() + square * y.square.next() + white * y.noise.next() + all8(1.0e-15)
+
+        let g = y.high.next()
+        let v3 = x - y.high2
+        let v1 = (y.high1 + g * v3) / (one + g * (g + damp_high))
+        let v2 = y.high2 + g * v1
+        y.high1 = two * v1 - y.high1
+        y.high2 = two * v2 - y.high2
+        let band = x - damp_high * v1 - v2
+
+        let k = y.low.next()
+        let w3 = band - y.low2
+        let w1 = (y.low1 + k * w3) / (one + k * (k + damp_low))
+        let w2 = y.low2 + k * w1
+        // The resonance saturates instead of running away.
+        y.low1 = soften((two * w1 - y.low1) * all8(0.4)) * all8(2.5)
+        y.low2 = two * w2 - y.low2
+
+        let out = (w2 * y.filtered.next() + round_wave(ph) * y.sine.next()) * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(out * near)
+        right[n] += std.simd.f32x8.reduce_add(out * side)
+    }
+    state = y
+}
+/// Whether anything of this lane can still be heard.
+pub fn Layer.alive(y: Layer, lane: u64) -> bool { y.env[lane] > 0.00008 }

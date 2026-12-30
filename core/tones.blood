@@ -1,0 +1,44 @@
+/// Tones: sounds for one voice alone. Each voice takes its own, as with the two rows of tablets on the
+/// CS-80. What both voices share stays as it is.
+namespace synthin
+
+/// `name` is for the tube, `print` for the tablet, and `text` is like a preset, but for one voice.
+struct Tone { name: str, print: str, text: str }
+pub const TONE_COUNT: u64 = 12
+priv const TONES: [Tone; 12] = [
+    Tone { name: "STRING 1", print: "STRING 1", text: "hpf 180;lpf 4200;lpf_res .05;attack .32;decay 1;sustain .95;release .9;vel_bright .15;vel_level .2;touch_bright .3;touch_level .2;level .95" }
+    Tone { name: "STRING 2", print: "STRING 2", text: "saw 0;square .95;width .55;pwm .6;pwm_speed .7;hpf 90;lpf 2600;lpf_res .05;attack .5;decay 1;sustain 1;release 1.3;vel_bright .15;vel_level .2;touch_bright .35;touch_level .2;level .72" }
+    Tone { name: "BRASS 1", print: "BRASS 1", text: "lpf 600;lpf_res .12;f_level .55;f_attack .07;f_decay .7;f_release .4;attack .03;decay .8;sustain .85;release .25;vel_bright .6;vel_level .5;touch_bright .6;touch_level .2;level .75" }
+    Tone { name: "BRASS 2", print: "BRASS 2", text: "lpf 420;lpf_res .2;f_initial .15;f_level .5;f_attack .4;f_decay 2.2;f_release 1.2;attack .12;decay 1.5;sustain .85;release .9;vel_bright .5;vel_level .4;touch_bright .7;touch_level .3;level .78" }
+    Tone { name: "FLUTE", print: "FLUTE", text: "saw 0;square .3;noise .07;sine .9;filtered .4;lpf 1400;f_level .15;f_attack .06;f_decay .3;attack .07;decay .5;sustain .9;release .2;vel_bright .2;vel_level .3;touch_bright .3;touch_level .4;level .6" }
+    Tone { name: "E PIANO", print: "ELECTRIC PIANO", text: "saw 0;square .4;width .8;sine .9;filtered .55;lpf 1600;f_level .3;f_attack .002;f_decay .35;attack .002;decay 2.6;sustain 0;release .35;vel_bright .6;vel_level .8;touch_bright 0;level .72" }
+    Tone { name: "CLAVI", print: "CLAVI-CHORD", text: "saw 0;square 1;width .8;hpf 110;lpf 3600;lpf_res .25;f_level .4;f_attack .002;f_decay .18;attack .002;decay 1;sustain .15;release .09;vel_bright .6;vel_level .6;touch_bright .4;level 1" }
+    Tone { name: "HARPSI", print: "HARPSI-CHORD", text: "saw 1;square 1;width .88;hpf 200;lpf 11000;attack .002;decay 1.5;sustain 0;release .15;vel_bright 0;vel_level .15;touch_bright 0;level 1" }
+    Tone { name: "ORGAN", print: "ORGAN", text: "saw 0;square .4;sine 1;filtered .6;lpf 1800;attack .004;sustain 1;release .06;vel_bright 0;vel_level 0;touch_bright .2;level .5" }
+    Tone { name: "GUITAR", print: "GUITAR", text: "saw 1;square .6;width .75;hpf 60;lpf 1900;lpf_res .2;f_level .45;f_attack .002;f_decay .4;attack .002;decay 1.6;sustain .05;release .3;vel_bright .6;vel_level .7;touch_bright 0;level 1" }
+    Tone { name: "BASS", print: "BASS", text: "feet 0;saw 1;square .8;width .6;sine .3;lpf 340;lpf_res .3;f_level .5;f_attack .003;f_decay .35;f_release .2;attack .003;decay 1.1;sustain .5;release .12;vel_bright .5;vel_level .5;level .95" }
+    Tone { name: "FUNKY", print: "FUNKY", text: "saw 1;square .8;lpf 480;lpf_res .65;f_level .65;f_attack .05;f_decay .28;f_release .2;attack .003;decay .6;sustain .4;release .12;vel_bright .8;vel_level .5;level 1" },
+]
+
+/// Where a tone puts the 27 controls of its voice.
+pub fn tone_goal(tone: u64) -> [f32; 27] {
+    let goal: [f32; 27] = [0.0; 27]
+    for i in 0..LAYER_COUNT { goal[i] = initial(i) }
+    for item in TONES[tone].text.split(";") {
+        let words = item.split(" ")
+        if words.len() == 2 && find_key("1.${words[0]}") is .Some(id) { goal[id] = position(id, (std.num.parse_f64(words[1]) ?? 0.0).to_f32()) }
+    }
+    goal
+}
+/// Gives voice `layer` a tone, and the sound a name for both of its halves, such as `BRASS 1 / FLUTE`.
+pub fn load_tone(b: Board, layer: u64, tone: u64) {
+    let goal = tone_goal(tone)
+    for i in 0..LAYER_COUNT { b.move_param(layer * LAYER_COUNT + i, goal[i]) }
+    let name = b.name()
+    let halves = name.split(" / ")
+    // A sound with one name lends it to the voice that stays.
+    let one = if layer == 0 { TONES[tone].name.clone() } else { halves[0].clone() }
+    let two = if layer == 1 { TONES[tone].name.clone() } else { halves[halves.len() - 1].clone() }
+    b.set_name(if one == two { one } else { "$one / $two" })
+    b.bump(.PresetSerial)
+}

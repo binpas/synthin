@@ -1,0 +1,255 @@
+namespace synthin
+
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: Engine, b: Board, frames: u64) -> Vec<f32> {
+    let l = zeros(frames)
+    let r = zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// A board without effects, drift or detuning, so that a test can measure the voice alone.
+fn dry() -> Board {
+    let b = Board.new()
+    for (id, v) in [(DRIFT, 0.0f32), (DETUNE, 0.0), (CHORUS, 0.0), (REVERB_MIX, 0.0), (DRIVE, 0.0), (SPREAD, 0.0), (MIX, 0.0), (SUB_TOUCH, 0.0)] { b.set_param(id, position(id, v)) }
+    b
+}
+fn on(note: u32) -> u32 { midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { midi(0x80, note, 0) }
+
+test "a key plays its pitch and stops when it is released" {
+    let b = dry()
+    let e = Engine.new(48000.0)
+    assert loudest(hear(mut e, b, 4800)) == 0.0
+    e.midi(b, on(69))
+    let xs = hear(mut e, b, 24000)
+    let there = tone(xs[4800..24000], 440.0)
+    assert there > 0.02
+    assert there > 30.0 * tone(xs[4800..24000], 466.16)
+    assert there > 30.0 * tone(xs[4800..24000], 415.3)
+    e.midi(b, off(69))
+    let _ = hear(mut e, b, 48000 * 3)
+    assert e.sounding() == 0
+    assert loudest(hear(mut e, b, 4800)) < 0.0002
+}
+
+test "feet, bend wheel, detune and MPE bend move the pitch as far as they say" {
+    let b = dry()
+    b.set_param(FEET, position(FEET, 3.0))
+    let e = Engine.new(48000.0)
+    e.midi(b, on(57))
+    assert tone(hear(mut e, b, 24000)[4800..24000], 440.0) > 0.02
+    e.midi(b, midi(0xE0, 127, 127))
+    let _ = hear(mut e, b, 9600)
+    assert tone(hear(mut e, b, 19200), 493.88) > 0.02
+    let m = dry()
+    m.set_param(MPE, 1.0)
+    let f = Engine.new(48000.0)
+    let _ = hear(mut f, m, 64)
+    f.midi(m, midi(0x93, 57, 100))
+    f.midi(m, midi(0xE3, 0, 80))
+    let _ = hear(mut f, m, 9600)
+    // A quarter of 48 semitones up from A3 is A4.
+    assert tone(hear(mut f, m, 19200), 440.0) > 0.02
+}
+
+test "a high note has no loud alias below it" {
+    let b = dry()
+    b.set_param(LPF, 1.0)
+    b.set_param(KEY_BRIGHT_HIGH, 0.5)
+    let e = Engine.new(48000.0)
+    e.midi(b, on(103))
+    let xs = hear(mut e, b, 24000)
+    let there = tone(xs[4800..24000], 3135.96)
+    assert there > 0.02
+    // The 15th harmonic at 47040 Hz would fold to 960 Hz, the 16th to 2175 Hz.
+    for hz in [960.6f32, 2175.4, 5311.3] { assert tone(xs[4800..24000], hz) < there * 0.004 }
+}
+
+test "nine keys share eight voices, and the pedal holds what the fingers leave" {
+    let b = dry()
+    let e = Engine.new(48000.0)
+    for n in 0..9u32 { e.midi(b, on(48 + n * 3)) ; let _ = hear(mut e, b, 480) }
+    assert e.sounding() == 8
+    // The oldest key made room.
+    for i in 0..8u64 { assert b.voice(i).note != 48 }
+    e.midi(b, midi(0xB0, 64, 127))
+    for n in 0..9u32 { e.midi(b, off(48 + n * 3)) }
+    let _ = hear(mut e, b, 48000)
+    assert e.sounding() == 8
+    e.midi(b, midi(0xB0, 64, 0))
+    let _ = hear(mut e, b, 48000 * 3)
+    assert e.sounding() == 0
+    for _ in 0..6 { e.midi(b, on(60)); let _ = hear(mut e, b, 480) }
+    assert e.sounding() == 1
+}
+
+test "in the mono mode the last key wins and the one before comes back" {
+    let b = dry()
+    b.set_param(VOICING, 1.0)
+    let e = Engine.new(48000.0)
+    e.midi(b, on(57))
+    let _ = hear(mut e, b, 4800)
+    e.midi(b, on(69))
+    let _ = hear(mut e, b, 4800)
+    assert e.sounding() == 1
+    assert tone(hear(mut e, b, 9600), 440.0) > 0.02
+    e.midi(b, off(69))
+    let _ = hear(mut e, b, 4800)
+    assert tone(hear(mut e, b, 9600), 220.0) > 0.02
+    e.midi(b, off(57))
+    let _ = hear(mut e, b, 48000 * 3)
+    assert e.sounding() == 0
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = Board.new()
+    let e = Engine.new(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..PARAM_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        for k in 0..5u32 { e.midi(b, midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, midi(0xD0, 127, 0))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+
+test "the audio thread never allocates" {
+    let b = Board.new()
+    let e = Engine.new(48000.0)
+    let l = zeros(512)
+    let r = zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..40u32 {
+        e.midi(b, on(40 + n))
+        e.midi(b, midi(0xB0, 74, n * 3))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(40 + n))
+        b.set_param(LPF, n.to_f32() / 40.0)
+    }
+    b.set_param(VOICING, 0.5)
+    for n in 0..20u32 { e.midi(b, on(40 + n)); e.render(b, mut l, mut r) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "the first controller that moves takes the control that waits" {
+    let b = Board.new()
+    let e = Engine.new(48000.0)
+    b.set_word(.Learn, LPF.to_u32() + 1)
+    e.midi(b, midi(0xB0, 21, 127))
+    assert b.controller(21) == .Some(LPF) && b.param(LPF) == 1.0 && b.word(.Learn) == 0
+    assert b.take_touched(LPF) && !b.take_touched(LPF)
+    e.midi(b, midi(0xB0, 21, 0))
+    assert b.param(LPF) == 0.0
+}
+
+test "a sound survives the way through text, with its assignments" {
+    let a = Board.new()
+    let rng = std.rand.seeded(4)
+    for i in 0..PARAM_COUNT { a.set_param(i, rng.range_f32(0.0, 1.0)) }
+    a.set_name("ROY BATTY")
+    a.clear_controllers()
+    a.assign(33, REVERB_MIX)
+    let b = Board.new()
+    load_text(b, save_text(a, true), false)
+    for i in 0..PARAM_COUNT { assert (plain(i, a.param(i)) - plain(i, b.param(i))).abs() <= 0.0005 * std.f32.max(plain(i, a.param(i)).abs(), 1.0) }
+    assert b.name() == "ROY BATTY" && b.controller(33) == .Some(REVERB_MIX) && b.controller(74) is .None
+    // Broken text leaves a sound that plays.
+    load_text(b, "1.lpf\n1.lpf x\nfoo 3\n 9\nmix nan\nmap 400\n", false)
+    assert b.param(LPF) == initial(LPF) && b.param(MIX) == initial(MIX)
+}
+
+test "every factory preset names real controls and can be heard" {
+    for i in 0..FACTORY_COUNT {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert find_key(item.split(" ")[0]) is .Some(_) } }
+        let b = Board.new()
+        load_factory(b, i)
+        let e = Engine.new(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 72000)
+        assert loudest(xs) > 0.05 && loudest(xs) < 0.99
+    }
+}
+
+test "every tone names real controls and can be heard in either voice" {
+    for tone in 0..TONE_COUNT {
+        for item in TONES[tone].text.split(";") { assert find_key("1.${item.split(" ")[0]}") is .Some(_) }
+        for layer in 0..2u64 {
+            let b = dry()
+            b.set_param(MIX, layer.to_f32())
+            load_tone(b, layer, tone)
+            let e = Engine.new(48000.0)
+            e.midi(b, on(57))
+            assert loudest(hear(mut e, b, 48000)) > 0.02
+        }
+    }
+}
+
+test "presets of the player are saved, listed and loaded" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = Board.new()
+        b.set_param(MIX, 0.25)
+        save_preset(b, "../my pad!")?
+        let names = preset_names()
+        assert names.len() == FACTORY_COUNT + 1 && names[FACTORY_COUNT] == "MY PAD"
+        b.set_param(MIX, 1.0)
+        assert load_preset(b, names, FACTORY_COUNT) && (b.param(MIX) - 0.25).abs() < 0.001
+        assert !load_preset(b, names, 99)
+    }
+}
+
+test "a value that a host shows can be typed back" {
+    for i in 0..PARAM_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = understand(i, reading(i, at)) ?? -1.0
+            assert reading(i, again) == reading(i, at)
+        }
+    }
+    assert understand(LPF, "wet") is .None
+    assert (plain(LPF, understand(LPF, "1.2 kHz") ?? 0.0) - 1200.0).abs() < 1.0
+}
+
+test "a ring keeps order and refuses what does not fit" {
+    let b = Board.new()
+    for lap in 0..5u32 {
+        let sent: u32 = 0
+        while b.send(.Midi, lap * 1000 + sent) { sent += 1 }
+        assert sent == 255
+        for i in 0..sent { assert b.receive(.Midi) == .Some(lap * 1000 + i) }
+        assert b.receive(.Midi) is .None && b.receive(.Hand) is .None
+    }
+}
+
+pub fn bench_eight_voices(mut t: std.perf.Bencher) -> u64 {
+    let b = Board.new()
+    load_factory(b, 1)
+    let e = Engine.new(48000.0)
+    let l = zeros(480)
+    let r = zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

@@ -1,0 +1,255 @@
+/// Every control of the synth. A control is a number from 0 to 1; its `Spec` says what that means.
+/// Hosts and presets know controls by index and key: add new ones at the end of a table, never between.
+namespace synthin
+
+@derive(Copy, Eq)
+pub enum Unit { Percent, Signed, Hertz, Seconds, Cents, Feet, Wave, Voicing, Chorus, Switch, Semitones }
+
+pub struct Spec { key: str, name: str, unit: Unit, lo: f32 = 0.0, hi: f32 = 1.0, init: f32 = 0.0, steps: u32 = 0 }
+
+/// Controls that voice I and voice II each have. The index of one in voice II is `LAYER_COUNT` more.
+pub const FEET: u64 = 0
+pub const SAW: u64 = 1
+pub const SQUARE: u64 = 2
+pub const WIDTH: u64 = 3
+pub const PWM: u64 = 4
+pub const PWM_SPEED: u64 = 5
+pub const NOISE: u64 = 6
+pub const HPF: u64 = 7
+pub const HPF_RES: u64 = 8
+pub const LPF: u64 = 9
+pub const LPF_RES: u64 = 10
+pub const F_INITIAL: u64 = 11
+pub const F_LEVEL: u64 = 12
+pub const F_ATTACK: u64 = 13
+pub const F_DECAY: u64 = 14
+pub const F_RELEASE: u64 = 15
+pub const FILTERED: u64 = 16
+pub const SINE: u64 = 17
+pub const ATTACK: u64 = 18
+pub const DECAY: u64 = 19
+pub const SUSTAIN: u64 = 20
+pub const RELEASE: u64 = 21
+pub const LEVEL: u64 = 22
+pub const VEL_BRIGHT: u64 = 23
+pub const VEL_LEVEL: u64 = 24
+pub const TOUCH_BRIGHT: u64 = 25
+pub const TOUCH_LEVEL: u64 = 26
+pub const LAYER_COUNT: u64 = 27
+
+pub const MIX: u64 = 54
+pub const DETUNE: u64 = 55
+pub const BRILLIANCE: u64 = 56
+pub const RESONANCE: u64 = 57
+pub const TUNE: u64 = 58
+pub const VOLUME: u64 = 59
+pub const SUB_WAVE: u64 = 60
+pub const SUB_SPEED: u64 = 61
+pub const SUB_PITCH: u64 = 62
+pub const SUB_FILTER: u64 = 63
+pub const SUB_AMP: u64 = 64
+pub const SUB_TOUCH: u64 = 65
+pub const RING_SPEED: u64 = 66
+pub const RING_DEPTH: u64 = 67
+pub const RING_ATTACK: u64 = 68
+pub const RING_DECAY: u64 = 69
+pub const RING_MOD: u64 = 70
+pub const KEY_BRIGHT_LOW: u64 = 71
+pub const KEY_BRIGHT_HIGH: u64 = 72
+pub const KEY_LEVEL_LOW: u64 = 73
+pub const KEY_LEVEL_HIGH: u64 = 74
+pub const PORTAMENTO: u64 = 75
+pub const GLISSANDO: u64 = 76
+pub const ONSET_BEND: u64 = 77
+pub const DRIFT: u64 = 78
+pub const VOICING: u64 = 79
+pub const BEND_RANGE: u64 = 80
+pub const SPREAD: u64 = 81
+pub const MPE: u64 = 82
+pub const CHORUS: u64 = 83
+pub const CHORUS_SPEED: u64 = 84
+pub const CHORUS_DEPTH: u64 = 85
+pub const DRIVE: u64 = 86
+pub const DELAY_TIME: u64 = 87
+pub const DELAY_FEED: u64 = 88
+pub const DELAY_MIX: u64 = 89
+pub const REVERB_TIME: u64 = 90
+pub const REVERB_DAMP: u64 = 91
+pub const REVERB_MIX: u64 = 92
+pub const PARAM_COUNT: u64 = 93
+
+priv const LAYER_SPECS: [Spec; 27] = [
+    Spec { key: "feet", name: "FEET", unit: .Feet, hi: 5.0, init: 1.0, steps: 5 },
+    Spec { key: "saw", name: "SAW", unit: .Percent, init: 1.0 },
+    Spec { key: "square", name: "SQUARE", unit: .Percent },
+    Spec { key: "width", name: "WIDTH", unit: .Percent, lo: 0.5, hi: 0.95, init: 0.5 },
+    Spec { key: "pwm", name: "PWM", unit: .Percent },
+    Spec { key: "pwm_speed", name: "SPEED", unit: .Hertz, lo: 0.05, hi: 20.0, init: 0.6 },
+    Spec { key: "noise", name: "NOISE", unit: .Percent },
+    Spec { key: "hpf", name: "HPF", unit: .Hertz, lo: 16.0, hi: 8000.0, init: 16.0 },
+    Spec { key: "hpf_res", name: "RES", unit: .Percent },
+    Spec { key: "lpf", name: "LPF", unit: .Hertz, lo: 40.0, hi: 18000.0, init: 7000.0 },
+    Spec { key: "lpf_res", name: "RES", unit: .Percent, init: 0.1 },
+    Spec { key: "f_initial", name: "IL", unit: .Percent },
+    Spec { key: "f_level", name: "AL", unit: .Percent },
+    Spec { key: "f_attack", name: "A", unit: .Seconds, lo: 0.002, hi: 6.0, init: 0.01 },
+    Spec { key: "f_decay", name: "D", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.6 },
+    Spec { key: "f_release", name: "R", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.6 },
+    Spec { key: "filtered", name: "VCF", unit: .Percent, init: 1.0 },
+    Spec { key: "sine", name: "SINE", unit: .Percent },
+    Spec { key: "attack", name: "A", unit: .Seconds, lo: 0.002, hi: 6.0, init: 0.005 },
+    Spec { key: "decay", name: "D", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.8 },
+    Spec { key: "sustain", name: "S", unit: .Percent, init: 0.8 },
+    Spec { key: "release", name: "R", unit: .Seconds, lo: 0.005, hi: 20.0, init: 0.4 },
+    Spec { key: "level", name: "LEVEL", unit: .Percent, init: 0.8 },
+    Spec { key: "vel_bright", name: "BRIL", unit: .Percent, init: 0.3 },
+    Spec { key: "vel_level", name: "LEVEL", unit: .Percent, init: 0.5 },
+    Spec { key: "touch_bright", name: "BRIL", unit: .Percent, init: 0.3 },
+    Spec { key: "touch_level", name: "LEVEL", unit: .Percent },
+]
+
+priv const GLOBAL_SPECS: [Spec; 39] = [
+    Spec { key: "mix", name: "MIX I-II", unit: .Percent, init: 0.5 },
+    Spec { key: "detune", name: "DETUNE II", unit: .Cents, lo: -50.0, hi: 50.0, init: 6.0 },
+    Spec { key: "brilliance", name: "BRILLIANCE", unit: .Signed, lo: -1.0 },
+    Spec { key: "resonance", name: "RESONANCE", unit: .Signed, lo: -1.0 },
+    Spec { key: "tune", name: "TUNE", unit: .Cents, lo: -100.0, hi: 100.0 },
+    Spec { key: "volume", name: "VOLUME", unit: .Percent, init: 0.7 },
+    Spec { key: "sub_wave", name: "FUNCTION", unit: .Wave, hi: 4.0, steps: 4 },
+    Spec { key: "sub_speed", name: "SPEED", unit: .Hertz, lo: 0.05, hi: 40.0, init: 5.0 },
+    Spec { key: "sub_pitch", name: "VCO", unit: .Percent },
+    Spec { key: "sub_filter", name: "VCF", unit: .Percent },
+    Spec { key: "sub_amp", name: "VCA", unit: .Percent },
+    Spec { key: "sub_touch", name: "TOUCH", unit: .Percent, init: 0.2 },
+    Spec { key: "ring_speed", name: "SPEED", unit: .Hertz, lo: 0.3, hi: 3000.0, init: 6.0 },
+    Spec { key: "ring_depth", name: "DEPTH", unit: .Percent },
+    Spec { key: "ring_attack", name: "ATTACK", unit: .Seconds, lo: 0.005, hi: 5.0, init: 0.05 },
+    Spec { key: "ring_decay", name: "DECAY", unit: .Seconds, lo: 0.01, hi: 10.0, init: 1.0 },
+    Spec { key: "ring_mod", name: "MOD", unit: .Percent },
+    Spec { key: "key_bright_low", name: "BRIL LO", unit: .Signed, lo: -1.0 },
+    Spec { key: "key_bright_high", name: "BRIL HI", unit: .Signed, lo: -1.0, init: 0.3 },
+    Spec { key: "key_level_low", name: "LEVEL LO", unit: .Signed, lo: -1.0 },
+    Spec { key: "key_level_high", name: "LEVEL HI", unit: .Signed, lo: -1.0 },
+    Spec { key: "portamento", name: "PORTA", unit: .Seconds, lo: 0.001, hi: 4.0, init: 0.001 },
+    Spec { key: "glissando", name: "GLISS", unit: .Switch, steps: 1 },
+    Spec { key: "onset_bend", name: "ONSET", unit: .Signed, lo: -1.0 },
+    Spec { key: "drift", name: "DRIFT", unit: .Percent, init: 0.25 },
+    Spec { key: "voicing", name: "VOICES", unit: .Voicing, hi: 2.0, steps: 2 },
+    Spec { key: "bend_range", name: "BEND", unit: .Semitones, hi: 24.0, init: 2.0, steps: 24 },
+    Spec { key: "spread", name: "SPREAD", unit: .Percent, init: 0.4 },
+    Spec { key: "mpe", name: "MPE", unit: .Switch, steps: 1 },
+    Spec { key: "chorus", name: "CHORUS", unit: .Chorus, hi: 3.0, init: 1.0, steps: 3 },
+    Spec { key: "chorus_speed", name: "SPEED", unit: .Hertz, lo: 0.05, hi: 10.0, init: 0.6 },
+    Spec { key: "chorus_depth", name: "DEPTH", unit: .Percent, init: 0.4 },
+    Spec { key: "drive", name: "DRIVE", unit: .Percent, init: 0.1 },
+    Spec { key: "delay_time", name: "DELAY", unit: .Seconds, lo: 0.02, hi: 1.6, init: 0.42 },
+    Spec { key: "delay_feed", name: "FEED", unit: .Percent, init: 0.35 },
+    Spec { key: "delay_mix", name: "ECHO", unit: .Percent },
+    Spec { key: "reverb_time", name: "SPACE", unit: .Seconds, lo: 0.3, hi: 30.0, init: 3.5 },
+    Spec { key: "reverb_damp", name: "DAMP", unit: .Percent, init: 0.4 },
+    Spec { key: "reverb_mix", name: "REVERB", unit: .Percent, init: 0.25 },
+]
+
+pub const FEET_NAMES: [str; 6] = ["16'", "8'", "5 1/3'", "4'", "2 2/3'", "2'"]
+pub const WAVE_NAMES: [str; 5] = ["SINE", "SAW", "RAMP", "SQUARE", "RANDOM"]
+pub const VOICING_NAMES: [str; 3] = ["POLY", "UNISON", "MONO"]
+pub const CHORUS_NAMES: [str; 4] = ["OFF", "CHORUS", "ENSEMBLE", "TREMOLO"]
+
+/// The numbers of a `Spec`.
+@derive(Copy) pub struct Range { unit: Unit, lo: f32, hi: f32, init: f32, steps: u32 }
+fn Spec.range(s: Spec) -> Range { Range { unit: s.unit, lo: s.lo, hi: s.hi, init: s.init, steps: s.steps } }
+@inline pub fn range(id: u64) -> Range { if id < MIX { LAYER_SPECS[id % LAYER_COUNT].range() } else { GLOBAL_SPECS[id - MIX].range() } }
+/// The short name on the panel.
+pub fn name_of(id: u64) -> str { if id < MIX { LAYER_SPECS[id % LAYER_COUNT].name.clone() } else { GLOBAL_SPECS[id - MIX].name.clone() } }
+/// Which voice a control belongs to: 0 or 1, and 2 for the controls of both.
+pub fn layer_of(id: u64) -> u64 { if id < MIX { id / LAYER_COUNT } else { 2 } }
+
+/// The key in presets, such as `2.lpf` or `mix`.
+pub fn key_of(id: u64) -> str {
+    if id < MIX { "${id / LAYER_COUNT + 1}.${LAYER_SPECS[id % LAYER_COUNT].key}" } else { GLOBAL_SPECS[id - MIX].key.clone() }
+}
+pub fn find_key(key: str) -> Option<u64> {
+    for i in 0..PARAM_COUNT { if key_of(i) == key { return .Some(i) } }
+    .None
+}
+/// The name in a host, where nothing else tells the two voices apart.
+pub fn long_name(id: u64) -> str {
+    let head = if id < LAYER_COUNT { "I " } else if id < MIX { "II " } else { "" }
+    "$head${section_name(id)}"
+}
+/// The name with the section of the control, but without its voice.
+pub fn section_name(id: u64) -> str {
+    let group = match id {
+        _ if id < MIX => {
+            let i = id % LAYER_COUNT
+            if i >= F_INITIAL && i <= F_RELEASE { "VCF " } else if i >= ATTACK && i <= RELEASE { "VCA " }
+            else if i == VEL_BRIGHT || i == VEL_LEVEL { "Velocity " } else if i == TOUCH_BRIGHT || i == TOUCH_LEVEL { "Touch " }
+            else if i == HPF_RES { "HPF " } else if i == LPF_RES { "LPF " } else if i == PWM_SPEED { "PWM " } else { "" }
+        }
+        _ if id >= SUB_WAVE && id <= SUB_TOUCH => "Sub "
+        _ if id >= RING_SPEED && id <= RING_MOD => "Ring "
+        _ if id >= KEY_BRIGHT_LOW && id <= KEY_LEVEL_HIGH => "Key "
+        _ if id == CHORUS_SPEED || id == CHORUS_DEPTH => "Chorus "
+        _ if id == DELAY_FEED => "Delay "
+        _ => ""
+    }
+    "$group${name_of(id)}"
+}
+
+/// What a position from 0 to 1 means in the unit of the control.
+pub fn plain(id: u64, at: f32) -> f32 {
+    let s = range(id)
+    let x = std.f32.clamp(at, 0.0, 1.0)
+    if s.steps > 0 { return s.lo + std.f32.round(x * s.steps.to_f32()) * (s.hi - s.lo) / s.steps.to_f32() }
+    if s.unit == .Hertz || s.unit == .Seconds { s.lo * std.f32.pow(s.hi / s.lo, x) } else { s.lo + (s.hi - s.lo) * x }
+}
+/// The position from 0 to 1 of a value in the unit of the control.
+pub fn position(id: u64, value: f32) -> f32 {
+    let s = range(id)
+    let v = std.f32.clamp(value, s.lo, s.hi)
+    if s.unit == .Hertz || s.unit == .Seconds { std.f32.log2(v / s.lo) / std.f32.log2(s.hi / s.lo) } else { (v - s.lo) / (s.hi - s.lo) }
+}
+pub fn initial(id: u64) -> f32 { position(id, range(id).init) }
+
+fn fixed(x: f32, decimals: u64) -> str { std.text.fmt_f32_fixed(x, decimals) }
+
+/// The value as a person reads it.
+pub fn reading(id: u64, at: f32) -> str {
+    let v = plain(id, at)
+    let i = std.f32.round(std.f32.max(v, 0.0)).to_u64()
+    match range(id).unit {
+        .Percent => "${fixed(v * 100.0, 0)}%"
+        .Signed => signed(v * 100.0)
+        .Cents => "${signed(v)} C"
+        .Hertz => if v >= 1000.0 { "${fixed(v / 1000.0, 2)} KHZ" } else if v >= 100.0 { "${fixed(v, 0)} HZ" } else { "${fixed(v, 2)} HZ" }
+        .Seconds => if v >= 1.0 { "${fixed(v, 2)} S" } else if v <= 0.00101 { "OFF" } else { "${fixed(v * 1000.0, if v < 0.01 { 1 } else { 0 })} MS" }
+        .Semitones => "$i ST"
+        .Feet => FEET_NAMES[std.num.min(i, 5)].clone()
+        .Wave => WAVE_NAMES[std.num.min(i, 4)].clone()
+        .Voicing => VOICING_NAMES[std.num.min(i, 2)].clone()
+        .Chorus => CHORUS_NAMES[std.num.min(i, 3)].clone()
+        .Switch => if v > 0.5 { "ON" } else { "OFF" }
+    }
+}
+fn signed(x: f32) -> str { if x > 0.05 { "+${fixed(x, 0)}" } else if x > -0.5 { "0" } else { fixed(x, 0) } }
+
+/// The position that a typed value such as `1.2 kHz`, `300 ms`, `45%` or `MONO` stands for.
+pub fn understand(id: u64, text: str) -> Option<f32> {
+    let r = range(id)
+    let up = ""
+    let bytes: [u8] = text
+    for c in bytes { if c != ' ' && c < 128 { std.text.push_byte(mut up, if c >= 'a' && c <= 'z' { c - 32 } else { c }) } }
+    if r.steps > 0 {
+        for i in 0..r.steps.to_u64() + 1 { let at = i.to_f32() / r.steps.to_f32(); if reading(id, at).replace(" ", "") == up { return .Some(at) } }
+    }
+    if up == "OFF" { return .Some(0.0) }
+    let end: u64 = 0
+    let digits: [u8] = up
+    while end < digits.len() && ((digits[end] >= '0' && digits[end] <= '9') || digits[end] == '.' || digits[end] == '-' || digits[end] == '+') { end += 1 }
+    let from: u64 = if end > 0 && digits[0] == '+' { 1 } else { 0 }
+    let v = (std.num.parse_f64(up[from..end]) ?? std.f64.NAN).to_f32()
+    if !v.is_finite() { return .None }
+    let unit = up[end..up.len()].clone()
+    let scale = match r.unit { .Percent | .Signed => 0.01, .Hertz => if unit.starts_with("K") { 1000.0 } else { 1.0 }, .Seconds => if unit.starts_with("M") { 0.001 } else { 1.0 }, _ => 1.0 }
+    .Some(position(id, v * scale))
+}

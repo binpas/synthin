@@ -1,0 +1,303 @@
+/// synth-80 as a program of its own.
+namespace synthin.app
+
+/// What the sound thread of SDL owns.
+linear struct Speaker { engine: synthin.Engine, board: std.sync.Shared<synthin.Board>, left: Vec<f32>, right: Vec<f32>, both: Vec<f32> }
+priv const SPEAKER: std.hot.BoxKey<Speaker> = std.hot.box_key<Speaker>()
+priv const CHUNK: u64 = 1024
+
+fn Speaker.close(move s: Speaker) {
+    let Speaker { board, .. } = move s
+    std.sync.Shared.release(move board)
+}
+fn silence(n: u64) -> Vec<f32> { let v: Vec<f32> = Vec.with_capacity(n); for _ in 0..n { v.push(0.0) }; v }
+
+/// SDL asks for sound, on its own thread, just before it is needed.
+@c_fn("synthin_audio")
+pub fn on_audio(data: u64, stream: u64, more: i32, total: i32) {
+    if more <= 0 { return }
+    match std.hot.try_box_lease<Speaker>(data, SPEAKER) {
+        .Claimed { value: pair } => {
+            let (lease, s) = move pair
+            let left = (more.to_u64() + 7) / 8
+            while left > 0 {
+                let n = std.num.min(left, CHUNK)
+                s.fill(n)
+                provide { Sdl } { let _ = Sdl.put_audio(stream, s.both, (n * 8).to_i32()) }
+                left -= n
+            }
+            std.hot.box_restore(move lease, move s)
+        }
+        .Busy | .Invalid => {}
+    }
+}
+fn Speaker.fill(mut s: Speaker, n: u64) {
+    let board = s.board.share()
+    board.with { b =>
+        s.engine.listen(b)
+        s.engine.render(b, mut s.left.items.slice_mut(0, n), mut s.right.items.slice_mut(0, n))
+    }
+    std.sync.Shared.release(move board)
+    for i in 0..n { s.both[i * 2] = s.left[i]; s.both[i * 2 + 1] = s.right[i] }
+}
+
+@derive(Copy) struct NoStart { priv nothing: bool = true }
+struct Options { shot: str = "", push_shot: str = "", render: str = "", preset: u64 = 0, notes: str = "48,55,60,64", seconds: f32 = 4.0, scale: f32 = 1.0, bank: bool = false, page: u32 = 0, tones: str = "" }
+
+/// The semitone above the lowest C of a key on the computer keyboard, by its place.
+fn typed_note(scan: u32) -> Option<u32> {
+    let low: [u32; 17] = [29, 22, 27, 7, 6, 25, 10, 5, 11, 17, 13, 16, 54, 15, 55, 51, 56]
+    let high: [u32; 17] = [20, 31, 26, 32, 8, 21, 34, 23, 35, 28, 36, 24, 12, 38, 18, 39, 19]
+    for i in 0..17u64 {
+        if low[i] == scan { return .Some(i.to_u32()) }
+        if high[i] == scan { return .Some(i.to_u32() + 12) }
+    }
+    .None
+}
+
+struct Desk { panel: synthin.Panel, held: [u32; 256] = [0; 256], octave: u32 = 4, quit: bool = false, scale: f32 = 1.0, off_x: f32 = 0.0, off_y: f32 = 0.0, density: f32 = 1.0 }
+fn Desk.key(mut d: Desk, b: synthin.Board, ev: [u8], down: bool) {
+    let scan = event_u32(ev, 24)
+    let code = event_u32(ev, 28)
+    if down && d.panel.typing() {
+        if code < 128 { d.panel.key(code.to_u8()) }
+        return
+    }
+    if scan < 256 && !down && d.held[scan.to_u64()] > 0 {
+        let _ = b.send(.Hand, synthin.midi(0x80, d.held[scan.to_u64()] - 1, 0))
+        d.held[scan.to_u64()] = 0
+        return
+    }
+    if !down || ev[37] != 0 { return }
+    match scan {
+        41 => d.panel.key(27)
+        79 => synthin.ask_preset(b, 1)
+        80 => synthin.ask_preset(b, -1)
+        81 => { d.octave = std.num.max(d.octave, 1) - 1 }
+        82 => { d.octave = std.num.min(d.octave + 1, 7) }
+        _ => if typed_note(scan) is .Some(n) {
+            let note = std.num.min(d.octave * 12 + n, 127)
+            d.held[scan.to_u64()] = note + 1
+            let _ = b.send(.Hand, synthin.midi(0x90, note, 96))
+        }
+    }
+}
+fn Desk.events(mut d: Desk, b: synthin.Board) needs { Sdl } {
+    let ev: [u8; 128] = [0; 128]
+    while Sdl.poll(mut ev) {
+        let fine = Sdl.modifiers() & MOD_SHIFT != 0
+        let kind = event_u32(ev, 0)
+        let x = (event_f32(ev, 28) * d.density - d.off_x) / d.scale
+        let y = (event_f32(ev, 32) * d.density - d.off_y) / d.scale
+        match kind {
+            EV_QUIT => { d.quit = true }
+            EV_KEY_DOWN => d.key(b, ev, true)
+            EV_KEY_UP => d.key(b, ev, false)
+            EV_MOUSE_MOTION => d.panel.drag(b, x, y, fine)
+            EV_MOUSE_DOWN => if ev[24] == 1 || ev[24] == 3 { d.panel.press(b, x, y, if ev[24] == 1 { .Left } else { .Right }, fine) }
+            EV_MOUSE_UP => if ev[24] == 1 { d.panel.release(b) }
+            EV_MOUSE_WHEEL => d.panel.wheel(b, (event_f32(ev, 36) * d.density - d.off_x) / d.scale, (event_f32(ev, 40) * d.density - d.off_y) / d.scale, event_f32(ev, 28), fine)
+            _ => {}
+        }
+    }
+}
+
+fn last_file() -> str needs { std.sys.Env } { std.path.join(synthin.data_dir(), "last.syn") }
+fn keep(b: synthin.Board) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(synthin.data_dir())?
+        std.sys.Fs.write_atomic(last_file(), std.bytes.of_str(synthin.save_text(b, true)))?
+    } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("synth-80: cannot write ${last_file()}") }
+}
+
+fn run(o: Options) -> u8 needs { Sdl, synthin.io.Os, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let _ = Sdl.app_info(c"synth-80", c"0.1.0", c"io.github.binpas.synth-80")
+    // A small device buffer: about three milliseconds from key to sound.
+    let _ = Sdl.set_hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"128")
+    let _ = Sdl.set_hint(c"SDL_AUDIO_DEVICE_STREAM_ROLE", c"Production")
+    if !Sdl.init(INIT_AUDIO_VIDEO) { std.sys.Stdio.eprintln("synth-80: ${sdl_error()}"); return 1 }
+    defer Sdl.quit()
+    let area: [i32; 4] = [0, 0, 1920, 1080]
+    let _ = Sdl.usable(Sdl.primary_display(), mut area)
+    let fit = std.f32.clamp(std.f32.min(area[2].to_f32() * 0.94 / synthin.PANEL_W, area[3].to_f32() * 0.92 / synthin.PANEL_H), 0.5, 1.25)
+    let win = Sdl.create_window(c"synth-80", (synthin.PANEL_W * fit).to_i32(), (synthin.PANEL_H * fit).to_i32(), WINDOW_RESIZABLE | WINDOW_DENSE)
+    if win == 0 { std.sys.Stdio.eprintln("synth-80: no window: ${sdl_error()}"); return 1 }
+    defer Sdl.destroy_window(win)
+    let _ = Sdl.set_least_size(win, 700, 440)
+    let ren = Sdl.create_renderer(win, 0)
+    if ren == 0 { std.sys.Stdio.eprintln("synth-80: no renderer: ${sdl_error()}"); return 1 }
+    defer Sdl.destroy_renderer(ren)
+    let _ = Sdl.set_vsync(ren, 1)
+
+    let shared = std.sync.Shared.new(synthin.Board.new())
+    let last = std.sys.Fs.read_text(last_file()) ?? ""
+    shared.with { b =>
+        if last.is_empty() { synthin.load_factory(b, 1) } else {
+            synthin.load_text(b, last, false)
+        }
+        b.set_word(.PushWanted, 1)
+        b.set_word(.DevicesWanted, 1)
+    }
+    let speaker = Speaker { engine: synthin.Engine.new(48000.0), board: shared.share(), left: silence(CHUNK), right: silence(CHUNK), both: silence(CHUNK * 2) }
+    let voice = match std.hot.try_box_new_shared<Speaker>(move speaker) { .Ok(h) => h, .Err(back) => { Speaker.close(move back); 0 } }
+    let sound = Sdl.open_audio(DEFAULT_PLAYBACK, AudioSpec { format: AUDIO_F32LE, channels: 2, freq: 48000 }, Sdl.audio_call(), voice)
+    if sound != 0 { let _ = Sdl.resume_audio(sound) } else { std.sys.Stdio.eprintln("synth-80: no sound: ${sdl_error()}") }
+    let ports = synthin.io.start(shared)
+
+    let desk = Desk { panel: synthin.Panel.new() }
+    let pic = synthin.Canvas.new(0, 0, 1.0)
+    let tex: u64 = 0
+    let before = std.perf.now_ns()
+    let saved = before
+    let serial = shared.with { b => b.word(.PresetSerial) }
+    while !desk.quit {
+        shared.with { b => desk.events(b) }
+        shared.with { b => desk.panel.tend(b) }
+        desk.panel.edits.clear()
+        let pw: i32 = 0
+        let ph: i32 = 0
+        let _ = Sdl.pixels(win, mut pw, mut ph)
+        let s = std.f32.max(std.f32.min(pw.to_f32() / synthin.PANEL_W, ph.to_f32() / synthin.PANEL_H), 0.1)
+        let w = (synthin.PANEL_W * s).to_u64()
+        let h = (synthin.PANEL_H * s).to_u64()
+        if w != pic.w || h != pic.h {
+            pic = synthin.Canvas.new(w, h, s)
+            if tex != 0 { Sdl.destroy_texture(tex) }
+            tex = Sdl.create_texture(ren, PIXELS_XRGB, TEXTURE_STREAMING, w.to_i32(), h.to_i32())
+        }
+        desk.scale = s
+        desk.density = Sdl.density(win)
+        desk.off_x = std.f32.floor((pw.to_f32() - w.to_f32()) * 0.5)
+        desk.off_y = std.f32.floor((ph.to_f32() - h.to_f32()) * 0.5)
+        let now = std.perf.now_ns()
+        let dt = std.f32.min((now - before).to_f32() / 1.0e9, 0.1)
+        before = now
+        shared.with { b => desk.panel.draw(b, mut pic, dt) }
+        let _ = Sdl.upload(tex, 0, pic.px, (w * 4).to_i32())
+        let _ = Sdl.clear(ren)
+        let _ = Sdl.draw(ren, tex, 0, Place { x: desk.off_x, y: desk.off_y, w: w.to_f32(), h: h.to_f32() })
+        let shown = Sdl.present(ren)
+        // Sixty pictures a second are enough on a faster screen, and a hidden window waits for nothing.
+        let spent = std.perf.now_ns() - now
+        if !shown || spent < 15000000 { std.time.sleep(std.time.nanos(15000000 - std.num.min(spent, 14000000))) }
+        let changed = shared.with { b => b.word(.PresetSerial) }
+        if changed != serial || now - saved > 30000000000 {
+            serial = changed
+            saved = now
+            shared.with { b => keep(b) }
+        }
+    }
+    shared.with { b => keep(b) }
+    synthin.io.stop(move ports, shared)
+    if sound != 0 { Sdl.close_audio(sound) }
+    if std.hot.try_box_into_inner<Speaker>(voice) is .Some(s) { Speaker.close(move s) }
+    if tex != 0 { Sdl.destroy_texture(tex) }
+    std.sync.Shared.release(move shared)
+    0
+}
+fn sdl_error() -> str needs { Sdl } { Sdl.error().to_str() ?? "unknown error" }
+
+/// Plays the notes of the options into memory: held for half of the time, then released.
+fn perform(o: Options, b: synthin.Board) -> (Vec<f32>, Vec<f32>) {
+    let e = synthin.Engine.new(48000.0)
+    let n = (o.seconds * 48000.0).to_u64()
+    let l = silence(n)
+    let r = silence(n)
+    let notes = [std.num.parse_u32(x) ?? 60 for x in o.notes.split(",")]
+    for k in notes { e.midi(b, synthin.midi(0x90, k, 100)) }
+    let half = n / 2
+    e.render(b, mut l.items.slice_mut(0, half), mut r.items.slice_mut(0, half))
+    if o.render.is_empty() { return (move l, move r) }
+    for k in notes { e.midi(b, synthin.midi(0x80, k, 0)) }
+    e.render(b, mut l.items.slice_mut(half, n), mut r.items.slice_mut(half, n))
+    (move l, move r)
+}
+fn picture_file(path: str, c: synthin.Canvas) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.of_str("P6\n${c.w} ${c.h}\n255\n")
+    out.reserve(c.px.len() * 3)
+    for p in c.px { out.push(((p >> 16) & 255).to_u8()); out.push(((p >> 8) & 255).to_u8()); out.push((p & 255).to_u8()) }
+    std.sys.Fs.write(path, out)?
+}
+fn sound_file(path: str, l: [f32], r: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(l.len() * 8 + 44)
+    let size = (l.len() * 8).to_u32()
+    out.push_str("RIFF")
+    out.push_u32_le(size + 36)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(3)
+    out.push_u16_le(2)
+    out.push_u32_le(48000)
+    out.push_u32_le(384000)
+    out.push_u16_le(8)
+    out.push_u16_le(32)
+    out.push_str("data")
+    out.push_u32_le(size)
+    for i in 0..l.len() { out.push_u32_le(l[i].to_bits()); out.push_u32_le(r[i].to_bits()) }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
+}
+/// Everything that works without a window and without devices.
+fn offline(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let b = synthin.Board.new()
+    let names = synthin.preset_names()
+    if !synthin.load_preset(b, names, o.preset) { std.sys.Stdio.eprintln("synth-80: no preset ${o.preset}"); return 1 }
+    let tones = o.tones.split(",")
+    for layer in 0..std.num.min(tones.len(), 2) {
+        let n = std.num.parse_u64(tones[layer]) ?? 0
+        if n >= 1 && n <= synthin.TONE_COUNT { synthin.load_tone(b, layer, n - 1) }
+    }
+    let (l, r) = perform(o, b)
+    try {
+        if !o.render.is_empty() { sound_file(o.render, l, r)? }
+        if !o.shot.is_empty() {
+            let c = synthin.Canvas.new((synthin.PANEL_W * o.scale).to_u64(), (synthin.PANEL_H * o.scale).to_u64(), o.scale)
+            let p = synthin.Panel.new()
+            p.tend(b)
+            if o.bank { p.press(b, 180.0, 620.0, .Left, false) }
+            if !o.bank { p.drag(b, 560.0, 90.0, false) }
+            let start = std.perf.now_ns()
+            for _ in 0..30 { p.draw(b, mut c, 0.016) }
+            std.sys.Stdio.eprintln("a picture takes ${(std.perf.now_ns() - start) / 30000} us")
+            picture_file(o.shot, c)?
+        }
+        if !o.push_shot.is_empty() {
+            let c = synthin.Canvas.new(synthin.PUSH_W, synthin.PUSH_H, 1.0)
+            let m = synthin.Brain.new()
+            m.event(b, synthin.midi(0xB0, 102 + o.page, 127))
+            m.event(b, synthin.midi(0x90, 2, 127))
+            m.draw(b, mut c, 0.016)
+            picture_file(o.push_shot, c)?
+        }
+        0
+    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("synth-80: cannot write the file"); 1 } }
+}
+
+priv const USAGE: str = "usage: synth-80 [--render FILE.wav] [--shot FILE.ppm [--scale S] [--bank]] [--push-shot FILE.ppm [--page 0-7]]\n               [--preset N] [--tones 1-12,1-12] [--notes 48,55,60] [--seconds S]\nWithout --render or a shot, the synth opens its window."
+
+pub fn main() -> u8 {
+    provide { Sdl, synthin.io.Os, std.sys.Host } {
+        let args = std.os.args()
+        let o = Options {}
+        let i: u64 = 0
+        while i < args.len() {
+            let more = i + 1 < args.len()
+            let value = if more { args[i + 1].clone() } else { "" }
+            let took = more
+            match args[i] {
+                "--shot" if more => { o.shot = move value }
+                "--push-shot" if more => { o.push_shot = move value }
+                "--render" if more => { o.render = move value }
+                "--notes" if more => { o.notes = move value }
+                "--preset" if more => { o.preset = std.num.parse_u64(value) ?? 0 }
+                "--tones" if more => { o.tones = move value }
+                "--page" if more => { o.page = std.num.min(std.num.parse_u32(value) ?? 0, 7) }
+                "--seconds" if more => { o.seconds = std.f32.clamp(std.num.parse_f32(value) ?? 4.0, 0.1, 600.0) }
+                "--scale" if more => { o.scale = std.f32.clamp(std.num.parse_f32(value) ?? 1.0, 0.3, 4.0) }
+                "--bank" => { o.bank = true; took = false }
+                _ => { std.sys.Stdio.eprintln(USAGE); return 2 }
+            }
+            i += if took { 2 } else { 1 }
+        }
+        if o.shot.is_empty() && o.push_shot.is_empty() && o.render.is_empty() { run(o) } else { offline(o) }
+    }
+}

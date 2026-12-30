@@ -1,0 +1,270 @@
+/// A picture in memory and the shapes that the panel and the Push 2 screen are made of.
+/// Positions are in points; `scale` pixels make one point, so everything is sharp at any size.
+namespace synthin
+
+pub struct Canvas { w: u64, h: u64, scale: f32, px: Vec<u32> }
+pub fn Canvas.new(w: u64, h: u64, scale: f32) -> Canvas {
+    let px: Vec<u32> = Vec.with_capacity(w * h)
+    for _ in 0..w * h { px.push(0) }
+    Canvas { w, h, scale, px }
+}
+/// Copies a picture of the same size.
+pub fn Canvas.restore(mut c: Canvas, from: Canvas) {
+    c.px.clear()
+    std.Vec.append_copy(mut c.px, from.px)
+}
+
+/// Mixes `ink` over a pixel; `a` goes from 0 to 256.
+@inline @overflow(wrap) fn mix(under: u32, ink: u32, a: u32) -> u32 {
+    let rb = under & 0xFF00FF
+    let g = under & 0x00FF00
+    let r = (((((ink & 0xFF00FF) - rb) * a) >> 8) + rb) & 0xFF00FF
+    let h = (((((ink & 0x00FF00) - g) * a) >> 8) + g) & 0x00FF00
+    r | h
+}
+/// Adds light to a pixel; `a` goes from 0 to 256.
+@inline fn shine(under: u32, ink: u32, a: u32) -> u32 {
+    let r = ((under >> 16) & 255) + ((((ink >> 16) & 255) * a) >> 8)
+    let g = ((under >> 8) & 255) + ((((ink >> 8) & 255) * a) >> 8)
+    let b = (under & 255) + (((ink & 255) * a) >> 8)
+    (std.num.min(r, 255) << 16) | (std.num.min(g, 255) << 8) | std.num.min(b, 255)
+}
+/// A colour between two others.
+pub fn between(a: u32, b: u32, t: f32) -> u32 { mix(a, b, (std.f32.clamp(t, 0.0, 1.0) * 256.0).to_u32()) }
+@inline fn part(x: f32) -> u32 { (std.f32.clamp(x, 0.0, 1.0) * 256.0).to_u32() }
+
+/// Pixels that a shape may touch.
+@derive(Copy) struct Span { x0: u64, x1: u64, y0: u64, y1: u64 }
+@inline fn Canvas.span(c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32) -> Span {
+    let w = c.w.to_f32()
+    let h = c.h.to_f32()
+    Span {
+        x0: std.f32.clamp(std.f32.floor(x0), 0.0, w).to_u64(), x1: std.f32.clamp(std.f32.ceil(x1), 0.0, w).to_u64()
+        y0: std.f32.clamp(std.f32.floor(y0), 0.0, h).to_u64(), y1: std.f32.clamp(std.f32.ceil(y1), 0.0, h).to_u64()
+    }
+}
+
+pub fn Canvas.fill(mut c: Canvas, ink: u32) { for p in mut c.px { p = ink } }
+/// A rectangle on whole pixels.
+pub fn Canvas.rect(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let b = c.span(std.f32.round(x * s), std.f32.round(y * s), std.f32.max(std.f32.round((x + w) * s), std.f32.round(x * s) + 1.0), std.f32.max(std.f32.round((y + h) * s), std.f32.round(y * s) + 1.0))
+    let k = part(a)
+    for j in b.y0..b.y1 { for i in b.x0..b.x1 { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, k) } }
+}
+/// Light in a rectangle that fades from `top` to `bottom`.
+pub fn Canvas.fade(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, ink: u32, top: f32, bottom: f32) {
+    let s = c.scale
+    let b = c.span(std.f32.round(x * s), std.f32.round(y * s), std.f32.round((x + w) * s), std.f32.round((y + h) * s))
+    let grain = 91u32
+    for j in b.y0..b.y1 {
+        let t = (j - b.y0).to_f32() / std.num.max(b.y1 - b.y0, 1).to_f32()
+        let a = (top + (bottom - top) * t) * 256.0
+        for i in b.x0..b.x1 {
+            // Grain hides the steps between the few colours that a dark gradient has.
+            grain = random(grain)
+            let k = std.f32.clamp(a + (grain >> 24).to_f32() / 32.0 - 4.0, 0.0, 256.0).to_u32()
+            c.px[j * c.w + i] = shine(c.px[j * c.w + i], ink, k)
+        }
+    }
+}
+
+/// How far (x, y) is from the line between two points.
+@inline fn off_line(x: f32, y: f32, x0: f32, y0: f32, dx: f32, dy: f32, per: f32) -> f32 {
+    let t = std.f32.clamp(((x - x0) * dx + (y - y0) * dy) * per, 0.0, 1.0)
+    let ex = x - x0 - dx * t
+    let ey = y - y0 - dy * t
+    (ex * ex + ey * ey).sqrt()
+}
+pub fn Canvas.line(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let r = std.f32.max(width * s, 1.0) * 0.5
+    let (ax, ay, bx, by) = (x0 * s, y0 * s, x1 * s, y1 * s)
+    let b = c.span(std.f32.min(ax, bx) - r - 1.0, std.f32.min(ay, by) - r - 1.0, std.f32.max(ax, bx) + r + 1.0, std.f32.max(ay, by) + r + 1.0)
+    let dx = bx - ax
+    let dy = by - ay
+    let per = 1.0 / std.f32.max(dx * dx + dy * dy, 0.0001)
+    for j in b.y0..b.y1 {
+        for i in b.x0..b.x1 {
+            let d = off_line(i.to_f32() + 0.5, j.to_f32() + 0.5, ax, ay, dx, dy, per)
+            if d < r + 0.5 { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, part((r + 0.5 - d) * a)) }
+        }
+    }
+}
+/// Light around a line, as from a tube. `a` may pass 1.
+pub fn Canvas.glow(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, reach: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let r = reach * s
+    let (ax, ay, bx, by) = (x0 * s, y0 * s, x1 * s, y1 * s)
+    let b = c.span(std.f32.min(ax, bx) - r, std.f32.min(ay, by) - r, std.f32.max(ax, bx) + r, std.f32.max(ay, by) + r)
+    let dx = bx - ax
+    let dy = by - ay
+    let per = 1.0 / std.f32.max(dx * dx + dy * dy, 0.0001)
+    for j in b.y0..b.y1 {
+        for i in b.x0..b.x1 {
+            let d = off_line(i.to_f32() + 0.5, j.to_f32() + 0.5, ax, ay, dx, dy, per)
+            if d < r {
+                let k = 1.0 - d / r
+                c.px[j * c.w + i] = shine(c.px[j * c.w + i], ink, part(k * k * k * a))
+            }
+        }
+    }
+}
+pub fn Canvas.disc(mut c: Canvas, x: f32, y: f32, r: f32, ink: u32, a: f32) { c.line(x, y, x, y, r * 2.0, ink, a) }
+/// Part of a circle. Angles are in turns, from the top, with the clock; `to` is not less than `from`.
+pub fn Canvas.arc(mut c: Canvas, x: f32, y: f32, r: f32, width: f32, from: f32, to: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let (cx, cy, cr) = (x * s, y * s, r * s)
+    let half = std.f32.max(width * s, 1.0) * 0.5
+    let b = c.span(cx - cr - half - 1.0, cy - cr - half - 1.0, cx + cr + half + 1.0, cy + cr + half + 1.0)
+    let whole = to - from >= 0.9999
+    for j in b.y0..b.y1 {
+        for i in b.x0..b.x1 {
+            let ex = i.to_f32() + 0.5 - cx
+            let ey = j.to_f32() + 0.5 - cy
+            let l = (ex * ex + ey * ey).sqrt()
+            let d = (l - cr).abs()
+            if d >= half + 0.5 { continue }
+            let k = half + 0.5 - d
+            if !whole {
+                let t = std.f32.rem_euclid(std.f32.atan2(ex, 0.0 - ey) / std.f32.TAU - from, 1.0)
+                let over = std.f32.max(t - (to - from), 0.0)
+                // Soft ends: the way past the end, or before the start, in pixels.
+                let past = std.f32.min(over, 1.0 - t) * std.f32.TAU * cr
+                if over > 0.0 { k = std.f32.min(k, 1.0 - past) }
+            }
+            if k > 0.0 { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, part(std.f32.min(k, 1.0) * a)) }
+        }
+    }
+}
+
+/// A rectangle with round corners.
+@derive(Copy) pub struct Plate { x: f32, y: f32, w: f32, h: f32, r: f32 = 3.0 }
+/// Distance from the edge of the plate in pixels, below zero inside.
+@inline fn Plate.off(p: Plate, x: f32, y: f32, s: f32) -> f32 {
+    let r = std.f32.min(p.r, std.f32.min(p.w, p.h) * 0.5) * s
+    let dx = (x - (p.x + p.w * 0.5) * s).abs() - p.w * 0.5 * s + r
+    let dy = (y - (p.y + p.h * 0.5) * s).abs() - p.h * 0.5 * s + r
+    let ox = std.f32.max(dx, 0.0)
+    let oy = std.f32.max(dy, 0.0)
+    (ox * ox + oy * oy).sqrt() + std.f32.min(std.f32.max(dx, dy), 0.0) - r
+}
+/// Fills a plate, with `top` at its upper edge and `foot` at its lower one.
+pub fn Canvas.plate(mut c: Canvas, p: Plate, top: u32, foot: u32, a: f32) {
+    let s = c.scale
+    let b = c.span(p.x * s - 1.0, p.y * s - 1.0, (p.x + p.w) * s + 1.0, (p.y + p.h) * s + 1.0)
+    for j in b.y0..b.y1 {
+        let ink = between(top, foot, ((j.to_f32() + 0.5) / s - p.y) / p.h)
+        for i in b.x0..b.x1 {
+            let k = 0.5 - p.off(i.to_f32() + 0.5, j.to_f32() + 0.5, s)
+            if k > 0.0 { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, part(std.f32.min(k, 1.0) * a)) }
+        }
+    }
+}
+/// The line around a plate.
+pub fn Canvas.outline(mut c: Canvas, p: Plate, width: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let half = std.f32.max(width * s, 1.0) * 0.5
+    let b = c.span(p.x * s - half - 1.0, p.y * s - half - 1.0, (p.x + p.w) * s + half + 1.0, (p.y + p.h) * s + half + 1.0)
+    for j in b.y0..b.y1 {
+        for i in b.x0..b.x1 {
+            let d = p.off(i.to_f32() + 0.5, j.to_f32() + 0.5, s).abs()
+            if d < half + 0.5 { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, part(std.f32.min(half + 0.5 - d, 1.0) * a)) }
+        }
+    }
+}
+/// A soft shadow under a plate, `reach` points wide.
+pub fn Canvas.shadow(mut c: Canvas, p: Plate, reach: f32, a: f32) {
+    let s = c.scale
+    let r = reach * s
+    let b = c.span(p.x * s - r, p.y * s - r, (p.x + p.w) * s + r, (p.y + p.h) * s + r)
+    for j in b.y0..b.y1 {
+        for i in b.x0..b.x1 {
+            let k = std.f32.clamp(0.5 - p.off(i.to_f32() + 0.5, j.to_f32() + 0.5, s) / (2.0 * r), 0.0, 1.0)
+            c.px[j * c.w + i] = mix(c.px[j * c.w + i], 0, part(k * k * a))
+        }
+    }
+}
+/// Light that a surface throws back: a wide soft spot, with grain that hides its steps.
+pub fn Canvas.sheen(mut c: Canvas, x: f32, y: f32, wide: f32, high: f32, ink: u32, a: f32) {
+    let s = c.scale
+    let b = c.span((x - wide * 2.2) * s, (y - high * 2.2) * s, (x + wide * 2.2) * s, (y + high * 2.2) * s)
+    let grain = 91u32
+    for j in b.y0..b.y1 {
+        let ey = (j.to_f32() / s - y) / high
+        for i in b.x0..b.x1 {
+            let ex = (i.to_f32() / s - x) / wide
+            grain = random(grain)
+            let k = std.f32.exp(-1.4 * (ex * ex + ey * ey)) - 0.0012
+            let to = std.f32.clamp(k * a * 256.0 + (grain >> 24).to_f32() / 128.0 - 1.0, 0.0, 256.0)
+            c.px[j * c.w + i] = shine(c.px[j * c.w + i], ink, to.to_u32())
+        }
+    }
+}
+
+/// The letters: strokes on a grid 4 wide and 6 high, two digits for each corner, a space between strokes.
+priv const GLYPHS: [str; 64] = [
+    "", "0004 0606", "0001 2021", "1016 3036 0242 0444", "413010010213334445361605 2026", "0640 1111 3535", "4610203104163543", "0002",
+    "10010516", "00111506", "2125 0244 4204", "0343 2125", "0607", "0333", "0606", "0640",
+    "100105163645413010 1531", "112026", "01103041420646", "01103041423313 334445361605", "36300444", "4000033344453606", "30100105163645443303", "004016",
+    "100102133342413010 1304051636454433", "43130201103041453616", "0202 0505", "0202 0506", "310335", "0242 0444", "013305", "01103041422324 2626",
+    "34322324343110010516", "060110304146 0444", "06003041423303 3344453606", "4130100105163645", "06003041453606", "40000646 0333", "400006 0333", "41301001051636454323",
+    "0006 4046 0343", "0006", "404536160504", "0006 400346", "000646", "0600224046", "06004640", "100105163645413010",
+    "06003041423303", "100105163645413010 3446", "06003041423303 2346", "413010010213334445361605", "0040 2026", "000516364540", "002640", "0016233640",
+    "0046 4006", "002340 2326", "00400646", "10000616", "0046", "00101606", "022042", "0646",
+]
+@inline fn glyph_index(c: u8) -> u64 {
+    let up = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+    if up >= 32 && up < 96 { up.to_u64() - 32 } else { 31 }
+}
+fn glyph_width(index: u64) -> f32 {
+    if index == 0 { return 2.0 }
+    let far: u8 = 0
+    let g: [u8] = GLYPHS[index]
+    let i: u64 = 0
+    while i + 1 < g.len() { if g[i] == ' ' { i += 1 } else { far = std.num.max(far, g[i] - '0'); i += 2 } }
+    far.to_f32()
+}
+/// How wide `size` high letters are.
+pub fn text_width(text: str, size: f32) -> f32 {
+    let bytes: [u8] = text
+    let w: f32 = 0.0
+    for c in bytes { w += glyph_width(glyph_index(c)) + 1.7 }
+    std.f32.max(w - 1.7, 0.0) * size / 6.0
+}
+@derive(Copy, Eq) pub enum Align { Left, Middle, Right }
+@derive(Copy) pub struct Pen { size: f32 = 7.0, ink: u32 = 0xFFFFFF, a: f32 = 1.0, align: Align = .Left, weight: f32 = 0.16, light: f32 = 0.0 }
+
+/// Writes with the top of the letters at `y`.
+pub fn Canvas.text(mut c: Canvas, x: f32, y: f32, text: str, pen: Pen) {
+    let u = pen.size / 6.0
+    let at = match pen.align {
+        .Left => x
+        .Middle => x - text_width(text, pen.size) * 0.5
+        .Right => x - text_width(text, pen.size)
+    }
+    let width = std.f32.max(pen.size * pen.weight, 1.15 / c.scale)
+    let bytes: [u8] = text
+    // All the light first, or the light of a letter would wash out the one before.
+    for lit in (if pen.light > 0.0 { 0u64 } else { 1 })..2 {
+        let pen_x = at
+        for ch in bytes {
+            let index = glyph_index(ch)
+            if lit == 0 { c.strokes(index, pen_x, y, u, pen.size * 0.7, pen.ink, pen.light * 0.45, true) } else { c.strokes(index, pen_x, y, u, width, pen.ink, pen.a, false) }
+            pen_x += (glyph_width(index) + 1.7) * u
+        }
+    }
+}
+fn Canvas.strokes(mut c: Canvas, index: u64, x: f32, y: f32, u: f32, width: f32, ink: u32, a: f32, light: bool) {
+    let g: [u8] = GLYPHS[index]
+    let i: u64 = 0
+    let last: Option<(f32, f32)> = .None
+    while i + 1 < g.len() {
+        if g[i] == ' ' { last = .None; i += 1; continue }
+        let px = x + (g[i] - '0').to_f32() * u
+        let py = y + (g[i + 1] - '0').to_f32() * u
+        if last is .Some(p) { if light { c.glow(p.0, p.1, px, py, width, ink, a) } else { c.line(p.0, p.1, px, py, width, ink, a) } }
+        last = .Some((px, py))
+        i += 2
+    }
+}

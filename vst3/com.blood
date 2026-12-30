@@ -1,0 +1,144 @@
+/// Memory and calls as C++ sees them. A COM object starts with the address of a table of functions.
+/// Ours have one 16-byte face for each interface: the table, then the address of the whole object.
+namespace synthin.vst3
+
+pub const OK: i32 = 0
+pub const NO: i32 = 1
+pub const BAD_ARGUMENT: i32 = 2
+pub const NOT_THERE: i32 = 3
+pub const NO_INTERFACE: i32 = -1
+
+pub extern service Mem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn put_pixels(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
+}
+/// Calls through a table. The first number is the function, the second the object.
+pub extern service Call {
+    @indirect fn count(f: u64, o: u64) -> i32
+    @indirect fn id(f: u64, o: u64) -> u32
+    @indirect fn query(f: u64, o: u64, @ptr iid: [u8], mut out: u64) -> i32
+    @indirect fn pointer(f: u64, o: u64, i: i32) -> u64
+    /// The host takes the id by reference.
+    @indirect fn add_queue(f: u64, o: u64, mut id: u32, mut index: i32) -> u64
+    @indirect fn point(f: u64, o: u64, i: i32, mut offset: i32, mut value: f64) -> i32
+    @indirect fn add_point(f: u64, o: u64, offset: i32, value: f64, mut index: i32) -> i32
+    @indirect fn event(f: u64, o: u64, i: i32, @ptr mut event: [u64]) -> i32
+    @indirect fn read(f: u64, o: u64, @ptr mut data: [u8], n: i32, mut got: i32) -> i32
+    @indirect fn write(f: u64, o: u64, @ptr data: [u8], n: i32, mut put: i32) -> i32
+    @indirect fn edit(f: u64, o: u64, id: u32) -> i32
+    @indirect fn perform(f: u64, o: u64, id: u32, value: f64) -> i32
+    @indirect fn add_timer(f: u64, o: u64, handler: u64, ms: u64) -> i32
+    @indirect fn drop_timer(f: u64, o: u64, handler: u64) -> i32
+}
+
+@inline pub fn peek(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+@inline pub fn poke(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+@inline pub fn peek32(at: u64) -> i32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<i32>(at).read() }
+@inline pub fn poke32(at: u64, v: i32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(at).write(v) }
+@inline pub fn peek_f64(at: u64) -> f64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<f64>(at).read() }
+@inline pub fn poke_f64(at: u64, v: f64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<f64>(at).write(v) }
+/// The whole object behind one of its faces.
+@inline pub fn whole(face: u64) -> u64 needs { std.Unsafe } { peek(face + 8) }
+/// Function `slot` of an object of the host.
+@inline pub fn slot(o: u64, n: u64) -> u64 needs { std.Unsafe } { peek(peek(o) + n * 8) }
+
+/// Writes ASCII text that ends with 0 into `room` bytes.
+pub fn put_text(at: u64, text: str, room: u64) needs { std.Unsafe } {
+    let bytes: [u8] = text
+    let n = std.num.min(bytes.len(), room - 1)
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..n { p.write_at(i, bytes[i]) }
+    p.write_at(n, 0)
+}
+/// The same in UTF-16, for a `String128`.
+pub fn put_wide(at: u64, text: str) needs { std.Unsafe } {
+    let bytes: [u8] = text
+    let n = std.num.min(bytes.len(), 127)
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    for i in 0..n { p.write_at(i, bytes[i].to_u16()) }
+    p.write_at(n, 0)
+}
+pub fn wide(at: u64) -> str needs { std.Unsafe } {
+    let p = std.ffi.Ptr.from_raw<u16>(at)
+    let out = ""
+    for i in 0..127u64 {
+        let c = p.read_at(i)
+        if c == 0 { break }
+        if c < 127 { std.text.push_byte(mut out, c.to_u8()) }
+    }
+    out
+}
+pub fn same_text(at: u64, text: str) -> bool needs { std.Unsafe } {
+    if at == 0 { return false }
+    let bytes: [u8] = text
+    let p = std.ffi.Ptr.from_raw<u8>(at)
+    for i in 0..bytes.len() { if p.read_at(i) != bytes[i] { return false } }
+    p.read_at(bytes.len()) == 0
+}
+
+/// The name of an interface: 16 bytes, the first one first.
+@derive(Copy, Eq) pub struct Iid { high: u64, low: u64 }
+pub fn Iid.at(at: u64) -> Iid needs { std.Unsafe } { Iid { high: big(at), low: big(at + 8) } }
+fn big(at: u64) -> u64 needs { std.Unsafe } {
+    let p = std.ffi.Ptr.from_raw<u8>(at)
+    let v: u64 = 0
+    for i in 0..8u64 { v = (v << 8) | p.read_at(i).to_u64() }
+    v
+}
+pub fn Iid.bytes(i: Iid) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for k in 0..8u64 {
+        out[k] = ((i.high >> (56 - k * 8)) & 255).to_u8()
+        out[k + 8] = ((i.low >> (56 - k * 8)) & 255).to_u8()
+    }
+    out
+}
+pub const UNKNOWN: Iid = Iid { high: 0, low: 0xC000000000000046 }
+pub const PLUGIN_BASE: Iid = Iid { high: 0x22888DDB156E45AE, low: 0x8358B34808190625 }
+pub const FACTORY_1: Iid = Iid { high: 0x7A4D811C52114A1F, low: 0xAED9D2EE0B43BF9F }
+pub const FACTORY_2: Iid = Iid { high: 0x0007B650F24B4C0B, low: 0xA464EDB9F00B2ABB }
+pub const COMPONENT: Iid = Iid { high: 0xE831FF31F2D54301, low: 0x928EBBEE25697802 }
+pub const PROCESSOR: Iid = Iid { high: 0x42043F99B7DA453C, low: 0xA569E79D9AAEC33D }
+pub const CONTROLLER: Iid = Iid { high: 0xDCD7BBE37742448D, low: 0xA874AACC979C759E }
+pub const MIDI_MAPPING: Iid = Iid { high: 0xDF0FF9F749B74669, low: 0xB63AB7327ADBF5E5 }
+pub const CONTEXT_NEEDS: Iid = Iid { high: 0x2A654303EF764E3D, low: 0x95B5FE83730EF6D0 }
+pub const PLUG_VIEW: Iid = Iid { high: 0x5BC32507D06049EA, low: 0xA6151B522B755B29 }
+pub const CONTENT_SCALE: Iid = Iid { high: 0x65ED96908AC44525, low: 0x8AADEF7A72EA703F }
+pub const TIMER_HANDLER: Iid = Iid { high: 0x10BDD94F41424774, low: 0x821FAD8FECA72CA9 }
+pub const RUN_LOOP: Iid = Iid { high: 0x18C3536697764F1A, low: 0x9C5B83857A871389 }
+
+/// Every object of ours keeps here the handle of its count of owners. The count is in a box because
+/// hosts take and leave objects on any thread.
+pub const OWNERS: u64 = 128
+/// Gives a new object its first owner.
+pub fn first_owner(o: u64) needs { std.Unsafe } { poke(o + OWNERS, std.hot.box_new_shared<u32>(1)) }
+pub fn retain(o: u64) -> u32 needs { std.Unsafe } {
+    let h = peek(o + OWNERS)
+    loop { if std.hot.try_with_box_mut<u32, u32>(h, { mut n => n += 1; n }) is .Some(n) { return n } }
+}
+/// How many owners are left. After the last one, the count is gone too.
+pub fn let_go(o: u64) -> u32 needs { std.Unsafe } {
+    let h = peek(o + OWNERS)
+    loop {
+        if std.hot.try_with_box_mut<u32, u32>(h, { mut n => n -= 1; n }) is .Some(n) {
+            if n == 0 { std.hot.box_drop<u32>(h) }
+            return n
+        }
+    }
+}
+/// Asks an object of the host for another interface. 0 when it has none.
+pub fn ask(o: u64, want: Iid) -> u64 needs { std.Unsafe, Call } {
+    if o == 0 { return 0 }
+    let out: u64 = 0
+    if Call.query(slot(o, 0), o, want.bytes(), mut out) != 0 { return 0 }
+    out
+}
+pub fn retain_theirs(o: u64) needs { std.Unsafe, Call } { if o != 0 { let _ = Call.id(slot(o, 1), o) } }
+pub fn release_theirs(o: u64) needs { std.Unsafe, Call } { if o != 0 { let _ = Call.id(slot(o, 2), o) } }
+/// Writes a table of functions and points a face at it.
+pub fn furnish(o: u64, face: u64, table: u64, functions: [u64]) needs { std.Unsafe } {
+    for i in 0..functions.len() { poke(table + i * 8, functions[i]) }
+    poke(o + face * 16, table)
+    poke(o + face * 16 + 8, o)
+}

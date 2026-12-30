@@ -1,0 +1,2 @@
+# Lets the user at the screen open the display of an Ableton Push 2.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2982", ATTR{idProduct}=="1967", TAG+="uaccess"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=synth-80
+Comment=Eight-voice dual-layer synthesizer
+Exec=synth-80
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;midi;push;

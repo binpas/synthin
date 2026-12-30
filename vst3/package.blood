@@ -1,0 +1,10 @@
+/// The VST3 plugin: COM objects, tables of functions and an X11 window, all from Blood.
+Package {
+    name: "synthin.vst3"
+    version: "0.1.0"
+    deps: [Dep { name: "synthin" }, Dep { name: "synthin.io", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["@indirect", "calloc", "free", "memcpy", "syn_*", "GetPluginFactory", "ModuleEntry", "ModuleExit", "X*"]
+        linux: Link { libs: ["X11"] }
+    }
+}

@@ -1,0 +1,192 @@
+/// What the threads of the synth share: the audio thread, the window, the MIDI thread and the Push 2.
+/// Every cell is one atomic word, so no thread ever waits for another.
+namespace synthin
+
+pub const SCOPE_LEN: u64 = 1024
+priv const RING_LEN: u64 = 256
+priv const TOUCHED_AT: u64 = PARAM_COUNT
+priv const CC_AT: u64 = TOUCHED_AT + PARAM_COUNT
+priv const PAD_AT: u64 = CC_AT + 128
+priv const VOICE_AT: u64 = PAD_AT + 64
+priv const NAME_AT: u64 = VOICE_AT + 8
+priv const RINGS_AT: u64 = NAME_AT + 8
+priv const SCOPE_AT: u64 = RINGS_AT + 3 * (RING_LEN + 2)
+priv const WORDS_AT: u64 = SCOPE_AT + SCOPE_LEN
+priv const BOARD_LEN: u64 = WORDS_AT + 16
+
+/// A queue with one writer and one reader.
+@derive(Copy, Eq) pub enum Ring {
+    /// Notes and controllers from MIDI devices, for the audio thread.
+    Midi
+    /// Notes from the window, for the audio thread.
+    Hand
+    /// Buttons and encoders of the Push 2, for its own thread.
+    Push
+}
+fn Ring.at(r: Ring) -> u64 { RINGS_AT + (match r { .Midi => 0u64, .Hand => 1, .Push => 2 }) * (RING_LEN + 2) }
+
+/// Single words by name.
+@derive(Copy, Eq) pub enum Word { ScopeHead, PeakLeft, PeakRight, Learn, Load, PresetIndex, PushState, Bend, MidiSeen, Devices, PushWanted, Sub, PresetSerial, Running, DevicesWanted, PushTaken }
+fn Word.at(w: Word) -> u64 {
+    WORDS_AT + (match w {
+        .ScopeHead => 0u64
+        .PeakLeft => 1
+        .PeakRight => 2
+        .Learn => 3
+        .Load => 4
+        .PresetIndex => 5
+        .PushState => 6
+        .Bend => 7
+        .MidiSeen => 8
+        .Devices => 9
+        .PushWanted => 10
+        .Sub => 11
+        .PresetSerial => 12
+        .Running => 13
+        .DevicesWanted => 14
+        .PushTaken => 15
+    })
+}
+
+pub const PUSH_OFF: u32 = 0
+pub const PUSH_SEARCHING: u32 = 1
+/// Pads and lights work, but the display does not open.
+pub const PUSH_NO_DISPLAY: u32 = 2
+pub const PUSH_ONLINE: u32 = 3
+
+pub struct Board { priv cells: Vec<std.sync.Atomic<u32>> }
+
+pub fn Board.new() -> Board {
+    let b = Board { cells: Vec.zeroed_atomic_u32(BOARD_LEN) }
+    for i in 0..PARAM_COUNT { b.put(i, initial(i).to_bits()) }
+    b.default_controllers()
+    for i in 0..64 { b.put(PAD_AT + i, 255) }
+    b.set_name("INIT")
+    b
+}
+fn Board.read(b: Board, at: u64) -> u32 { let c = b.cells.view_of(); c[at].load(.Relaxed) }
+fn Board.put(b: Board, at: u64, v: u32) { let c = b.cells.view_of(); c[at].store(v, .Relaxed) }
+
+pub fn Board.word(b: Board, w: Word) -> u32 { b.read(w.at()) }
+pub fn Board.set_word(b: Board, w: Word, v: u32) { b.put(w.at(), v) }
+/// Reads the word and leaves 0 behind.
+pub fn Board.take_word(b: Board, w: Word) -> u32 { let c = b.cells.view_of(); c[w.at()].swap(0, .AcqRel) }
+pub fn Board.bump(b: Board, w: Word) { let c = b.cells.view_of(); let _ = c[w.at()].fetch_add(1, .Relaxed) }
+pub fn Board.level(b: Board, w: Word) -> f32 { std.f32.from_bits(b.word(w)) }
+
+pub fn Board.param(b: Board, id: u64) -> f32 { std.f32.from_bits(b.read(id)) }
+/// Moves a control on behalf of the host or a preset file: the host is not told.
+pub fn Board.set_param(b: Board, id: u64, at: f32) { b.put(id, std.f32.clamp(at, 0.0, 1.0).to_bits()) }
+/// Moves a control by hand, from a controller or by a preset. A host learns of it through `take_touched`.
+pub fn Board.move_param(b: Board, id: u64, at: f32) {
+    b.set_param(id, at)
+    b.put(TOUCHED_AT + id, 1)
+}
+pub fn Board.take_touched(b: Board, id: u64) -> bool {
+    if b.read(TOUCHED_AT + id) == 0 { return false }
+    b.put(TOUCHED_AT + id, 0)
+    true
+}
+
+/// The control that a MIDI controller number moves.
+pub fn Board.controller(b: Board, cc: u64) -> Option<u64> {
+    let v = b.read(CC_AT + cc % 128)
+    if v == 0 { .None } else { .Some(v.to_u64() - 1) }
+}
+pub fn Board.controller_of(b: Board, id: u64) -> Option<u64> {
+    for cc in 0..128 { if b.read(CC_AT + cc).to_u64() == id + 1 { return .Some(cc) } }
+    .None
+}
+/// Gives `id` this controller and no other.
+pub fn Board.assign(b: Board, cc: u64, id: u64) {
+    b.unassign(id)
+    b.put(CC_AT + cc % 128, id.to_u32() + 1)
+}
+pub fn Board.unassign(b: Board, id: u64) { for cc in 0..128 { if b.read(CC_AT + cc).to_u64() == id + 1 { b.put(CC_AT + cc, 0) } } }
+pub fn Board.clear_controllers(b: Board) { for cc in 0..128 { b.put(CC_AT + cc, 0) } }
+/// The controller numbers that MIDI gives a meaning.
+pub fn Board.default_controllers(b: Board) {
+    b.clear_controllers()
+    for (cc, id) in [(5u64, PORTAMENTO), (7, VOLUME), (8, MIX), (71, RESONANCE), (74, BRILLIANCE), (76, SUB_SPEED), (77, SUB_PITCH), (91, REVERB_MIX), (93, CHORUS_DEPTH), (94, DETUNE)] { b.assign(cc, id) }
+}
+
+/// The note that a Push pad plays, counted from the lower left.
+pub fn Board.pad_note(b: Board, pad: u64) -> Option<u32> {
+    let n = b.read(PAD_AT + pad % 64)
+    if n < 128 { .Some(n) } else { .None }
+}
+pub fn Board.set_pad_note(b: Board, pad: u64, note: Option<u32>) { b.put(PAD_AT + pad % 64, note ?? 255) }
+
+/// What voice `i` plays: its note, how loud it is now, and whether its key is down.
+pub fn Board.voice(b: Board, i: u64) -> Sounding {
+    let v = b.read(VOICE_AT + i % 8)
+    Sounding { note: v & 127, level: ((v >> 8) & 255).to_f32() / 255.0, touch: ((v >> 16) & 127).to_f32() / 127.0, down: v >> 31 == 1 }
+}
+pub fn Board.set_voice(b: Board, i: u64, s: Sounding) {
+    let level = (std.f32.clamp(s.level, 0.0, 1.0) * 255.0).to_u32()
+    let touch = (std.f32.clamp(s.touch, 0.0, 1.0) * 127.0).to_u32()
+    b.put(VOICE_AT + i % 8, (s.note & 127) | (level << 8) | (touch << 16) | (if s.down { 0x80000000u32 } else { 0 }))
+}
+@derive(Copy) pub struct Sounding { note: u32, level: f32 = 0.0, touch: f32 = 0.0, down: bool = false }
+
+/// The name of the preset: up to 31 bytes of ASCII.
+pub fn Board.set_name(b: Board, name: str) {
+    let bytes: [u8] = name
+    for i in 0..8u64 {
+        let w: u32 = 0
+        for k in 0..4u64 {
+            let at = i * 4 + k
+            if at < bytes.len() && at < 31 && bytes[at] >= 32 && bytes[at] < 127 { w |= bytes[at].to_u32() << (k * 8).to_u32() }
+        }
+        b.put(NAME_AT + i, w)
+    }
+}
+pub fn Board.name(b: Board) -> str {
+    let out = ""
+    for i in 0..8u64 {
+        let w = b.read(NAME_AT + i)
+        for k in 0..4u32 {
+            let c = ((w >> (k * 8)) & 255).to_u8()
+            if c == 0 { return out }
+            if c < 127 { std.text.push_byte(mut out, c) }
+        }
+    }
+    out
+}
+
+/// Queues a message. When the reader is behind by a whole ring, the message is lost.
+pub fn Board.send(b: Board, ring: Ring, msg: u32) -> bool {
+    let c = b.cells.view_of()
+    let at = ring.at()
+    let head = c[at].load(.Relaxed)
+    let next = (head + 1) % RING_LEN.to_u32()
+    if next == c[at + 1].load(.Acquire) { return false }
+    c[at + 2 + head.to_u64()].store(msg, .Relaxed)
+    c[at].store(next, .Release)
+    true
+}
+pub fn Board.receive(b: Board, ring: Ring) -> Option<u32> {
+    let c = b.cells.view_of()
+    let at = ring.at()
+    let tail = c[at + 1].load(.Relaxed)
+    if tail == c[at].load(.Acquire) { return .None }
+    let msg = c[at + 2 + tail.to_u64()].load(.Relaxed)
+    c[at + 1].store((tail + 1) % RING_LEN.to_u32(), .Release)
+    .Some(msg)
+}
+
+/// Adds one sample to the picture of the sound.
+pub fn Board.trace(b: Board, x: f32) {
+    let head = b.word(.ScopeHead).to_u64() % SCOPE_LEN
+    b.put(SCOPE_AT + head, x.to_bits())
+    b.set_word(.ScopeHead, ((head + 1) % SCOPE_LEN).to_u32())
+}
+/// Copies the newest samples, oldest first.
+pub fn Board.scope(b: Board, mut out: [f32]) {
+    let n = std.num.min(out.len(), SCOPE_LEN)
+    let head = b.word(.ScopeHead).to_u64()
+    for i in 0..n { out[i] = std.f32.from_bits(b.read(SCOPE_AT + (head + SCOPE_LEN - n + i) % SCOPE_LEN)) }
+}
+
+/// A MIDI message in one word.
+pub fn midi(status: u32, a: u32, b: u32) -> u32 { (status & 255) | ((a & 127) << 8) | ((b & 127) << 16) }

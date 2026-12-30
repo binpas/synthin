@@ -1,0 +1,248 @@
+/// Everything after the voices: ring modulator, drive, chorus, echo and a large room.
+namespace synthin
+
+/// White noise, made once.
+pub fn white(n: u64, seed: u32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let s = seed
+    for _ in 0..n {
+        s = random(s)
+        out.push((s >> 8).to_f32() / 8388608.0 - 1.0)
+    }
+    out
+}
+@overflow(wrap) pub fn random(s: u32) -> u32 { s * 1664525 + 1013904223 }
+@inline fn wave(phase: f32) -> f32 {
+    // A parabola with one correction: a sine to the ear.
+    let x = if phase < 0.5 { phase * 4.0 - 1.0 } else { 3.0 - phase * 4.0 }
+    x * (1.5707 - x * x * (0.6459 - x * x * 0.0752))
+}
+
+/// Halves the sample rate. The filter is a half-band: every second weight is zero.
+pub struct Halver { priv left: [f32; 62], priv right: [f32; 62], priv weight: [f32; 8] }
+pub fn Halver.new() -> Halver {
+    let weight: [f32; 8] = [0.0; 8]
+    let sum: f32 = 0.0
+    for i in 0..8u64 {
+        let n = (i * 2 + 1).to_f32()
+        let x = n / 16.0
+        let window = 0.42 + 0.5 * (std.f32.PI * x).cos() + 0.08 * (std.f32.TAU * x).cos()
+        weight[i] = (if i % 2 == 0 { 1.0 } else { -1.0 }) / (std.f32.PI * n) * window
+        sum += weight[i] * 2.0
+    }
+    for i in 0..8u64 { weight[i] *= 0.5 / sum }
+    Halver { left: [0.0; 62], right: [0.0; 62], weight }
+}
+fn halve(mut line: [f32; 62], weight: [f32; 8], new: [f32; 32], mut out: [f32; 16]) {
+    for i in 0..30u64 { line[i] = line[i + 32] }
+    for i in 0..32u64 { line[i + 30] = new[i] }
+    for i in 0..16u64 {
+        let mid = i * 2 + 15
+        let y = line[mid] * 0.5
+        for k in 0..8u64 { y += weight[k] * (line[mid - k * 2 - 1] + line[mid + k * 2 + 1]) }
+        out[i] = y
+    }
+}
+pub fn Halver.run(mut h: Halver, l: [f32; 32], r: [f32; 32], mut out_l: [f32; 16], mut out_r: [f32; 16]) {
+    halve(mut h.left, h.weight, l, mut out_l)
+    halve(mut h.right, h.weight, r, mut out_r)
+}
+
+/// A delay line whose length is a power of two.
+struct Line { data: Vec<f32>, mask: u64, at: u64 = 0 }
+fn Line.new(least: f32) -> Line {
+    let n: u64 = 64
+    while n.to_f32() < least + 8.0 { n *= 2 }
+    Line { data: zeros(n), mask: n - 1 }
+}
+fn zeros(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+@inline fn Line.write(mut l: Line, x: f32) { l.at = (l.at + 1) & l.mask; l.data[l.at] = x }
+/// Reads `back` samples ago, between samples too.
+@inline fn Line.tap(l: Line, back: f32) -> f32 {
+    let i = back.to_u64()
+    let f = back - i.to_f32()
+    let a = l.data[(l.at + l.mask + 1 - (i & l.mask)) & l.mask]
+    let b = l.data[(l.at + l.mask - (i & l.mask)) & l.mask]
+    a + (b - a) * f
+}
+/// Smears a click without changing the colour of the sound.
+@inline fn Line.smear(mut l: Line, x: f32, back: u64, by: f32) -> f32 {
+    let old = l.data[(l.at + l.mask + 1 - back + 1) & l.mask]
+    let into = x + old * by
+    l.write(into)
+    old - into * by
+}
+
+pub struct Effects {
+    priv rate: f32
+    priv ring_phase: f32 = 0.0, priv ring_env: f32 = 0.0, priv ring_rising: bool = false
+    priv swirl_l: Line, priv swirl_r: Line, priv slow: f32 = 0.0, priv fast: f32 = 0.0
+    priv echo_l: Line, priv echo_r: Line, priv echo_back: f32 = 4000.0, priv dull_l: f32 = 0.0, priv dull_r: f32 = 0.0
+    priv wait: Line, priv smear: Vec<Line>, priv smear_len: [u64; 4]
+    /// Eight delay lines side by side: sample `t` of line `i` is at `t * 8 + i`.
+    priv room: Vec<f32>, priv room_mask: u64, priv room_at: u64 = 0, priv room_len: [f32; 8]
+    priv room_dull: simd<f32, 8>, priv drift: f32 = 0.0
+    priv gain: f32 = 0.0, priv block_l: f32 = 0.0, priv block_r: f32 = 0.0
+}
+pub fn Effects.new(rate: f32) -> Effects {
+    let ms = rate / 1000.0
+    let lens: [f32; 8] = [41.3, 47.9, 56.3, 63.7, 71.9, 79.3, 89.9, 101.3]
+    let room_len: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { room_len[i] = std.f32.floor(lens[i] * ms) }
+    let frames: u64 = 64
+    while frames.to_f32() < 104.0 * ms { frames *= 2 }
+    let smear_ms: [f32; 4] = [4.7, 3.6, 12.7, 9.3]
+    let smear_len: [u64; 4] = [0; 4]
+    let smear: Vec<Line> = Vec.with_capacity(4)
+    for i in 0..4u64 {
+        smear_len[i] = (smear_ms[i] * ms).to_u64()
+        smear.push(Line.new(smear_ms[i] * ms))
+    }
+    Effects {
+        rate, swirl_l: Line.new(40.0 * ms), swirl_r: Line.new(40.0 * ms), echo_l: Line.new(1650.0 * ms), echo_r: Line.new(1650.0 * ms)
+        wait: Line.new(24.0 * ms), smear, smear_len, room: zeros(frames * 8), room_mask: frames - 1, room_len, room_dull: all8(0.0)
+    }
+}
+/// Starts the envelope of the ring modulator.
+pub fn Effects.strike(mut e: Effects) { e.ring_rising = true }
+
+pub fn Effects.run(mut e: Effects, p: [f32], mut l: [f32; 16], mut r: [f32; 16]) {
+    let dt = 1.0 / e.rate
+    e.ring(p, mut l, mut r)
+    // Drive: louder into the bend, and quieter after it.
+    let push = 1.0 + p[DRIVE] * p[DRIVE] * 11.0
+    let pull = 1.0 / std.f32.pow(push, 0.62)
+    for i in 0..TICK {
+        l[i] = soften1(l[i] * push) * pull
+        r[i] = soften1(r[i] * push) * pull
+    }
+    e.swirl(p, mut l, mut r)
+    let echo_goal = p[DELAY_TIME] * e.rate
+    let feed = p[DELAY_FEED] * 0.96
+    let send = p[DELAY_MIX]
+    let dull = 1.0 - std.f32.exp(0.0 - std.f32.TAU * 4200.0 * dt)
+    let glide = 1.0 - std.f32.exp(0.0 - dt / 0.09)
+    let wet = p[REVERB_MIX] * p[REVERB_MIX] * 1.1
+    let dry = 1.0 - 0.45 * p[REVERB_MIX]
+    let fall: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { fall[i] = pow2(-9.9657843 * e.room_len[i] / (p[REVERB_TIME] * e.rate)) }
+    let keep = std.simd.f32x8.from_array(fall)
+    let shade = all8(1.0 - std.f32.exp(0.0 - std.f32.TAU * 16000.0 * pow2(-4.2 * p[REVERB_DAMP]) * dt))
+    let goal = p[VOLUME] * p[VOLUME] * 1.6
+    for i in 0..TICK {
+        // Echo: each repeat changes sides.
+        e.echo_back += (echo_goal - e.echo_back) * glide
+        let back_l = e.echo_l.tap(e.echo_back)
+        let back_r = e.echo_r.tap(e.echo_back)
+        e.dull_l += (back_l - e.dull_l) * dull
+        e.dull_r += (back_r - e.dull_r) * dull
+        e.echo_l.write(soften1((l[i] + r[i]) * 0.5 * send + e.dull_r * feed))
+        e.echo_r.write(e.dull_l * (0.35 + 0.65 * feed))
+        let x = l[i] + back_l * 0.9
+        let y = r[i] + back_r * 0.9
+        let (a, b) = e.space((x + y) * 0.5, keep, shade)
+        e.gain += (goal - e.gain) * 0.002
+        let out_l = (x * dry + a * wet) * e.gain
+        let out_r = (y * dry + b * wet) * e.gain
+        // Take away what does not move, then bend the last peaks.
+        e.block_l += (out_l - e.block_l) * 0.0006
+        e.block_r += (out_r - e.block_r) * 0.0006
+        l[i] = ceiling(out_l - e.block_l)
+        r[i] = ceiling(out_r - e.block_r)
+    }
+}
+/// Straight up to 0.7, then bent so that nothing passes 1.
+@inline fn ceiling(x: f32) -> f32 {
+    let a = x.abs()
+    if a <= 0.7 { x } else { std.f32.copysign(0.7 + 0.3 * soften1((a - 0.7) / 0.3), x) }
+}
+
+fn Effects.ring(mut e: Effects, p: [f32], mut l: [f32; 16], mut r: [f32; 16]) {
+    let dt = TICK.to_f32() / e.rate
+    if e.ring_rising {
+        e.ring_env += dt / p[RING_ATTACK]
+        if e.ring_env >= 1.0 { e.ring_env = 1.0; e.ring_rising = false }
+    } else { e.ring_env -= e.ring_env * std.f32.min(dt / (p[RING_DECAY] * 0.33), 1.0) }
+    let depth = p[RING_DEPTH]
+    let step = std.f32.min(p[RING_SPEED] * pow2(5.0 * p[RING_MOD] * e.ring_env) / e.rate, 0.45)
+    if depth < 0.001 { e.ring_phase = (e.ring_phase + step * TICK.to_f32()).fract(); return }
+    for i in 0..TICK {
+        e.ring_phase += step
+        if e.ring_phase >= 1.0 { e.ring_phase -= 1.0 }
+        let m = 1.0 - depth + wave(e.ring_phase) * depth * 1.3
+        l[i] *= m
+        r[i] *= m
+    }
+}
+
+fn Effects.swirl(mut e: Effects, p: [f32], mut l: [f32; 16], mut r: [f32; 16]) {
+    let ms = e.rate / 1000.0
+    let kind = p[CHORUS].to_u64()
+    let depth = p[CHORUS_DEPTH]
+    let slow = p[CHORUS_SPEED] / e.rate
+    let fast = std.f32.min(p[CHORUS_SPEED] * 9.7, 11.0) / e.rate
+    for i in 0..TICK {
+        e.slow += slow
+        if e.slow >= 1.0 { e.slow -= 1.0 }
+        e.fast += fast
+        if e.fast >= 1.0 { e.fast -= 1.0 }
+        e.swirl_l.write(l[i])
+        e.swirl_r.write(r[i])
+        if kind == 1 {
+            let a = wave(e.slow)
+            let b = wave((e.slow + 0.25).fract())
+            let x = e.swirl_l.tap((9.0 + 4.5 * depth * a) * ms)
+            let y = e.swirl_r.tap((9.0 + 4.5 * depth * b) * ms)
+            l[i] = (l[i] + x) * 0.72
+            r[i] = (r[i] + y) * 0.72
+        } else if kind == 2 {
+            // Three taps a third of a turn apart, each with a slow and a fast sway, as in a string machine.
+            let sum: [f32; 3] = [0.0; 3]
+            for k in 0..3u64 {
+                let turn = k.to_f32() / 3.0
+                let sway = wave((e.slow + turn).fract()) * 3.6 + wave((e.fast + turn).fract()) * 0.45
+                let back = (12.0 + depth * sway) * ms
+                sum[k] = (e.swirl_l.tap(back) + e.swirl_r.tap(back)) * 0.5
+            }
+            l[i] = l[i] * 0.25 + sum[0] * 0.62 + sum[1] * 0.42
+            r[i] = r[i] * 0.25 + sum[2] * 0.62 + sum[1] * 0.42
+        } else if kind == 3 {
+            let a = wave((e.slow * 1.0).fract())
+            l[i] *= 1.0 - depth * 0.5 * (1.0 + a)
+            r[i] *= 1.0 - depth * 0.5 * (1.0 - a)
+        }
+    }
+}
+
+/// One sample through the room: eight delay lines that feed each other.
+@inline fn Effects.space(mut e: Effects, x: f32, keep: simd<f32, 8>, shade: simd<f32, 8>) -> (f32, f32) {
+    e.wait.write(x)
+    let d = e.wait.tap(e.rate * 0.021)
+    for i in 0..4u64 { d = e.smear[i].smear(d, e.smear_len[i], if i < 2 { 0.72 } else { 0.6 }) }
+    e.drift += 0.31 / e.rate
+    if e.drift >= 1.0 { e.drift -= 1.0 }
+    let sway = wave(e.drift) * 9.0
+    let heard: [f32; 8] = [0.0; 8]
+    let size = e.room_mask + 1
+    for i in 0..8u64 {
+        // Lines 0 to 3 move, against each other in pairs, so that no pitch rings out of the tail.
+        let back = e.room_len[i] - 12.0 + (if i == 0 { sway } else if i == 1 { 0.0 - sway } else if i == 2 { sway * 0.7 } else if i == 3 { sway * -0.7 } else { 0.0 })
+        let n = back.to_u64()
+        let f = back - n.to_f32()
+        let a = e.room[((e.room_at + size - n) & e.room_mask) * 8 + i]
+        let b = e.room[((e.room_at + size - n - 1) & e.room_mask) * 8 + i]
+        heard[i] = a + (b - a) * f
+    }
+    let v = std.simd.f32x8.from_array(heard) * keep
+    e.room_dull = e.room_dull + (v - e.room_dull) * shade
+    let now = e.room_dull
+    let all = std.simd.f32x8.reduce_add(now) * 0.25
+    let into = now - all8(all) + std.simd.f32x8.from_array([d, 0.0 - d, d, d, 0.0 - d, d, 0.0 - d, d]) * all8(0.35)
+    e.room_at = (e.room_at + 1) & e.room_mask
+    std.simd.f32x8.store_slice(into, mut e.room, e.room_at * 8)
+    (heard[0] + heard[2] - heard[5] + heard[7], heard[1] + heard[3] - heard[4] + heard[6])
+}

@@ -1,0 +1,252 @@
+/// The mind of the Push 2: what its encoders, buttons and pads do, which lights are on, and what its
+/// screen shows. It knows MIDI numbers from Ableton's interface manual, but no USB and no ports.
+namespace synthin
+
+pub const PUSH_W: u64 = 960
+pub const PUSH_H: u64 = 160
+priv const INK_ONE: u32 = 0x2FE6E0
+priv const INK_TWO: u32 = 0xFF3D7F
+priv const INK_ALL: u32 = 0xFFA02E
+priv const PAPER: u32 = 0xC9D3E6
+priv const TABS: [str; 8] = ["OSC", "FILTER", "CONTOUR", "AMP", "SUB OSC", "RING+KEYS", "ECHO", "SPACE"]
+/// The control of each encoder on each page. On the first four pages the voice is chosen below.
+priv const PAGES: [[u64; 8]; 8] = [
+    [FEET, SAW, SQUARE, WIDTH, PWM, PWM_SPEED, NOISE, SINE]
+    [HPF, HPF_RES, LPF, LPF_RES, VEL_BRIGHT, TOUCH_BRIGHT, FILTERED, LEVEL]
+    [F_INITIAL, F_LEVEL, F_ATTACK, F_DECAY, F_RELEASE, LPF, LPF_RES, VEL_BRIGHT]
+    [ATTACK, DECAY, SUSTAIN, RELEASE, LEVEL, SINE, VEL_LEVEL, TOUCH_LEVEL]
+    [SUB_WAVE, SUB_SPEED, SUB_PITCH, SUB_FILTER, SUB_AMP, SUB_TOUCH, MIX, DETUNE]
+    [RING_SPEED, RING_DEPTH, RING_ATTACK, RING_DECAY, RING_MOD, PORTAMENTO, ONSET_BEND, VOICING]
+    [CHORUS, CHORUS_SPEED, CHORUS_DEPTH, DRIVE, DELAY_TIME, DELAY_FEED, DELAY_MIX, SPREAD]
+    [REVERB_TIME, REVERB_DAMP, REVERB_MIX, BRILLIANCE, RESONANCE, DRIFT, TUNE, VOLUME]
+]
+priv const LAYER_PAGES: u64 = 4
+
+struct Scale { name: str, steps: [u32; 7], count: u64 }
+priv const SCALES: [Scale; 7] = [
+    Scale { name: "CHROMATIC", steps: [0, 2, 3, 5, 7, 8, 10], count: 0 }, Scale { name: "MINOR", steps: [0, 2, 3, 5, 7, 8, 10], count: 7 }
+    Scale { name: "MAJOR", steps: [0, 2, 4, 5, 7, 9, 11], count: 7 }, Scale { name: "DORIAN", steps: [0, 2, 3, 5, 7, 9, 10], count: 7 }
+    Scale { name: "PHRYGIAN", steps: [0, 1, 3, 5, 7, 8, 10], count: 7 }, Scale { name: "LYDIAN", steps: [0, 2, 4, 6, 7, 9, 11], count: 7 }
+    Scale { name: "PENTATONIC", steps: [0, 3, 5, 7, 10, 0, 0], count: 5 },
+]
+priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+/// Places in the colour palette of the Push that the synth paints over. Without its power supply the Push
+/// shows a fourteenth of each colour, so states differ in hue and even the weakest colour is strong.
+pub const LED_ONE: u8 = 100
+pub const LED_ONE_DIM: u8 = 101
+pub const LED_TWO: u8 = 102
+pub const LED_TWO_DIM: u8 = 103
+pub const LED_ALL: u8 = 104
+pub const LED_SCALE: u8 = 105
+pub const LED_FAINT: u8 = 106
+pub const LED_HOT: u8 = 107
+@derive(Copy) pub struct Paint { index: u8, ink: u32 }
+pub const PALETTE: [Paint; 8] = [
+    Paint { index: LED_ONE, ink: 0x00FFD8 }, Paint { index: LED_ONE_DIM, ink: 0x008070 }, Paint { index: LED_TWO, ink: 0xFF0A4A }, Paint { index: LED_TWO_DIM, ink: 0x90002C }
+    Paint { index: LED_ALL, ink: 0xFF6A00 }, Paint { index: LED_SCALE, ink: 0x1038FF }, Paint { index: LED_FAINT, ink: 0x707070 }
+    Paint { index: LED_HOT, ink: 0xFFFFFF },
+]
+
+@derive(Copy) pub struct Lights { pads: [u8; 64], buttons: [u8; 120] }
+pub fn Lights.dark() -> Lights { Lights { pads: [0; 64], buttons: [0; 120] } }
+
+pub struct Brain {
+    priv page: u64 = 0, priv layer: u64 = 0, priv both: bool = false, priv shift: bool = false
+    priv octave: i32 = 0, priv scale: u64 = 1, priv root: u32 = 0
+    priv touched: [bool; 8] = [false; 8], priv turned: [f32; 8] = [0.0; 8]
+    priv time: f32 = 0.0, priv wave: [f32; 480] = [0.0; 480], priv open: f32 = 0.0, priv laid: bool = false
+}
+pub fn Brain.new() -> Brain { Brain {} }
+
+fn Brain.controls(m: Brain, i: u64) -> (u64, Option<u64>) {
+    let id = PAGES[m.page][i]
+    if m.page >= LAYER_PAGES { return (id, .None) }
+    let here = m.layer * LAYER_COUNT + id
+    (here, if m.both { .Some((1 - m.layer) * LAYER_COUNT + id) } else { .None })
+}
+fn Brain.turn(mut m: Brain, b: Board, id: u64, slot: u64, by: f32) {
+    let steps = range(id).steps
+    if steps > 0 {
+        // A few clicks of the encoder for each step.
+        m.turned[slot] += by / 14.0
+        let whole = std.f32.trunc(m.turned[slot])
+        if whole != 0.0 { m.turned[slot] -= whole; b.move_param(id, b.param(id) + whole / steps.to_f32()) }
+    } else { b.move_param(id, b.param(id) + by / (if m.shift { 1600.0 } else { 260.0 })) }
+}
+
+/// Takes a message that the pads did not use: encoders, their touch, and buttons.
+pub fn Brain.event(mut m: Brain, b: Board, msg: u32) {
+    let kind = msg & 0xF0
+    let n = ((msg >> 8) & 127).to_u64()
+    let v = (msg >> 16) & 127
+    if kind == 0x90 { if n < 8 { m.touched[n] = v > 0 }; return }
+    if kind != 0xB0 { return }
+    let by = if v < 64 { v.to_f32() } else { v.to_f32() - 128.0 }
+    if n >= 71 && n <= 78 {
+        let (id, other) = m.controls(n - 71)
+        m.turn(b, id, n - 71, by)
+        // Linked voices move together: the second takes the place of the first.
+        if other is .Some(o) { b.move_param(o, b.param(id)) }
+        return
+    }
+    match n {
+        79 => { b.move_param(VOLUME, b.param(VOLUME) + by / 260.0); return }
+        15 => { b.move_param(BRILLIANCE, b.param(BRILLIANCE) + by / 260.0); return }
+        14 => { ask_preset(b, by.to_i32()); return }
+        49 => { m.shift = v > 0; return }
+        _ => {}
+    }
+    if v == 0 { return }
+    if n >= 102 && n <= 109 { m.page = n - 102; m.turned = [0.0; 8]; return }
+    match n {
+        20 | 21 => { m.layer = n - 20; m.both = false }
+        22 => { m.both = !m.both }
+        24 | 58 => { m.scale = (m.scale + (if m.shift { SCALES.len() - 1 } else { 1 })) % SCALES.len(); m.laid = false }
+        25 => { m.root = (m.root + (if m.shift { 11 } else { 1 })) % 12; m.laid = false }
+        26 | 44 | 46 => ask_preset(b, -1)
+        27 | 45 | 47 => ask_preset(b, 1)
+        54 => { m.octave = std.num.max(m.octave - 1, -3); m.laid = false }
+        55 => { m.octave = std.num.min(m.octave + 1, 3); m.laid = false }
+        _ => {}
+    }
+}
+
+fn Brain.pad(m: Brain, pad: u64) -> Option<u32> {
+    let row = (pad / 8).to_i32()
+    let column = (pad % 8).to_i32()
+    let s = SCALES[m.scale]
+    let low = 36 + m.root.to_i32() + m.octave * 12
+    let n = if s.count == 0 { low + row * 5 + column } else {
+        // Each row starts three steps of the scale higher, about a fourth.
+        let step = (row * 3 + column).to_u64()
+        low + (step / s.count).to_i32() * 12 + s.steps[step % s.count].to_i32()
+    }
+    if n >= 0 && n < 128 { .Some(n.to_u32()) } else { .None }
+}
+fn Brain.in_scale(m: Brain, note: u32) -> bool {
+    let s = SCALES[m.scale]
+    let k = (note + 12 - m.root) % 12
+    for i in 0..std.num.max(s.count, 7) { if i < 7 && s.steps[i] == k { return true } }
+    false
+}
+/// Gives each pad its note when the scale, the root or the octave has changed.
+pub fn Brain.lay(mut m: Brain, b: Board) {
+    if m.laid { return }
+    m.laid = true
+    for i in 0..64u64 { b.set_pad_note(i, m.pad(i)) }
+}
+/// After the synth is connected again, its pads need their notes again.
+pub fn Brain.wake(mut m: Brain) { m.laid = false; m.shift = false; m.touched = [false; 8] }
+
+pub fn Brain.lights(m: Brain, b: Board) -> Lights {
+    let l = Lights.dark()
+    for i in 0..64u64 {
+        let .Some(n) = m.pad(i) else { continue }
+        l.pads[i] = if n % 12 == m.root { LED_ALL } else if SCALES[m.scale].count == 0 && !m.in_scale(n) { LED_FAINT } else { LED_SCALE }
+        for v in 0..8u64 {
+            let s = b.voice(v)
+            if s.note == n && s.down { l.pads[i] = if s.touch > 0.45 { LED_HOT } else { LED_ONE } }
+            else if s.note == n && s.level > 0.15 { l.pads[i] = LED_ONE_DIM }
+        }
+    }
+    for i in 0..8u64 {
+        let own = i < LAYER_PAGES
+        l.buttons[102 + i] = if i == m.page { if !own { LED_ALL } else if m.layer == 0 { LED_ONE } else { LED_TWO } } else { LED_FAINT }
+    }
+    let own = m.page < LAYER_PAGES
+    l.buttons[20] = if own && (m.layer == 0 || m.both) { LED_ONE } else { LED_ONE_DIM }
+    l.buttons[21] = if own && (m.layer == 1 || m.both) { LED_TWO } else { LED_TWO_DIM }
+    l.buttons[22] = if m.both { LED_HOT } else { LED_FAINT }
+    for n in 24..28u64 { l.buttons[n] = LED_ALL }
+    // White lights.
+    for n in [44u64, 45, 46, 47, 49, 54, 55, 58] { l.buttons[n] = 127 }
+    l
+}
+
+/// Draws the screen: 960 by 160, eight columns under eight encoders.
+pub fn Brain.draw(mut m: Brain, b: Board, mut c: Canvas, dt: f32) {
+    m.time += dt
+    let own = m.page < LAYER_PAGES
+    let ink = if !own { INK_ALL } else if m.layer == 0 { INK_ONE } else { INK_TWO }
+    c.fill(0x000000)
+    c.fade(0.0, 60.0, 960.0, 80.0, ink, 0.0, 0.10)
+    // The sound runs behind the numbers.
+    b.scope(mut m.wave)
+    let top: f32 = 0.05
+    for x in m.wave { top = std.f32.max(top, x.abs()) }
+    let t = Trail { ink: between(0x000000, ink, 0.55), width: 1.4 }
+    for i in 0..160u64 { t.to(mut c, i.to_f32() * 6.04, 80.0 - m.wave[i * 3] / top * 34.0) }
+
+    for i in 0..8u64 {
+        let x = i.to_f32() * 120.0
+        let mid = x + 60.0
+        let lit = i == m.page
+        if lit { c.rect(x + 3.0, 0.0, 114.0, 17.0, ink, 1.0) } else { c.rect(x + 3.0, 15.5, 114.0, 1.5, 0x3A4258, 1.0) }
+        c.text(mid, 4.5, TABS[i], Pen { size: 8.0, ink: if lit { 0x000000 } else { 0x9AA6C6 }, align: .Middle, weight: if lit { 0.22 } else { 0.17 } })
+
+        let (id, _) = m.controls(i)
+        let at = b.param(id)
+        let r = range(id)
+        let hot = m.touched[i]
+        let y: f32 = 73.0
+        c.disc(mid, y, 31.0, 0x000000, 0.72)
+        c.arc(mid, y, 25.0, 4.0, 0.625, 1.375, 0x283048, 1.0)
+        let middle = if r.lo < 0.0 { 0.0 - r.lo / (r.hi - r.lo) } else { 0.0 }
+        let lo = std.f32.min(at, middle)
+        let hi = std.f32.max(at, middle)
+        if hi - lo > 0.002 { c.arc(mid, y, 25.0, 4.0, 0.625 + lo * 0.75, 0.625 + hi * 0.75, ink, 1.0) }
+        let (s, o) = ((0.625 + at * 0.75) * std.f32.TAU).sin_cos()
+        c.glow(mid + s * 25.0, y - o * 25.0, mid + s * 25.0, y - o * 25.0, if hot { 18.0 } else { 11.0 }, ink, 1.0)
+        c.line(mid + s * 9.0, y - o * 9.0, mid + s * 20.0, y - o * 20.0, 2.6, 0xFFFFFF, 1.0)
+        c.text(mid, 26.0, section_name(id), Pen { size: 8.6, ink: if hot { 0xFFFFFF } else { PAPER }, align: .Middle })
+        c.text(mid, 110.0, reading(id, at), Pen { size: 10.0, ink: if hot { 0xFFFFFF } else { between(ink, 0xFFFFFF, 0.35) }, align: .Middle, light: if hot { 0.5 } else { 0.0 } })
+    }
+
+    // Under the lower buttons.
+    c.rect(0.0, 131.0, 960.0, 1.0, 0x3A4258, 1.0)
+    foot(mut c, 0, "VOICE I", INK_ONE, own && (m.layer == 0 || m.both))
+    foot(mut c, 1, "VOICE II", INK_TWO, own && (m.layer == 1 || m.both))
+    foot(mut c, 2, "LINK", 0xFFFFFF, m.both)
+    foot(mut c, 4, SCALES[m.scale].name, INK_ALL, false)
+    let sign = if m.octave > 0 { "+" } else { "" }
+    foot(mut c, 5, "${NOTE_NAMES[m.root.to_u64()]}  OCT $sign${m.octave}", INK_ALL, false)
+    let name = b.name()
+    let size = std.f32.min(11.0, 11.0 * 206.0 / std.f32.max(text_width(name, 11.0), 1.0))
+    c.text(840.0, 140.0 + (11.0 - size) * 0.5, name, Pen { size, ink: 0xFFC46B, align: .Middle, light: 0.3 })
+    c.text(724.0, 141.0, "<", Pen { size: 9.0, ink: INK_ALL })
+    c.text(956.0, 141.0, ">", Pen { size: 9.0, ink: INK_ALL, align: .Right })
+    for i in 0..8u64 {
+        let v = b.voice(i)
+        let x = 372.0 + i.to_f32() * 13.0
+        c.rect(x, 138.0, 9.0, 15.0, 0x1A2030, 1.0)
+        let h = v.level * 15.0
+        if h > 0.5 { c.rect(x, 153.0 - h, 9.0, h, if v.down { INK_ONE } else { INK_ALL }, 1.0) }
+    }
+}
+fn foot(mut c: Canvas, i: u64, word: str, ink: u32, lit: bool) {
+    let x = i.to_f32() * 120.0
+    if lit { c.rect(x + 3.0, 136.0, 114.0, 20.0, ink, 1.0) }
+    c.text(x + 60.0, 142.0, word, Pen { size: 8.0, ink: if lit { 0x000000 } else { ink }, align: .Middle, weight: if lit { 0.22 } else { 0.17 } })
+}
+
+/// Packs the picture for the display: 160 lines of 2048 bytes, five bits of blue, six of green and
+/// five of red for each point, mixed with the pattern that the display expects.
+pub fn encode_frame(c: Canvas, mut wire: [u8]) {
+    for y in 0..PUSH_H {
+        let row = y * 2048
+        for x in 0..PUSH_W {
+            let p = c.px[y * PUSH_W + x]
+            let v = ((p & 0xF8) << 8) | ((p >> 5) & 0x7E0) | ((p >> 19) & 0x1F)
+            wire[row + x * 2] = (v & 255).to_u8() ^ 0xE7
+            wire[row + x * 2 + 1] = (v >> 8).to_u8() ^ (if x % 2 == 0 { 0xF3 } else { 0xFF })
+        }
+        for x in 480..512u64 {
+            wire[row + x * 4] = 0xE7
+            wire[row + x * 4 + 1] = 0xF3
+            wire[row + x * 4 + 2] = 0xE7
+            wire[row + x * 4 + 3] = 0xFF
+        }
+    }
+}
+pub const WIRE_LEN: u64 = 327680
