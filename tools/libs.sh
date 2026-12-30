@@ -1,12 +1,14 @@
 #!/bin/sh
 # Gets the two libraries that a build for another system needs: SDL3 for the window, and libusb for the
-# display of the Push. Usage: tools/libs.sh windows (on Linux, with cargo-xwin) or tools/libs.sh macos (on a Mac).
+# display of the Push. For Windows also NSIS, which makes the installer.
+# Usage: tools/libs.sh windows (on Linux, with cargo-xwin) or tools/libs.sh macos (on a Mac).
 set -eu
 cd "$(dirname "$0")/.."
 sdl=3.4.22
 usb=1.0.30
 io=$PWD/shared/io/lib/$1
 app=$PWD/shared/app/lib/$1
+nsis=$PWD/packaging/lib/nsis
 mkdir -p "$io" "$app"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -25,6 +27,19 @@ windows)
     llvm-lib /nologo /out:"$io/libusb-1.0.lib" ./*.obj
     curl -sL "https://github.com/libsdl-org/SDL/releases/download/release-$sdl/SDL3-devel-$sdl-VC.zip" -o "$work/sdl.zip"
     unzip -qoj "$work/sdl.zip" "SDL3-$sdl/lib/x64/SDL3.lib" "SDL3-$sdl/lib/x64/SDL3.dll" -d "$app"
+    # NSIS 3.13 as Debian builds it: the program, and what goes into the installers.
+    mkdir "$work/nsis"
+    cd "$work/nsis"
+    for deb in 1b9b3ad657d11d664bd55db216c4f8c6e92972f2 56eab7f8c13bc31c102c426b680655226b0dea9f; do
+        curl -sL "https://snapshot.debian.org/file/$deb" -o part.deb
+        echo "$deb  part.deb" | sha1sum -c --quiet
+        llvm-ar x part.deb
+        tar xf data.tar.*
+        rm data.tar.*
+    done
+    rm -rf "$nsis"
+    mkdir -p "$nsis"
+    cp -r usr/bin/makensis usr/share/nsis/* "$nsis/"
     ;;
 macos)
     export MACOSX_DEPLOYMENT_TARGET=15.0

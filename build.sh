@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the programs and the plugins into build/ for the system that it runs on.
 #   ./build.sh install    also puts them where the desktop and the hosts look
-#   ./build.sh windows    on Linux: builds for Windows into build/windows
+#   ./build.sh windows    on Linux: builds for Windows into build/windows, and an installer
+# On a Mac, a build without `install` also makes a disk image with an installer.
 # For Windows and on a Mac, run tools/libs.sh once before.
 set -eu
 cd "$(dirname "$0")"
@@ -62,7 +63,7 @@ on_mac() {
     plist "$app/Info.plist" "$name" APPL
     plist "$plug/Info.plist" "$name" BNDL
     printf 'BNDL????' > "$plug/PkgInfo"
-    # Without a developer account: signed for this Mac only.
+    # Without a developer account: a signature that names nobody. Apple's processors want at least that.
     codesign --force --deep -s - "build/$name.app" "build/$name.vst3" 2>/dev/null
     [ "$1" = install ] || return 0
     mkdir -p "$HOME/Applications" "$HOME/Library/Audio/Plug-Ins/VST3"
@@ -96,3 +97,15 @@ for synth in $synths; do
     *) if [ "$(uname)" = Darwin ]; then on_mac "${1:-}"; else on_linux "${1:-}"; fi ;;
     esac
 done
+
+names=
+for synth in $synths; do names="$names ${synth%:*}"; done
+case ${1:-} in
+windows)
+    installer=$PWD/build/synthin-$version-windows.exe
+    NSISDIR=$PWD/packaging/lib/nsis packaging/lib/nsis/makensis -V2 -DVERSION="$version" -DOUT="$installer" packaging/windows.nsi
+    echo "installer: ${installer#"$PWD/"}"
+    ;;
+install) ;;
+*) if [ "$(uname)" = Darwin ]; then packaging/macos.sh "$version" $names; fi ;;
+esac

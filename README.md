@@ -23,20 +23,32 @@ On Linux x86-64 with AVX2: Clang 16 or newer, and the development packages of SD
 PATH="$HOME/.blood/bin:$PATH" blood test --release
 ```
 
-On a Mac with Apple silicon and macOS 15 or newer: the command line tools of Xcode and Blood. The bundles are signed for this Mac only.
+On a Mac with Apple silicon and macOS 15 or newer: the command line tools of Xcode and Blood. The bundles have no signature that Apple knows.
 
 ```sh
 tools/libs.sh macos   # once: SDL3 and libusb
-./build.sh            # .app and .vst3 bundles into build/
+./build.sh            # .app and .vst3 bundles into build/, and a disk image with an installer
 ./build.sh install    # also to ~/Applications and ~/Library/Audio/Plug-Ins/VST3
 ```
 
-For Windows, from Linux: LLVM (`clang`, `lld-link`, `llvm-lib`) and the libraries that `cargo-xwin` downloads. `XWIN` names their folder if it is not `~/.cache/cargo-xwin/xwin`.
+For Windows, from Linux: LLVM (`clang`, `lld-link`, `llvm-lib`, `llvm-ar`) and the libraries that `cargo-xwin` downloads. `XWIN` names their folder if it is not `~/.cache/cargo-xwin/xwin`.
 
 ```sh
 tools/libs.sh windows # once
-./build.sh windows    # into build/windows; SDL3.dll belongs next to the programs
+./build.sh windows    # into build/windows, and an installer; SDL3.dll belongs next to the programs
 ```
+
+### Installers
+
+| System | File in `build/` | Programs | Plugins |
+|---|---|---|---|
+| Windows | `synthin-0.1.0-windows.exe` | `C:\Program Files\synthin`, and the start menu | `C:\Program Files\Common Files\VST3` |
+| macOS | `synthin-0.1.0-macos.dmg` | `/Applications` | `/Library/Audio/Plug-Ins/VST3` |
+| Linux | `./build.sh install` | `~/.local/bin`, and the desktop menu | `~/.vst3` |
+
+These are the folders where music software looks for plugins by itself. In both installers you can leave out single programs and plugins. On a Mac you can also install only for yourself; then both folders are in your home folder. On Windows, remove everything in Settings under Installed apps. Your own sounds stay.
+
+Nobody has signed the installers, so Windows and macOS warn before they open them. On Windows, choose *More info* and *Run anyway*. On a Mac, try to open the package once, and then choose *Open Anyway* in System Settings under Privacy & Security.
 
 The sound and the pictures are the same, bit for bit, on all three systems. The Push 2 is only tested on Linux, and MIDI devices are not tested on Windows.
 
@@ -218,6 +230,7 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/app`: the program, on SDL3.
 - `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
 - `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `packaging/`: the scripts of the two installers, their pictures, and the licenses of the parts by others.
 - `tools/icons.py`: writes the icon files in `<synth>/app/icon/` from the drawings in `<synth>/core/icon.blood`. Only needed to change an icon: build, run it, and build again.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
 

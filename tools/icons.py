@@ -68,6 +68,15 @@ def bitmap(rows):
     return struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, len(pixels) + len(mask), 0, 0, 0, 0) + pixels + mask
 
 
+def ico(pictures):
+    """An icon file: a list of the pictures, and then the pictures."""
+    head, at = struct.pack("<HHH", 0, 1, len(pictures)), 6 + 16 * len(pictures)
+    for size, data in pictures:
+        head += struct.pack("<BBBBHHII", size & 255, size & 255, 0, 0, 1, 32, len(data), at)
+        at += len(data)
+    return head + b"".join(data for _, data in pictures)
+
+
 def res(pictures):
     """A compiled resource file: each picture, and the group that names them. The first group is the icon of the program."""
     def entry(kind, number, data):
@@ -81,6 +90,28 @@ def res(pictures):
         group += struct.pack("<BBBBHHIH", size & 255, size & 255, 0, 0, 1, 32, len(data), i)
     return out + entry(14, 1, group)
 
+
+def side(wide, high):
+    """The picture beside the first page of the installer for Windows: all icons on dark grey, as a BMP file."""
+    ground = [bytearray(bytes((52 - 26 * y // high, 50 - 26 * y // high, 50 - 26 * y // high)) * wide) for y in range(high)]
+    size, gap = 60, (wide - 120) // 3
+    for n, synth in enumerate(SYNTHS):
+        left, top = gap + n % 2 * (size + gap), 42 + n // 2 * (size + 25)
+        for y, row in enumerate(draw(synth, size)):
+            for x in range(size):
+                red, green, blue, cover = row[x * 4:x * 4 + 4]
+                at = (left + x) * 3
+                for i, ink in enumerate((blue, green, red)):
+                    ground[top + y][at + i] += (ink - ground[top + y][at + i]) * cover // 255
+    pixels = b"".join(bytes(row) + bytes(-len(row) % 4) for row in reversed(ground))
+    return struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, wide, high, 1, 24, 0, len(pixels), 2835, 2835, 0, 0) + pixels
+
+
+# The installer for Windows has the icon of the first synth, and all of them on its first page.
+first = SYNTHS[0]
+for name, data in [("icon.ico", ico([(n, png(draw(first, n)) if n == 256 else bitmap(draw(first, n))) for n in WINDOWS])), ("side.bmp", side(164, 314))]:
+    with open(os.path.join(ROOT, "packaging", name), "wb") as f:
+        f.write(data)
 
 for synth in SYNTHS:
     folder = os.path.join(ROOT, synth, "app", "icon")
