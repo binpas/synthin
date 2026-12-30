@@ -90,16 +90,6 @@ fn Bank.aim(mut y: Bank, v: [f32], a: Aim, rate: f32) {
     y.gain.aim(std.simd.f32x8.from_array(gain))
 }
 
-/// Two to the power `x` for a few octaves each way, close enough for modulation at the speed of sound.
-@inline fn lift(x: simd<f32, 8>) -> simd<f32, 8> {
-    let a = kit.all8(1.0) + x * kit.all8(0.0108304)
-    let b = a * a
-    let c = b * b
-    let d = c * c
-    let e = d * d
-    let f = e * e
-    f * f
-}
 /// The waveforms, with rounded edges: a triangle, the shark's fin between it and a saw, a saw, three pulses,
 /// and as number 6 the saw that runs the other way.
 @inline fn shape(kind: u64, ph: simd<f32, 8>, step: simd<f32, 8>) -> simd<f32, 8> {
@@ -117,12 +107,6 @@ fn Bank.aim(mut y: Bank, v: [f32], a: Aim, rate: f32) {
     let late = kit.wrap(ph + one - width)
     kit.pick(ph < width, one, kit.all8(-1.0)) + kit.edge(ph, step, per) - kit.edge(late, step, per) - (width * two - one)
 }
-/// How much a pair of transistors lets through of a voltage `x`: the slope from zero to its tanh.
-@inline fn slope(x: simd<f32, 8>) -> simd<f32, 8> {
-    let q = x * x
-    ((q + kit.all8(105.0)) * q + kit.all8(945.0)) / ((q * kit.all8(15.0) + kit.all8(420.0)) * q + kit.all8(945.0))
-}
-
 /// Adds one tick to the two channels. `hiss` is white noise with room for every lane.
 fn Bank.play(mut state: Bank, v: [f32], moved: bool, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
     // Work on a copy: it stays in registers during the loop.
@@ -145,7 +129,7 @@ fn Bank.play(mut state: Bank, v: [f32], moved: bool, hiss: [f32], from: u64, sid
         let pink = (y.pink[0] + y.pink[1] + y.pink[2] + raw * kit.all8(0.1848)) * kit.all8(0.22)
         // The modulation: the third oscillator, noise, or some of both, as far as the wheel lets it in.
         let sway = (y.last3 + (pink * kit.all8(1.6) - y.last3) * mix) * y.depth.next()
-        let bend = if bends { lift(sway) } else { one }
+        let bend = if bends { kit.lift(sway) } else { one }
 
         // Every circuit hisses a little. This is what makes the filter whistle by itself in the end.
         let sum = raw * kit.all8(0.00001)
@@ -167,10 +151,10 @@ fn Bank.play(mut state: Bank, v: [f32], moved: bool, hiss: [f32], from: u64, sid
         // each pair bends is taken from the charge that is there; with that, the whole ladder with its
         // feedback is solved at once for this very sample.
         let g = y.low.next()
-        if sweeps { g = std.simd.f32x8.clamp(g * lift(sway * kit.all8(3.0)), 0.0003, 1.6) }
+        if sweeps { g = std.simd.f32x8.clamp(g * kit.lift(sway * kit.all8(3.0)), 0.0003, 1.6) }
         let peak = y.peak.next()
-        let t0 = slope(sum - peak * y.pole[3])
-        let t = [slope(y.pole[0]), slope(y.pole[1]), slope(y.pole[2]), slope(y.pole[3])]
+        let t0 = kit.slope(sum - peak * y.pole[3])
+        let t = [kit.slope(y.pole[0]), kit.slope(y.pole[1]), kit.slope(y.pole[2]), kit.slope(y.pole[3])]
         let d = [one / (one + g * t[0]), one / (one + g * t[1]), one / (one + g * t[2]), one / (one + g * t[3])]
         // The last step as `rest + pass * input`.
         let pass = g * t0 * d[0]

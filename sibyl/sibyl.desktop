@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=sibyl
+Comment=Eight-voice synthesizer with poly-mod, sync and two filters
+Exec=sibyl
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;polyphonic;midi;push;

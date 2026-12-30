@@ -43,33 +43,15 @@ priv const PARTS: [Part; 39] = [
 /// Half the size of what one can take hold of.
 fn Make.half(m: Make) -> (f32, f32) { match m { .Cap | .Pointer => (33.0, 33.0), .Large => (36.0, 36.0), .Red | .Blue => (29.0, 14.0), .White => (14.0, 20.0), .Upright => (13.0, 29.0) } }
 
-/// The small controls in the wood, by group.
-struct Group { title: str, ids: [u64; 7], count: u64 }
-priv const GROUPS: [Group; 5] = [
-    Group { title: "KEYS", ids: [ASSIGN, PRIORITY, TRIGGER, BEND, DRIFT, SPREAD, MPE], count: 7 }
-    Group { title: "ARPEGGIO", ids: [ARP_MODE, ARP_RANGE, ARP_RATE, HOLD, 0, 0, 0], count: 4 }
-    Group { title: "HANDS", ids: [VEL_FILTER, VEL_LEVEL, TOUCH_FILTER, TOUCH_MOD, 0, 0, 0], count: 4 }
-    Group { title: "CHORUS", ids: [CHORUS, CHORUS_SPEED, CHORUS_DEPTH, DRIVE, 0, 0, 0], count: 4 }
-    Group { title: "SPACE", ids: [DELAY_TIME, DELAY_FEED, DELAY_MIX, REVERB_TIME, REVERB_DAMP, REVERB_MIX, 0], count: 6 },
-]
-fn is_choice(id: u64) -> bool { match id { ASSIGN | PRIORITY | TRIGGER | MPE | ARP_MODE | HOLD | CHORUS => true, _ => false } }
-fn small_room(b: kit.Board, id: u64) -> f32 {
-    if !is_choice(id) { return 44.0 }
-    let most: u64 = 0
-    for i in 0..b.spec(id).steps.to_u64() + 1 { most = std.num.max(most, b.spec(id).choice(i).len()) }
-    24.0 + most.to_f32() * 4.7
-}
-/// Where the small controls of a group start and end.
-fn group_span(b: kit.Board, which: u64) -> (f32, f32) {
-    let x: f32 = 46.0
-    for g in 0..GROUPS.len() {
-        let from = x
-        for i in 0..GROUPS[g].count { x += small_room(b, GROUPS[g].ids[i]) }
-        if g == which { return (from, x) }
-        x += 14.0
-    }
-    (x, x)
-}
+/// The small controls on the plate in the wood, by group.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "KEYS", parts: [(ASSIGN, "VOICES"), (PRIORITY, "PRIORITY"), (TRIGGER, "TRIGGER"), (BEND, "BEND"), (DRIFT, "DRIFT"), (SPREAD, "SPREAD"), (MPE, "MPE")] },
+    kit.Group { title: "ARPEGGIO", parts: [(ARP_MODE, "MODE"), (ARP_RANGE, "OCTAVES"), (ARP_RATE, "RATE"), (HOLD, "HOLD")] },
+    kit.Group { title: "HANDS", parts: [(VEL_FILTER, "VEL VCF"), (VEL_LEVEL, "VEL VCA"), (TOUCH_FILTER, "TCH VCF"), (TOUCH_MOD, "TCH MOD")] },
+    kit.Group { title: "CHORUS", parts: [(CHORUS, "KIND"), (CHORUS_SPEED, "SPEED"), (CHORUS_DEPTH, "DEPTH"), (DRIVE, "DRIVE")] },
+    kit.Group { title: "SPACE", parts: [(DELAY_TIME, "DELAY"), (DELAY_FEED, "FEED"), (DELAY_MIX, "ECHO"), (REVERB_TIME, "SPACE"), (REVERB_DAMP, "DAMP"), (REVERB_MIX, "REVERB")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 34.0, y: PLATE_Y, light: 0xFFA63D, ink: 0xFFD9A8 }
 
 pub struct Face {}
 pub fn Face.new(b: kit.Board) -> Face { Face {} }
@@ -82,15 +64,7 @@ impl kit.Face for Face {
             let (w, h) = p.make.half()
             out.push(kit.Control { id: p.id, look: .Knob, x: LEFT + p.x - w, y: TOP + p.y - h, w: w * 2.0, h: h * 2.0 })
         }
-        for g in 0..GROUPS.len() {
-            let x = group_span(b, g).0
-            for i in 0..GROUPS[g].count {
-                let id = GROUPS[g].ids[i]
-                let w = small_room(b, id)
-                out.push(if is_choice(id) { kit.Control { id, look: .Choice, x, y: PLATE_Y + 14.0, w, h: 78.0, slot: 4.0, long: 11.5 } } else { kit.Control { id, look: .Knob, x, y: PLATE_Y + 14.0, w, h: 78.0, slot: 22.0 } })
-                x += w
-            }
-        }
+        kit.place_small(b, groups(), SMALL, mut out)
         out
     }
     fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press { .Missed }

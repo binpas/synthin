@@ -1,0 +1,236 @@
+namespace sibyl
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// Puts controls where `text` says, without effects, drift or detuning.
+fn dry(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "vintage 0;fine_b 0;mix_b 0;chorus 0;reverb_mix 0;drive 0;spread 0;vel_filter 0;keys 0;$text", false)
+    b
+}
+/// How much of `hz` a sound has while one key is down.
+fn heard(text: str, note: u32, hz: f32) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    tone(hear(mut e, b, 24000)[9600..24000], hz)
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+/// The filter wide open and still, and little in it.
+priv const OPEN: str = "cutoff 20000;res 0;amount 0;sustain 1;mix_a .35"
+/// The pitch with the most sound near `hz`, and how much.
+fn peak_near(xs: [f32], hz: f32) -> (f32, f32) {
+    let best: (f32, f32) = (0.0, 0.0)
+    for i in 0..121u32 { let f = hz * kit.pow2((i.to_f32() - 60.0) / 240.0); let t = tone(xs, f); if t > best.1 { best = (f, t) } }
+    best
+}
+
+test "each oscillator plays the pitch that its knobs say, and the second one can leave the keys" {
+    for (text, hz) in [("freq_a 0", 440.0f32), ("freq_a 7", 659.26), ("freq_a -12", 220.0), ("saw_a 0;pulse_a 1", 440.0), ("mix_a 0;mix_b .35", 440.0), ("mix_a 0;mix_b .35;freq_b 12", 880.0), ("mix_a 0;mix_b .35;saw_b 0;tri_b 1", 440.0)] {
+        let there = heard("$OPEN;$text", 69, hz)
+        assert there > 0.01
+        assert there > 30.0 * heard("$OPEN;$text", 69, hz * 1.0595)
+    }
+    for note in [40u32, 80] { assert heard("$OPEN;mix_a 0;mix_b .35;keys_b 0", note, 261.63) > 0.01 }
+}
+
+test "waves of one oscillator add up, and the width changes the pulse" {
+    // A square has no even tones. A saw adds them.
+    let square = "$OPEN;saw_a 0;pulse_a 1;width_a .5"
+    assert heard(square, 45, 220.0) < 0.01 * heard(square, 45, 110.0)
+    assert heard("$OPEN;saw_a 1;pulse_a 1", 45, 220.0) > 0.1 * heard("$OPEN;saw_a 1;pulse_a 1", 45, 110.0)
+    // A pulse of a quarter has no fourth tone, but the second.
+    let thin = "$OPEN;saw_a 0;pulse_a 1;width_a .25"
+    assert heard(thin, 45, 440.0) < 0.02 * heard(thin, 45, 110.0) && heard(thin, 45, 220.0) > 0.6 * heard(thin, 45, 110.0)
+}
+
+test "sync ties the first oscillator to the second one, without a loud alias" {
+    // Seven semitones over the second: only the tied one repeats at the pitch of the second.
+    for (sync, tied) in [(0u32, false), (1, true)] { assert (heard("$OPEN;freq_a 7;sync $sync", 69, 440.0) > 0.01) == tied }
+    let b = dry("$OPEN;freq_a 7;sync 1")
+    let e = engine(48000.0)
+    e.midi(b, on(93))
+    let xs = hear(mut e, b, 24000)
+    let there = tone(xs[4800..24000], 1760.0)
+    for hz in [640.0f32, 1330.0, 2600.0, 4400.0] { assert tone(xs[4800..24000], hz) < there * 0.02 }
+}
+
+test "poly-mod: the second oscillator and the envelope move the pitch, the width and the filter of the first" {
+    let plain = heard("$OPEN;mix_b 0", 69, 440.0)
+    // At the speed of sound, the tone itself gives way to many others, and all of them are higher: the
+    // pitch follows the push in octaves, so it goes up further than down.
+    let ring = "$OPEN;poly_osc .5;poly_freq 1;freq_b 7;saw_b 0;tri_b 1"
+    assert heard(ring, 69, 440.0) < 0.05 * plain
+    let square = "$OPEN;saw_a 0;pulse_a 1;poly_osc .7;freq_b 7;saw_b 0;tri_b 1"
+    assert heard("$square;poly_width 1", 69, 1100.0) > 10.0 * heard("$square;poly_width 0", 69, 1100.0)
+    assert heard("$OPEN;cutoff 700;poly_osc .7;poly_filter 1;freq_b 7;saw_b 0;tri_b 1", 69, 1100.0) > 10.0 * heard("$OPEN;cutoff 700;freq_b 7", 69, 1100.0)
+    // The envelope at its full height lifts the pitch by an octave at .447, because the knob is finer below.
+    assert heard("$OPEN;poly_env .4472;poly_freq 1;f_attack .001;f_sustain 1", 57, 440.0) > 0.01
+}
+
+test "both filters fall by 24 decibels for each octave, and their corner is where the knob says" {
+    for rev in [0u32, 1] {
+        let quiet = "rev $rev;mix_a .2;amount 0;res 0;sustain 1"
+        let flat = heard("$quiet;cutoff 20000", 57, 220.0)
+        // Four equal poles are 12 decibels down at the corner.
+        assert (20.0 * std.f32.log10(heard("$quiet;cutoff 220", 57, 220.0) / flat) + 12.04).abs() < 0.7
+        let fall = 20.0 * std.f32.log10(heard("$quiet;cutoff 27.5", 57, 220.0) / heard("$quiet;cutoff 27.5", 45, 110.0))
+        assert (fall + 23.3).abs() < 1.5
+    }
+}
+test "at full resonance both filters whistle at their corner, and follow the keys by half or whole" {
+    for rev in [0u32, 1] {
+        for (keys, hz) in [(0u32, 440.0f32), (1, 622.25), (2, 880.0)] {
+            let b = dry("rev $rev;mix_a 0;res 1;amount 0;cutoff 440;sustain 1;keys $keys")
+            let e = engine(48000.0)
+            e.midi(b, on(72))
+            let _ = hear(mut e, b, 48000)
+            let (at, much) = peak_near(hear(mut e, b, 48000), hz)
+            assert much > 0.02 && at > hz * 0.85 && at < hz * 1.02
+        }
+    }
+}
+test "the first filter bends a loud sound more than the later one" {
+    let text = "mix_a 1;saw_a 0;pulse_a 1;cutoff 500;res 0;amount 0;sustain 1"
+    let one = heard("$text;rev 0", 57, 660.0) / heard("$text;rev 0", 57, 220.0)
+    let two = heard("$text;rev 1", 57, 660.0) / heard("$text;rev 1", 57, 220.0)
+    assert (one / two - 1.0).abs() > 0.05
+}
+
+test "the wheel lets the LFO and the noise move what is lit" {
+    for text in ["wheel_freq_a 1;wheel_freq_b 0", "wheel_freq_a 0;wheel_width_a 1;saw_a 0;pulse_a 1", "wheel_freq_a 0;wheel_filter 1;cutoff 500", "wheel_freq_a 1;wheel_mix 1"] {
+        let b = dry("$OPEN;$text")
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let _ = hear(mut e, b, 4800)
+        let still = tone(hear(mut e, b, 24000), 440.0)
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        let _ = hear(mut e, b, 2400)
+        assert (tone(hear(mut e, b, 24000), 440.0) / still - 1.0).abs() > 0.05
+    }
+    // With nothing lit, the wheel does nothing.
+    let b = dry("$OPEN;wheel_freq_a 0;wheel_freq_b 0")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let _ = hear(mut e, b, 4800)
+    let still = tone(hear(mut e, b, 24000), 440.0)
+    e.midi(b, kit.midi(0xB0, 1, 127))
+    assert (tone(hear(mut e, b, 24000), 440.0) / still - 1.0).abs() < 0.001
+}
+
+test "old voices are not alike, new ones are" {
+    for (vintage, alike) in [(0u32, true), (1, false)] {
+        let pitches: Vec<f32> = []
+        let b = dry("$OPEN;vintage $vintage;release .002")
+        let e = engine(48000.0)
+        for _ in 0..3u32 {
+            // Each note takes the voice that has rested longest.
+            e.midi(b, on(69))
+            let _ = hear(mut e, b, 4800)
+            pitches.push(peak_near(hear(mut e, b, 48000), 440.0).0)
+            e.midi(b, off(69))
+            let _ = hear(mut e, b, 24000)
+        }
+        let apart = (pitches[0] - pitches[1]).abs() + (pitches[1] - pitches[2]).abs()
+        assert (apart < 0.01) == alike
+    }
+}
+
+test "without the release switch a sound ends with its key, and unison puts all voices on one" {
+    for (lit, rings) in [(1u32, true), (0, false)] {
+        let b = dry("$OPEN;release 3;release_on $lit")
+        let e = engine(48000.0)
+        e.midi(b, on(60))
+        let _ = hear(mut e, b, 9600)
+        e.midi(b, off(60))
+        let _ = hear(mut e, b, 4800)
+        assert (loudest(hear(mut e, b, 2400)) > 0.01) == rings
+    }
+    let b = dry("$OPEN;unison 1")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, 480)
+    assert e.sounding() == 8
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+test "the audio thread never allocates" {
+    let b = board()
+    kit.load_text(b, "arp_mode 3;arp_rate 20;sync 1;poly_osc .5;poly_freq 1", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(CUTOFF, n.to_f32() / 60.0)
+        if n == 30 { b.set_param(ARP_MODE, 0.0); b.set_param(UNISON, 1.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+test "every factory sound names real controls, and is as loud as the others" {
+    let table = model()
+    for i in 0..FACTORY.len() {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } }
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 120000)
+        assert loudest(xs) > 0.08 && loudest(xs) < 0.99
+    }
+}
+
+pub fn bench_poly_mod(mut t: std.perf.Bencher) -> u64 {
+    let b = board()
+    kit.load_text(b, "sync 1;poly_osc .5;poly_freq 1;poly_filter 1;pulse_a 1;lfo_amount .5;wheel_filter 1;wheel_mix .5;noise .3", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

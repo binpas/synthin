@@ -1,0 +1,110 @@
+/// Where everything is on the panel of sibyl. The black part is that of the Prophet-5; a small plate in the
+/// wood under it holds what that one never had.
+namespace sibyl
+
+pub const SIZE: (f32, f32) = (1600.0, 684.0)
+/// The black panel starts here; places on it count from its corner.
+priv const LEFT: f32 = 26.0
+priv const TOP: f32 = 24.0
+priv const WIDE: f32 = 1548.0
+priv const HIGH: f32 = 326.0
+/// The three rows of frames, and where knobs and buttons are in each.
+priv const ROWS: [f32; 3] = [14.0, 116.0, 218.0]
+priv const ROW_H: f32 = 94.0
+priv const KNOB_Y: f32 = 44.0
+priv const PLATE_Y: f32 = 362.0
+priv const PROGRAMS_X: f32 = 862.0
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 684.0, keys: kit.Keybed { x: 186.0, y: 484.0, w: 1384.0, foot: 648.0, black: 106.0, rear: 0xDADADA, front: 0xFAFAF8 }
+    glass: kit.Spot { x: 1284.0, y: 33.0, w: 246.0, h: 94.0 }, dot: 1.42, light: 0xFF5A45
+    ribbon: kit.Spot { x: 60.0, y: 512.0, w: 28.0, h: 106.0 }, upright: true, wheel: .Some(kit.Spot { x: 116.0, y: 512.0, w: 28.0, h: 106.0 })
+    lamps: [kit.Spot { x: 520.0, y: 262.0, w: 350.0, h: 60.0 }, kit.Spot { x: 870.0, y: 262.0, w: 370.0, h: 60.0 }, kit.Spot { x: 48.0, y: 500.0, w: 110.0, h: 130.0 }]
+    store: kit.Spot { x: 594.0, y: 272.0, w: 28.0, h: 32.0 }, memory: kit.Spot { x: 532.0, y: 272.0, w: 28.0, h: 32.0 }
+    push: kit.Spot { x: 656.0, y: 272.0, w: 28.0, h: 32.0 }, off: kit.Spot { x: 1512.0, y: 272.0, w: 28.0, h: 32.0 }
+    mark: 0xFF5A45
+}
+
+/// Knobs with a black top, knobs with a silver one, buttons with a lamp, and buttons for three choices.
+@derive(Copy, Eq) enum Make { Knob, Silver, Button }
+struct Part { id: u64, x: f32, row: u64, make: Make, name: str }
+fn knob(id: u64, x: f32, row: u64, name: str) -> Part { Part { id, x, row, make: .Knob, name: name.clone() } }
+fn button(id: u64, x: f32, row: u64, name: str) -> Part { Part { id, x, row, make: .Button, name: name.clone() } }
+fn parts() -> Vec<Part> { [
+    knob(POLY_ENV, 50.0, 0, "FILT ENV"), knob(POLY_OSC, 124.0, 0, "OSC B"), button(POLY_FREQ, 190.0, 0, "FREQ A"), button(POLY_WIDTH, 234.0, 0, "PW A"), button(POLY_FILTER, 278.0, 0, "FILTER")
+    knob(LFO_AMOUNT, 50.0, 1, "INITIAL AMOUNT"), knob(LFO_RATE, 124.0, 1, "FREQUENCY"), button(LFO_SAW, 190.0, 1, ""), button(LFO_TRI, 234.0, 1, ""), button(LFO_SQUARE, 278.0, 1, "")
+    knob(WHEEL_MIX, 50.0, 2, "SOURCE MIX"), button(WHEEL_FREQ_A, 112.0, 2, "FREQ A"), button(WHEEL_FREQ_B, 153.5, 2, "FREQ B"), button(WHEEL_WIDTH_A, 195.0, 2, "PW A"), button(WHEEL_WIDTH_B, 236.5, 2, "PW B"), button(WHEEL_FILTER, 278.0, 2, "FILTER")
+    knob(FREQ_A, 370.0, 0, "FREQUENCY"), button(SAW_A, 434.0, 0, ""), button(PULSE_A, 478.0, 0, ""), knob(WIDTH_A, 542.0, 0, "PULSE WIDTH"), button(SYNC, 606.0, 0, "SYNC")
+    knob(FREQ_B, 370.0, 1, "FREQUENCY"), knob(FINE_B, 444.0, 1, "FINE"), button(SAW_B, 508.0, 1, ""), button(TRI_B, 550.0, 1, ""), button(PULSE_B, 592.0, 1, ""), knob(WIDTH_B, 656.0, 1, "PULSE WIDTH"), button(LOW_B, 718.0, 1, "LO FREQ"), button(KEYS_B, 766.0, 1, "KEYBOARD")
+    knob(MIX_A, 692.0, 0, "OSC A"), knob(MIX_B, 764.0, 0, "OSC B"), knob(NOISE, 836.0, 0, "NOISE"), knob(VINTAGE, 848.0, 1, "VINTAGE")
+    knob(GLIDE, 370.0, 2, "GLIDE RATE"), button(UNISON, 440.0, 2, "UNISON")
+    button(REV, 934.0, 0, "REV"), knob(CUTOFF, 994.0, 0, "CUTOFF"), knob(RES, 1064.0, 0, "RESONANCE"), knob(AMOUNT, 1134.0, 0, "ENV AMOUNT")
+    knob(F_ATTACK, 948.0, 1, "ATTACK"), knob(F_DECAY, 1024.0, 1, "DECAY"), knob(F_SUSTAIN, 1100.0, 1, "SUSTAIN"), knob(F_RELEASE, 1176.0, 1, "RELEASE")
+    knob(ATTACK, 1274.0, 1, "ATTACK"), knob(DECAY, 1350.0, 1, "DECAY"), knob(SUSTAIN, 1426.0, 1, "SUSTAIN"), knob(RELEASE, 1502.0, 1, "RELEASE")
+    button(RELEASE_ON, 1262.0, 2, "RELEASE"), Part { id: TUNE, x: 1338.0, row: 2, make: .Silver, name: "MASTER TUNE" }, Part { id: VOLUME, x: 1424.0, row: 2, make: .Silver, name: "VOLUME" },
+] }
+/// The names on the panel: `(from, row, wide, rows, title)`.
+priv const FRAMES: [(f32, u64, f32, u64, str); 9] = [
+    (12.0, 0, 294.0, 1, "POLY-MOD"), (12.0, 1, 294.0, 1, "LFO"), (12.0, 2, 294.0, 1, "WHEEL-MOD"), (334.0, 0, 300.0, 1, "OSCILLATOR A"), (334.0, 1, 462.0, 1, "OSCILLATOR B")
+    (652.0, 0, 224.0, 1, "MIXER"), (906.0, 0, 316.0, 2, "FILTER"), (490.0, 2, 732.0, 1, "PROGRAMMER"), (1236.0, 1, 300.0, 1, "AMPLIFIER"),
+]
+fn part_y(row: u64) -> f32 { TOP + ROWS[row] + KNOB_Y }
+/// The buttons that choose a bank, and one of its eight programs.
+fn bank_button() -> kit.Spot { kit.Spot { x: LEFT + 690.0, y: 272.0, w: 28.0, h: 32.0 } }
+fn program_button(i: u64) -> kit.Spot { kit.Spot { x: LEFT + PROGRAMS_X + i.to_f32() * 43.0, y: 272.0, w: 28.0, h: 32.0 } }
+priv const BANKS: u64 = 5
+
+/// The small controls on the plate in the wood, by group.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "KEYS", parts: [(HOLD, "HOLD"), (BEND, "BEND"), (SPREAD, "SPREAD"), (MPE, "MPE")] }
+    kit.Group { title: "ARPEGGIO", parts: [(ARP_MODE, "MODE"), (ARP_RANGE, "OCTAVES"), (ARP_RATE, "RATE")] }
+    kit.Group { title: "HANDS", parts: [(VEL_FILTER, "VEL VCF"), (VEL_LEVEL, "VEL VCA"), (TOUCH_FILTER, "TCH VCF"), (TOUCH_LFO, "TCH LFO")] }
+    kit.Group { title: "CHORUS", parts: [(CHORUS, "KIND"), (CHORUS_SPEED, "SPEED"), (CHORUS_DEPTH, "DEPTH"), (DRIVE, "DRIVE")] }
+    kit.Group { title: "SPACE", parts: [(DELAY_TIME, "DELAY"), (DELAY_FEED, "FEED"), (DELAY_MIX, "ECHO"), (REVERB_TIME, "SPACE"), (REVERB_DAMP, "DAMP"), (REVERB_MIX, "REVERB")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 34.0, y: PLATE_Y, light: 0xFF4A38, ink: 0xFFC8BC }
+
+pub struct Face {
+    parts: Vec<Part>
+    /// The bank that waits for its program, and what played when it was chosen.
+    priv bank: u64 = 0, priv asked: Option<u32> = .None
+}
+pub fn Face.new(b: kit.Board) -> Face { Face { parts: parts() } }
+/// The program that plays, counted from zero. Sounds of the player have none.
+fn program(b: kit.Board) -> Option<u64> { let i = b.word(.PresetIndex).to_u64(); if i < std.num.min(BANKS * 8, b.model.factory.len()) && b.name() == b.model.factory[i].name { .Some(i) } else { .None } }
+fn Face.waits(f: Face, b: kit.Board) -> bool { f.asked == .Some(b.word(.PresetSerial)) }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for p in f.parts {
+            let (w, h) = if p.make == .Button { (17.0f32, 22.0f32) } else { (30.0f32, 30.0f32) }
+            out.push(kit.Control { id: p.id, look: .Knob, x: LEFT + p.x - w, y: part_y(p.row) - h, w: w * 2.0, h: h * 2.0 })
+        }
+        // Off, half or full: three places under each other.
+        out.push(kit.Control { id: KEYS, look: .Choice, x: LEFT + 1177.0, y: part_y(0) - 24.0, w: 38.0, h: 48.0, slot: 0.0, long: 16.0 })
+        kit.place_small(b, groups(), SMALL, mut out)
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        if bank_button().has(x, y) {
+            f.bank = ((if f.waits(b) { f.bank } else { (program(b) ?? 0) / 8 }) + 1) % BANKS
+            f.asked = .Some(b.word(.PresetSerial))
+            return .Done
+        }
+        for i in 0..8u64 {
+            if !program_button(i).has(x, y) { continue }
+            kit.load_factory(b, (if f.waits(b) { f.bank } else { (program(b) ?? 0) / 8 }) * 8 + i)
+            f.asked = .None
+            return .Done
+        }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls, f.parts) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot, f.parts) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {}
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time, if f.waits(b) { .Some(f.bank) } else { .None }) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

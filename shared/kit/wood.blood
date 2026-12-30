@@ -1,0 +1,73 @@
+/// What an old instrument is made of.
+namespace kit
+
+/// Walnut: long fibres, some lighter and some darker, that bend a little.
+pub fn Canvas.wood(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, seed: u32, light: f32) {
+    let box = c.area(x, y, w, h)
+    for py in box.y..box.y + box.h {
+        for px in box.x..box.x + box.w {
+            let u = px.to_f32() / c.scale
+            let v = py.to_f32() / c.scale
+            // Slow waves push the fibres up and down; far apart points of a fibre look alike.
+            let wave = v + 3.0 * (u * 0.006 + seed.to_f32()).sin() + 16.0 * grain(u * 0.0035, v * 0.03, seed + 3)
+            let ring = grain(u * 0.004, wave * 0.22, seed + 5)
+            let fibre = grain(u * 0.045, wave * 1.9, seed) * 0.6 + grain(u * 0.3, wave * 3.1, seed + 9) * 0.4
+            let tone = std.f32.clamp(0.18 + 0.52 * ring + 0.36 * (fibre - 0.5) + light, 0.0, 1.0)
+            c.px[py * c.w + px] = between(0x4A2812, 0xB4733C, tone)
+        }
+    }
+}
+/// Soft noise between 0 and 1.
+pub fn grain(x: f32, y: f32, seed: u32) -> f32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let (tx, ty) = (x - fx, y - fy)
+    let a = spot(fx, fy, seed)
+    let b = spot(fx + 1.0, fy, seed)
+    let d = spot(fx, fy + 1.0, seed)
+    let e = spot(fx + 1.0, fy + 1.0, seed)
+    let sx = tx * tx * (3.0 - 2.0 * tx)
+    let sy = ty * ty * (3.0 - 2.0 * ty)
+    (a + (b - a) * sx) * (1.0 - sy) + (d + (e - d) * sx) * sy
+}
+@overflow(wrap) fn spot(x: f32, y: f32, seed: u32) -> f32 {
+    let h = (x + 4096.0).to_u32() * 374761393 + (y + 4096.0).to_u32() * 668265263 + seed * 1274126177
+    let k = (h ^ (h >> 13)) * 1103515245
+    ((k ^ (k >> 16)) & 0xFFFF).to_f32() / 65535.0
+}
+
+/// The angle of a knob from its position: seconds of a clock, as sine and cosine.
+@inline pub fn aim(at: f32) -> (f32, f32) { ((0.625 + at * 0.75) * std.f32.TAU).sin_cos() }
+
+/// A knob: a black skirt with a grip and a white line that points. A cap of metal covers the part `cap` of it.
+pub fn Canvas.knob(mut c: Canvas, x: f32, y: f32, r: f32, at: f32, pointer: bool, cap: f32, hot: bool) {
+    let (s, o) = aim(at)
+    c.shadow(Plate { x: x - r, y: y - r + r * 0.35, w: r * 2.0, h: r * 2.0, r }, r * 0.45, 0.9)
+    c.plate(Plate { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, r }, 0x3A3A3D, 0x0B0B0C, 1.0)
+    c.plate(Plate { x: x - r + 1.6, y: y - r + 1.6, w: r * 2.0 - 3.2, h: r * 2.0 - 3.2, r: r - 1.6 }, 0x232325, 0x111112, 1.0)
+    // The grip.
+    for i in 0..24u64 { let (a, b) = ((i.to_f32() / 24.0) * std.f32.TAU).sin_cos(); c.line(x + a * r * 0.74, y - b * r * 0.74, x + a * r * 0.92, y - b * r * 0.92, 1.0, 0x39393C, 0.8) }
+    if pointer { c.line(x, y, x + s * r * 1.12, y - o * r * 1.12, r * 0.42, 0x1B1B1D, 1.0); c.line(x + s * r * 0.5, y - o * r * 0.5, x + s * r * 1.16, y - o * r * 1.16, 2.0, 0xFFFFFF, 1.0) }
+    else { c.line(x + s * r * 0.6, y - o * r * 0.6, x + s * r * 0.97, y - o * r * 0.97, 2.2, 0xFFFFFF, 1.0) }
+    if cap > 0.0 { c.metal(x, y, r * cap, hot) }
+}
+/// Metal that was turned on a lathe: light comes back in two opposite fans.
+pub fn Canvas.metal(mut c: Canvas, x: f32, y: f32, r: f32, hot: bool) {
+    c.disc(x, y, r + 0.8, 0x050505, 1.0)
+    let box = c.area(x - r, y - r, r * 2.0, r * 2.0)
+    for py in box.y..box.y + box.h {
+        for px in box.x..box.x + box.w {
+            let dx = (px.to_f32() + 0.5) / c.scale - x
+            let dy = (py.to_f32() + 0.5) / c.scale - y
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let inside = std.f32.clamp((r - far) * c.scale + 0.5, 0.0, 1.0)
+            if inside <= 0.0 { continue }
+            // The cosine of twice the angle to the light, without the angle itself.
+            let q = if far > 0.01 { ((dx * 0.5 - dy * 0.866) * (dx * 0.5 - dy * 0.866) * 2.0 / (far * far) - 1.0) } else { 0.0 }
+            let ring = grain(far * 2.4, 0.0, 3) - 0.5
+            let edge = std.f32.clamp((far / r - 0.86) * 5.0, 0.0, 1.0)
+            let tone = std.f32.clamp(0.52 + 0.34 * q * q * q + 0.10 * ring - 0.20 * edge * (dy / r) + (if hot { 0.14 } else { 0.0 }), 0.0, 1.0)
+            let i = py * c.w + px
+            c.px[i] = between(c.px[i], between(0x5B5B5E, 0xFFFFFF, tone), inside)
+        }
+    }
+}

@@ -1,0 +1,245 @@
+/// How sibyl looks: a black panel with white frames in a case of walnut, plain black knobs, and little
+/// buttons with a red lamp in each.
+namespace sibyl
+
+priv const PRINT: u32 = 0xF2F1EC
+priv const RED: u32 = 0xD8261C
+priv const GREY: u32 = 0xA9ADB3
+
+fn label(size: f32) -> kit.Type { kit.Type { size, ink: PRINT, align: .Middle, bold: true, track: 0.05 } }
+
+/// A button of black or grey plastic with its lamp near the upper edge.
+fn draw_button(mut c: kit.Canvas, x: f32, y: f32, ink: u32, hot: bool) {
+    c.plate(kit.Plate { x: x - 15.5, y: y - 17.5, w: 31.0, h: 35.0, r: 2.5 }, 0x030303, 0x343437, 1.0)
+    let face = if hot { kit.between(ink, 0xFFFFFF, 0.14) } else { ink }
+    c.plate(kit.Plate { x: x - 14.0, y: y - 16.0, w: 28.0, h: 32.0, r: 2.0 }, kit.between(face, 0xFFFFFF, 0.10), kit.between(face, 0x000000, 0.25), 1.0)
+    // The lower part leans toward the finger.
+    c.plate(kit.Plate { x: x - 12.5, y: y - 1.0, w: 25.0, h: 15.0, r: 1.5 }, kit.between(face, 0xFFFFFF, 0.18), kit.between(face, 0x000000, 0.10), 1.0)
+}
+fn draw_lamp(mut c: kit.Canvas, x: f32, y: f32, on: bool) {
+    c.disc(x, y, 3.5, 0x1C0504, 1.0)
+    c.disc(x, y, 2.7, if on { 0xFF3A2E } else { 0x5A1410 }, 1.0)
+    if on { c.disc(x - 0.5, y - 0.6, 1.1, 0xFFD8D0, 1.0); c.glow(x, y, x, y, 10.0, 0xFF2818, 0.95) }
+}
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool, parts: [Part]) {
+    let (x, y) = (k.x + k.w * 0.5, k.y + k.h * 0.5)
+    for p in parts {
+        if p.id != k.id { continue }
+        match p.make {
+            .Knob => c.knob(x, y, 17.5, at, false, 0.0, hot)
+            .Silver => c.knob(x, y, 17.5, at, false, 0.66, hot)
+            .Button => {
+                draw_button(mut c, x, y, 0x1C1C1E, hot)
+                // The two filters have a lamp each.
+                if k.id == REV { draw_lamp(mut c, x - 6.0, y - 9.0, at < 0.5); draw_lamp(mut c, x + 6.0, y - 9.0, at > 0.5) } else { draw_lamp(mut c, x, y - 9.0, at > 0.5) }
+            }
+        }
+        return
+    }
+    if k.id == KEYS {
+        let now = std.f32.round(at * 2.0).to_u64()
+        for i in 0..3u64 {
+            let line = k.y + (i.to_f32() + 0.5) * k.long
+            draw_lamp(mut c, k.x + 7.0, line, i == now)
+            c.print(k.x + 14.0, line + 3.0, b.spec(KEYS).choice(i), kit.Type { size: 8.0, ink: if hot || i == now { 0xFFFFFF } else { PRINT }, a: if i == now { 1.0 } else { 0.6 }, bold: true })
+        }
+        return
+    }
+    kit.draw_small(mut c, b, k, at, hot, SMALL)
+}
+
+/// The segments of the figures: upper, upper right, lower right, lower, lower left, upper left, middle.
+/// After the nine come nothing and a dash.
+priv const FIGURES: [u8; 12] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x00, 0x40]
+priv const DARK: u64 = 10
+priv const DASH: u64 = 11
+/// Draws a figure with its upper left corner at (x, y).
+fn draw_figure(mut c: kit.Canvas, x: f32, y: f32, n: u64) {
+    let ends: [(f32, f32, f32, f32); 7] = [(0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 1.0, 1.0), (1.0, 1.0, 1.0, 2.0), (0.0, 2.0, 1.0, 2.0), (0.0, 1.0, 0.0, 2.0), (0.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0)]
+    for i in 0..7u64 {
+        let e = ends[i]
+        // The figures lean a little, and their segments do not touch.
+        let (dx, dy) = ((e.2 - e.0) * 1.8, (e.3 - e.1) * 1.8)
+        let (x0, y0, x1, y1) = (x + e.0 * 13.0 + (2.0 - e.1) * 1.2 + dx, y + e.1 * 12.0 + dy, x + e.2 * 13.0 + (2.0 - e.3) * 1.2 - dx, y + e.3 * 12.0 - dy)
+        let on = (FIGURES[n] >> i.to_u8()) & 1 == 1
+        c.line(x0, y0, x1, y1, 2.6, if on { 0xFF3B30 } else { 0x300E0B }, 1.0)
+        if on { c.glow(x0, y0, x1, y1, 6.0, 0xFF2010, 0.5) }
+    }
+}
+/// Where the lamp of a button is.
+fn lamp_of(s: kit.Spot) -> (f32, f32) { (s.x + 14.0, s.y + 7.0) }
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32, asked: Option<u64>) {
+    let now = program(b)
+    // Bank and program of a sound of the synth. One of the player has neither.
+    let (one, two) = if asked is .Some(bank) { (bank + 1, if (time * 3.0).fract() < 0.5 { DARK } else { 8 }) } else if now is .Some(i) { (i / 8 + 1, i % 8 + 1) } else { (DASH, DASH) }
+    draw_figure(mut c, LEFT + 766.0, 276.0, one)
+    draw_figure(mut c, LEFT + 792.0, 276.0, two)
+    let (px, py) = lamp_of(PLACES.push)
+    draw_lamp(mut c, px, py, kit.push_lamp(b, time))
+    let (bx, by) = lamp_of(bank_button())
+    draw_lamp(mut c, bx, by, asked is .Some(_))
+    for i in 0..8u64 { let (x, y) = lamp_of(program_button(i)); draw_lamp(mut c, x, y, asked is .None && now is .Some(n) && n % 8 == i) }
+    draw_wheel(mut c, PLACES.ribbon, 0.5 + b.level(.Bend) * 0.5)
+    if PLACES.wheel is .Some(w) { draw_wheel(mut c, w, b.level(.Wheel)) }
+}
+/// A black wheel with a dent for the finger.
+fn draw_wheel(mut c: kit.Canvas, s: kit.Spot, at: f32) {
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 3.0 }, 0x020202, 0x0A0A0A, 1.0)
+    let rows = ((s.h - 6.0) * c.scale).to_u64()
+    for i in 0..rows {
+        let u = i.to_f32() / std.f32.max(rows.to_f32(), 1.0) * 2.0 - 1.0
+        c.rect(s.x + 4.0, s.y + 3.0 + i.to_f32() / c.scale, s.w - 8.0, 1.0 / c.scale, kit.between(0x55555A, 0x0C0C0D, std.f32.clamp(u * u * 0.9 + u * 0.35 + 0.05, 0.0, 1.0)), 1.0)
+    }
+    let turn = at * 2.0 - 1.0
+    let y = s.y + s.h * 0.5 - (turn * 1.1).sin() * (s.h * 0.5 - 10.0)
+    c.plate(kit.Plate { x: s.x + 5.0, y: y - 9.0, w: s.w - 10.0, h: 18.0, r: 7.0 }, 0x070708, 0x4A4A4F, 1.0)
+    c.rect(s.x + 6.0, y - 0.8, s.w - 12.0, 1.6, PRINT, 0.75)
+}
+
+/// The picture on the display that belongs to a control.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let t = kit.trace(1.0)
+    match id {
+        FREQ_A | SAW_A | PULSE_A | WIDTH_A | SYNC | MIX_A => graph_wave(mut s.beam, t, b, SAW_A, 9999, PULSE_A, b.param(WIDTH_A), b.param(SYNC) > 0.5)
+        FREQ_B | FINE_B | SAW_B | TRI_B | PULSE_B | WIDTH_B | MIX_B | LOW_B | KEYS_B => graph_wave(mut s.beam, t, b, SAW_B, TRI_B, PULSE_B, b.param(WIDTH_B), false)
+        LFO_RATE | LFO_SAW | LFO_TRI | LFO_SQUARE | LFO_AMOUNT => graph_wave(mut s.beam, t, b, LFO_SAW, LFO_TRI, LFO_SQUARE, 0.5, false)
+        REV | CUTOFF | RES | KEYS => graph_filter(mut s.beam, t, b)
+        F_ATTACK | F_DECAY | F_SUSTAIN | F_RELEASE | AMOUNT | POLY_ENV => graph_envelope(mut s.beam, t, b, F_ATTACK)
+        ATTACK | DECAY | SUSTAIN | RELEASE | RELEASE_ON => graph_envelope(mut s.beam, t, b, ATTACK)
+        _ => { return false }
+    }
+    true
+}
+fn shines(b: kit.Board, id: u64) -> bool { id < CONTROL_COUNT && b.param(id) > 0.5 }
+/// The sum of the waves that are lit. A tied oscillator starts again before it is done.
+fn graph_wave(mut c: kit.Canvas, line: kit.Trail, b: kit.Board, saw: u64, tri: u64, pulse: u64, width: f32, tied: bool) {
+    let t = line
+    let g = kit.PLOT
+    let count = (if shines(b, saw) { 1.0f32 } else { 0.0 }) + (if shines(b, tri) { 1.0 } else { 0.0 }) + (if shines(b, pulse) { 1.0 } else { 0.0 })
+    for i in 0..160u64 {
+        let u = (i.to_f32() / 159.0 * 3.0 + 0.0001).fract()
+        let ph = if tied { (u * 1.6).fract() } else { u }
+        let y: f32 = 0.0
+        if shines(b, saw) { y += if saw == LFO_SAW { 1.0 - ph * 2.0 } else { ph * 2.0 - 1.0 } }
+        if shines(b, tri) { y += 1.0 - (ph * 4.0 - 2.0).abs() }
+        if shines(b, pulse) { y += if ph < width { 1.0 } else { -1.0 } }
+        t.to(mut c, g.x + g.w * i.to_f32() / 159.0, g.y + g.h * (0.5 - 0.42 * y / std.f32.max(count, 1.0)))
+    }
+}
+fn graph_filter(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let low = b.plain(CUTOFF)
+    let back = std.f32.min(b.param(RES) * 4.6, 3.95)
+    for i in 0..107u64 {
+        let w = 20.0 * kit.pow2(i.to_f32() / 106.0 * 9.97) / low
+        // (1 + jw) to the power of four, and the feedback.
+        let (r2, i2) = (1.0 - w * w, 2.0 * w)
+        let (r4, i4) = (r2 * r2 - i2 * i2 + back, 2.0 * r2 * i2)
+        let db = -10.0 * std.f32.log10(r4 * r4 + i4 * i4)
+        t.to(mut c, g.x + g.w * i.to_f32() / 106.0, g.y + g.h * (1.0 - std.f32.clamp((db + 42.0) / 66.0, 0.0, 1.0)))
+    }
+}
+fn graph_envelope(mut c: kit.Canvas, line: kit.Trail, b: kit.Board, first: u64) {
+    let t = line
+    let g = kit.PLOT
+    let unit = g.w / 3.35
+    let foot = g.y + g.h
+    let rise = (0.06 + 0.94 * b.param(first)) * unit
+    let fall = (0.06 + 0.94 * b.param(first + 1)) * unit
+    let hold = foot + (g.y - foot) * b.param(first + 2)
+    t.to(mut c, g.x, foot)
+    t.to(mut c, g.x + rise, g.y)
+    kit.curve(mut t, mut c, g.x + rise, g.y, fall, hold)
+    t.to(mut c, g.x + rise + fall + 0.35 * unit, hold)
+    kit.curve(mut t, mut c, g.x + rise + fall + 0.35 * unit, hold, if b.param(RELEASE_ON) > 0.5 { (0.06 + 0.94 * b.param(first + 3)) * unit } else { 0.04 * unit }, foot)
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control], parts: [Part]) {
+    c.wood(0.0, 0.0, SIZE.0, SIZE.1, 6, 0.06)
+    c.fade(0.0, 0.0, 1600.0, 5.0, 0xFFFFFF, 0.22, 0.0)
+    c.fade(0.0, 16.0, 1600.0, 8.0, 0x000000, 0.0, 0.45)
+    c.fade(0.0, TOP + HIGH, 1600.0, 14.0, 0x000000, 0.55, 0.0)
+    c.fade(0.0, 462.0, 1600.0, 12.0, 0x000000, 0.0, 0.5)
+    c.fade(0.0, 656.0, 1600.0, 28.0, 0x000000, 0.0, 0.35)
+    for x in [20.0f32, 1578.0] { c.rect(x, 0.0, 1.6, 684.0, 0x1E0E05, 0.55) }
+    c.plate(kit.Plate { x: LEFT, y: TOP, w: WIDE, h: HIGH, r: 2.0 }, 0x232325, 0x161617, 1.0)
+    c.sheen(LEFT + 520.0, TOP + 40.0, 800.0, 140.0, 0x2B2B2E, 0.8)
+
+    c.rect(LEFT + 319.0, TOP + 12.0, 1.6, HIGH - 24.0, PRINT, 0.95)
+    for f in FRAMES { frame(mut c, LEFT + f.0, TOP + ROWS[f.1], f.2, ROW_H + (f.3 - 1).to_f32() * 102.0, f.4) }
+    for p in parts { print_part(mut c, b, p) }
+    // Lines with a name in the middle, for several controls together.
+    for (from, to, row, word) in [(172.0f32, 296.0f32, 0u64, "DESTINATION"), (172.0, 296.0, 1, "SHAPE"), (94.0, 296.0, 2, "DESTINATION"), (418.0, 494.0, 0, "SHAPE"), (492.0, 608.0, 1, "SHAPE")] { brace(mut c, LEFT + from, LEFT + to, TOP + ROWS[row] + 86.0, word) }
+    c.print(LEFT + 26.0, part_y(2) + 27.0, "LFO", label(7.6))
+    c.print(LEFT + 80.0, part_y(2) + 27.0, "NOISE", label(7.6))
+    c.print(LEFT + 1195.0, part_y(0) + 39.0, "KEYBOARD", label(8.0))
+    for (x, y, word) in [(-6.0f32, -23.0f32, "1/2"), (8.0, -23.0, "3")] { c.print(LEFT + 934.0 + x, part_y(0) + y, word, label(8.0)) }
+    for (id, kind) in [(LFO_SAW, 1u64), (LFO_TRI, 2), (LFO_SQUARE, 3), (SAW_A, 0), (PULSE_A, 3), (SAW_B, 0), (TRI_B, 2), (PULSE_B, 3)] { for p in parts { if p.id == id { icon(mut c, LEFT + p.x, part_y(p.row) - 26.0, kind) } } }
+
+    // The programmer.
+    for (s, word, ink) in [(PLACES.memory, "PRESET", 0x1C1C1Eu32), (PLACES.store, "RECORD", RED), (PLACES.push, "PUSH 2", GREY), (bank_button(), "BANK", GREY), (PLACES.off, "ALL OFF", GREY)] { draw_button(mut c, s.x + 14.0, s.y + 16.0, ink, false); c.print(s.x + 14.0, s.y + 48.0, word, label(8.0)) }
+    draw_lamp(mut c, PLACES.memory.x + 14.0, PLACES.memory.y + 7.0, true)
+    for i in 0..8u64 { let s = program_button(i); draw_button(mut c, s.x + 14.0, s.y + 16.0, GREY, false); c.print(s.x + 14.0, s.y + 44.0, "${i + 1}", label(8.4)) }
+    brace(mut c, LEFT + PROGRAMS_X, LEFT + PROGRAMS_X + 329.0, TOP + ROWS[2] + 87.0, "PROGRAM SELECT")
+    c.plate(kit.Plate { x: LEFT + 746.0, y: 266.0, w: 82.0, h: 44.0, r: 2.0 }, 0x060303, 0x120706, 1.0)
+    c.print(LEFT + 773.0, 320.0, "BANK", label(8.0))
+    c.print(LEFT + 803.0, 320.0, "PRGM", label(8.0))
+
+    let g = PLACES.glass
+    c.plate(kit.Plate { x: g.x - 5.0, y: g.y - 5.0, w: g.w + 10.0, h: g.h + 10.0, r: 4.0 }, 0x050505, 0x3A3A3D, 1.0)
+    c.plate(kit.Plate { x: g.x, y: g.y, w: g.w, h: g.h, r: 2.5 }, 0x140505, 0x1B0807, 1.0)
+
+    let _ = kit.draw_annex(mut c, b, controls, groups(), SMALL)
+    // The badge: black letters on white.
+    let badge = kit.Plate { x: 1330.0, y: PLATE_Y + 24.0, w: 212.0, h: 50.0, r: 8.0 }
+    c.shadow(kit.Plate { y: badge.y + 2.0, ..badge }, 5.0, 0.6)
+    c.plate(badge, 0xFBFBF9, 0xDCDCD8, 1.0)
+    c.outline(kit.Plate { x: badge.x + 3.0, y: badge.y + 3.0, w: badge.w - 6.0, h: badge.h - 6.0, r: 6.0 }, 1.0, 0x2A2A2C, 0.5)
+    c.print(badge.x + badge.w * 0.5, badge.y + 37.0, "sibyl", kit.Type { size: 38.0, ink: 0x1A1A1C, align: .Middle, track: 0.10 })
+
+    // The block of the left hand, and the keys.
+    c.plate(kit.Plate { x: 28.0, y: 470.0, w: 154.0, h: 180.0, r: 2.0 }, 0x222224, 0x141415, 1.0)
+    c.print(74.0, 636.0, "PITCH", label(8.6))
+    c.print(130.0, 636.0, "MOD", label(8.6))
+    PLACES.keys.draw(mut c)
+}
+/// A white frame with round corners. Its name interrupts the upper edge.
+fn frame(mut c: kit.Canvas, x: f32, y: f32, w: f32, h: f32, title: str) {
+    c.outline(kit.Plate { x, y, w, h, r: 7.0 }, 1.6, PRINT, 0.95)
+    let t = label(9.4)
+    let half = kit.print_width(title, t) * 0.5 + 6.0
+    c.rect(x + w * 0.5 - half, y - 2.0, half * 2.0, 4.5, 0x232325, 1.0)
+    c.print(x + w * 0.5, y + 3.6, title, t)
+}
+fn brace(mut c: kit.Canvas, from: f32, to: f32, y: f32, word: str) {
+    let t = label(8.0)
+    let half = kit.print_width(word, t) * 0.5 + 4.0
+    let mid = (from + to) * 0.5
+    if mid - half > from { c.rect(from, y - 3.0, mid - half - from, 1.0, PRINT, 0.8); c.rect(mid + half, y - 3.0, to - mid - half, 1.0, PRINT, 0.8) }
+    c.print(mid, y, word, t)
+}
+fn print_part(mut c: kit.Canvas, b: kit.Board, p: Part) {
+    let (x, y) = (LEFT + p.x, part_y(p.row))
+    if p.make == .Button { c.print(x, y + 29.0, p.name, label(8.0)); return }
+    for i in 0..11u64 { let (s, o) = kit.aim(i.to_f32() / 10.0); c.line(x + s * 20.0, y - o * 20.0, x + s * 23.5, y - o * 23.5, 1.0, PRINT, 0.95) }
+    let words: [str; 11] = match p.id {
+        FREQ_A | FREQ_B | TUNE | FINE_B => ["-", "", "", "", "", "0", "", "", "", "", "+"]
+        WHEEL_MIX => ["", "", "", "", "", "", "", "", "", "", ""]
+        _ => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+    }
+    for i in 0..11u64 { let (s, o) = kit.aim(i.to_f32() / 10.0); c.print(x + s * 29.0, y - o * 28.5 + 2.7, words[i], label(7.4)) }
+    c.print(x, y + 39.0, p.name, label(8.0))
+}
+/// A small picture of a wave: a saw, a falling saw, a triangle or a pulse.
+fn icon(mut c: kit.Canvas, x: f32, y: f32, kind: u64) {
+    let points: [(f32, f32); 6] = match kind {
+        0 => [(-6.0, 4.0), (4.0, -4.0), (4.0, 4.0), (6.0, 4.0), (6.0, 4.0), (6.0, 4.0)]
+        1 => [(-6.0, 4.0), (-4.0, 4.0), (-4.0, -4.0), (6.0, 4.0), (6.0, 4.0), (6.0, 4.0)]
+        2 => [(-6.0, 4.0), (0.0, -4.0), (6.0, 4.0), (6.0, 4.0), (6.0, 4.0), (6.0, 4.0)]
+        _ => [(-6.0, 4.0), (-3.5, 4.0), (-3.5, -4.0), (3.0, -4.0), (3.0, 4.0), (6.0, 4.0)]
+    }
+    for i in 0..5u64 { c.line(x + points[i].0, y + points[i].1, x + points[i + 1].0, y + points[i + 1].1, 1.2, PRINT, 1.0) }
+}

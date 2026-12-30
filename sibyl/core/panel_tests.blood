@@ -1,0 +1,144 @@
+namespace sibyl
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+
+test "every control has a place of its own, inside the panel" {
+    let b = board()
+    let p = panel(b)
+    assert p.controls.len() == CONTROL_COUNT
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id { times += 1 } }; assert times == 1 }
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 26.0 && a.x + a.w <= SIZE.0 - 26.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y + 0.01 || o.y + o.h <= a.y + 0.01 }
+        for s in [bank_button(), program_button(0), program_button(7), PLACES.store, PLACES.memory, PLACES.push, PLACES.off, PLACES.glass, PLACES.ribbon, PLACES.wheel ?? PLACES.ribbon] { assert a.x + a.w <= s.x || s.x + s.w <= a.x || a.y + a.h <= s.y || s.y + s.h <= a.y }
+    }
+}
+
+test "a press turns a button over, and a knob follows the hand" {
+    let b = board()
+    let p = panel(b)
+    for k in parts() {
+        let (x, y) = (LEFT + k.x, part_y(k.row))
+        let before = b.param(k.id)
+        p.press(b, x, y, .Left, false)
+        p.drag(b, x, if before > 0.5 { y + 39.0 } else { y - 39.0 }, false)
+        p.release(b)
+        // A hand moves a knob over its whole range in 130 points.
+        if b.spec(k.id).steps == 1 { assert b.param(k.id) == 1.0 - before } else { assert ((b.param(k.id) - before).abs() - 0.3).abs() < 0.001 }
+    }
+    for i in 0..3u64 { p.press(b, LEFT + 1186.0, part_y(0) - 16.0 + i.to_f32() * 16.0, .Left, false); p.release(b); assert b.plain(KEYS) == i.to_f32() }
+}
+
+test "the bank button waits for a program, and each program loads its sound" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = board()
+        kit.load_factory(b, 0)
+        let p = panel(b)
+        let tap = bank_button()
+        for bank in 1..6u64 {
+            let before = b.name()
+            p.press(b, tap.x + 9.0, tap.y + 9.0, .Left, false)
+            // A new bank alone changes nothing.
+            assert b.name() == before
+            for i in 0..8u64 {
+                let s = program_button(i)
+                p.press(b, s.x + 9.0, s.y + 9.0, .Left, false)
+                assert b.name() == FACTORY[bank % 5 * 8 + i].name && program(b) == .Some(bank % 5 * 8 + i)
+            }
+        }
+        // Three times the bank button, and then a sound from the list: the waiting is over.
+        for _ in 0..3u32 { p.press(b, tap.x + 9.0, tap.y + 9.0, .Left, false) }
+        kit.load_factory(b, 12)
+        let s = program_button(0)
+        p.press(b, s.x + 9.0, s.y + 9.0, .Left, false)
+        assert program(b) == .Some(8)
+    }
+}
+
+test "the wheels move upward, and only the one for the pitch springs back" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + 5.0, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + 5.0, s.y + 2.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        for id in [WIDTH_A, TRI_B, LFO_SAW, CUTOFF, F_ATTACK, SUSTAIN] { for k in p.controls { if k.id == id { p.drag(b, k.x + 4.0, k.y + 4.0, false) } }; p.draw(b, mut c, 0.016) }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+test "on the Push, every page belongs to the whole synth" {
+    let b = board()
+    let m = kit.Brain.new()
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 0..8u32 {
+        m.event(b, kit.midi(0xB0, 102 + page, 127))
+        // The buttons for two voices do nothing here.
+        for n in [20u32, 21, 22] { m.event(b, kit.midi(0xB0, n, 127)) }
+        for i in 0..8u32 {
+            let id = b.model.desk.pages[page.to_u64()][i.to_u64()]
+            b.set_param(id, 0.0)
+            m.event(b, kit.midi(0xB0, 71 + i, 40))
+            assert b.param(id) > 0.0
+        }
+        m.draw(b, mut c, 0.02)
+        for n in 20..23u64 { assert m.lights(b).buttons[n] == 0 }
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 1)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 300, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 3)
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        // The other panel starts from an empty canvas each time.
+        q.whole = true
+        let d = kit.Canvas.new(700, 300, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

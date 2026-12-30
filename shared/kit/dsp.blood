@@ -58,3 +58,36 @@ pub fn Ramp.new(x: f32) -> Ramp { Ramp { now: all8(x), step: all8(0.0) } }
 
 /// How much of the way to its goal something goes in one tick.
 pub fn pace(seconds: f32, tick_time: f32) -> f32 { 1.0 - std.f32.exp(0.0 - tick_time / seconds) }
+
+/// Two to the power `x` for a few octaves each way, close enough for modulation at the speed of sound.
+@inline pub fn lift(x: simd<f32, 8>) -> simd<f32, 8> {
+    let a = all8(1.0) + x * all8(0.0108304)
+    let b = a * a
+    let c = b * b
+    let d = c * c
+    let e = d * d
+    let f = e * e
+    f * f
+}
+/// How much a pair of transistors lets through of a voltage `x`: the slope from zero to its tanh.
+@inline pub fn slope(x: simd<f32, 8>) -> simd<f32, 8> {
+    let q = x * x
+    ((q + all8(105.0)) * q + all8(945.0)) / ((q * all8(15.0) + all8(420.0)) * q + all8(945.0))
+}
+
+/// An envelope for each lane: attack, decay, sustain and release.
+@derive(Copy) pub struct Env { level: [f32; 8] = [0.0; 8], rising: [bool; 8] = [false; 8] }
+pub fn Env.step(mut e: Env, a: f32, d: f32, s: f32, r: f32, quick: [f32; 8], follow: bool, gate: [bool; 8], dt: f32) {
+    let attack = pace(a * 0.62, dt)
+    let decay = pace(d * 0.33, dt)
+    let release = pace(r * 0.25, dt)
+    for i in 0..8u64 {
+        let k = if follow { quick[i] } else { 1.0 }
+        if !gate[i] { e.rising[i] = false; e.level[i] -= e.level[i] * std.f32.min(release * k, 1.0) }
+        else if e.rising[i] {
+            // It aims above the peak and stops there: the curve of a charging capacitor.
+            e.level[i] += (1.25 - e.level[i]) * std.f32.min(attack * k, 1.0)
+            if e.level[i] >= 1.0 { e.level[i] = 1.0; e.rising[i] = false }
+        } else { e.level[i] += (s - e.level[i]) * std.f32.min(decay * k, 1.0) }
+    }
+}

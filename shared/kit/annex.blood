@@ -1,0 +1,75 @@
+/// A small plate for the controls that the original of a synth never had: little knobs, and lists where a
+/// dot shows the choice.
+namespace kit
+
+/// Controls that belong together: their numbers, and the short names that are printed under them.
+pub struct Group { title: str, parts: Vec<(u64, str)> }
+/// Where the plate is, the colour of the dots, and that of the values.
+@derive(Copy) pub struct Annex { x: f32, y: f32, light: u32, ink: u32 }
+priv const PRINT: u32 = 0xF0EEE8
+fn small_type(size: f32) -> Type { Type { size, ink: PRINT, align: .Middle, bold: true, track: 0.05 } }
+
+fn small_room(b: Board, id: u64) -> f32 {
+    if b.spec(id).choices.is_empty() || b.spec(id).choices.starts_with("1|") { return 44.0 }
+    let most: u64 = 0
+    for i in 0..b.spec(id).steps.to_u64() + 1 { most = std.num.max(most, b.spec(id).choice(i).len()) }
+    24.0 + most.to_f32() * 4.7
+}
+/// Where the controls of group `which` start and end.
+fn group_span(b: Board, groups: [Group], x: f32, which: u64) -> (f32, f32) {
+    let at = x + 12.0
+    for g in 0..groups.len() {
+        let from = at
+        for p in groups[g].parts { at += small_room(b, p.0) }
+        if g == which { return (from, at) }
+        at += 14.0
+    }
+    (at, at)
+}
+/// Adds the controls of the plate to those of a panel.
+pub fn place_small(b: Board, groups: [Group], a: Annex, mut out: Vec<Control>) {
+    for g in 0..groups.len() {
+        let x = group_span(b, groups, a.x, g).0
+        for p in groups[g].parts {
+            let w = small_room(b, p.0)
+            out.push(if w != 44.0 { Control { id: p.0, look: .Choice, x, y: a.y + 14.0, w, h: 78.0, slot: 4.0, long: 11.5 } } else { Control { id: p.0, look: .Knob, x, y: a.y + 14.0, w, h: 78.0, slot: 22.0 } })
+            x += w
+        }
+    }
+}
+/// Draws the plate, and tells where it ends on the right.
+pub fn draw_annex(mut c: Canvas, b: Board, controls: [Control], groups: [Group], a: Annex) -> f32 {
+    let to = group_span(b, groups, a.x, groups.len() - 1).1 + 10.0
+    c.shadow(Plate { x: a.x, y: a.y + 2.0, w: to - a.x, h: 98.0, r: 4.0 }, 6.0, 0.6)
+    c.plate(Plate { x: a.x, y: a.y, w: to - a.x, h: 98.0, r: 4.0 }, 0x262628, 0x171718, 1.0)
+    for i in 0..groups.len() {
+        let (from, end) = group_span(b, groups, a.x, i)
+        let t = small_type(8.6)
+        let half = print_width(groups[i].title, t) * 0.5 + 5.0
+        let mid = (from + end) * 0.5
+        c.rect(from + 3.0, a.y + 9.0, mid - half - from - 3.0, 1.0, PRINT, 0.7)
+        c.rect(mid + half, a.y + 9.0, end - 3.0 - mid - half, 1.0, PRINT, 0.7)
+        c.print(mid, a.y + 12.5, groups[i].title, t)
+        for p in groups[i].parts {
+            for k in controls {
+                if k.id != p.0 { continue }
+                c.print(if k.look == .Choice { k.x + 4.0 } else { k.x + k.w * 0.5 }, a.y + 90.0, p.1, Type { align: if k.look == .Choice { .Left } else { .Middle }, ..small_type(8.2) })
+                if k.look == .Knob { for i in 0..11u64 { let (s, o) = aim(i.to_f32() / 10.0); let (x, y) = (k.x + k.w * 0.5, k.y + k.slot); c.line(x + s * 15.5, y - o * 15.5, x + s * 18.0, y - o * 18.0, 0.8, PRINT, 0.8) } }
+            }
+        }
+    }
+    to
+}
+/// Draws a control of the plate.
+pub fn draw_small(mut c: Canvas, b: Board, k: Control, at: f32, hot: bool, a: Annex) {
+    let spec = b.spec(k.id)
+    if k.look == .Choice {
+        let now = std.f32.round(at * spec.steps.to_f32()).to_u64()
+        c.disc(k.x + 9.0, k.y + k.slot + (now.to_f32() + 0.5) * k.long, 3.6, if hot { 0xFFFFFF } else { a.light }, 1.0)
+        for i in 0..spec.steps.to_u64() + 1 { c.print(k.x + 18.0, k.y + k.slot + (i.to_f32() + 0.5) * k.long + 3.0, spec.choice(i), Type { size: 8.4, ink: if i == now { if hot { 0xFFFFFF } else { a.ink } } else { PRINT }, a: if i == now { 1.0 } else { 0.5 }, bold: true }) }
+        return
+    }
+    let (x, y) = (k.x + k.w * 0.5, k.y + k.slot)
+    c.knob(x, y, 13.0, at, false, 0.62, hot)
+    c.print(x, k.y + 53.0, spec.short_reading(at), Type { size: 8.6, ink: if hot { 0xFFFFFF } else { a.ink }, align: .Middle })
+}

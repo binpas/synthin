@@ -32,6 +32,9 @@ namespace kit
     mpe: bool = false, bend_range: f32 = 2.0
     /// For single notes: the lowest key wins and not the last one, and whether each key starts the envelopes.
     lowest: bool = false, again: bool = false
+    /// A new note takes the voice that has rested longest, so that all of them have their turn. Otherwise it
+    /// takes the first one that is free.
+    turns: bool = false
     /// Keys go on sounding when the fingers leave.
     hold: bool = false
     /// Steps of the arpeggio in a second, or 0 for none; how many octaves; and which notes it takes.
