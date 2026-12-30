@@ -1,0 +1,20 @@
+/// Four sliders with coloured caps, as they stand side by side on the panel.
+namespace synth80
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x2C3836, 0x131A19, 1.0)
+    let long: f32 = if fine { 126.0 } else { 176.0 }
+    let caps: [(u32, f32); 4] = [(0xE8E6DC, 0.60), (0x2F9A5B, 0.18), (0xE9B824, 0.76), (0xD0303A, 0.38)]
+    for i in 0..4u64 {
+        let x = 47.0 + i.to_f32() * 54.0
+        if fine { for k in 0..5u64 { c.rect(x - 19.0, 34.0 + long * k.to_f32() / 4.0, 38.0, 2.4, 0x9DB0AB, 0.45) } }
+        c.plate(kit.Plate { x: x - 6.0, y: 28.0, w: 12.0, h: long + 14.0, r: 6.0 }, 0x030504, 0x0A0E0D, 1.0)
+        let y = 35.0 + long * caps[i].1
+        let high: f32 = if fine { 17.0 } else { 26.0 }
+        let cap = kit.Plate { x: x - 23.0, y: y - high, w: 46.0, h: high * 2.0, r: 6.0 }
+        c.shadow(kit.Plate { y: cap.y + 8.0, ..cap }, 11.0, 0.9)
+        c.plate(cap, kit.between(caps[i].0, 0xFFFFFF, 0.28), kit.between(caps[i].0, 0x000000, 0.36), 1.0)
+        if fine { c.rect(cap.x + 4.0, y - 2.5, 38.0, 5.0, 0x000000, 0.42) }
+    }
+    if fine { c.icon_keys(0xCFCCBE, 0xF4F2E8) }
+}

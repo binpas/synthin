@@ -73,5 +73,6 @@ impl kit.Face for Face {
     fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
     fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {}
     fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn icon(f: Face, mut c: kit.Canvas, fine: bool) { draw_icon(mut c, fine) }
     fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
 }

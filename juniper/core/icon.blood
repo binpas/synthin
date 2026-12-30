@@ -1,0 +1,26 @@
+/// A twig of juniper with three berries, under the orange bar of the panel.
+namespace juniper
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x35302D, 0x141211, 1.0)
+    c.rect(0.0, 0.0, 256.0, if fine { 26.0 } else { 30.0 }, 0xEE5A20, 1.0)
+    let up: f32 = if fine { 6.0 } else { 30.0 }
+    let green: [u32; 2] = [0x4FA83A, 0x82CF52]
+    // The needles stand in pairs, and grow shorter toward the tip.
+    let wide: f32 = if fine { 8.0 } else { 13.0 }
+    for i in 0..7u64 {
+        let t = i.to_f32() / 6.0
+        let (x, y) = (62.0 + 120.0 * t, 160.0 - 96.0 * t + up)
+        let long = 50.0 - 18.0 * t
+        c.line(x, y, x - long * 0.42, y - long * 0.95, wide, green[i % 2], 1.0)
+        c.line(x, y, x + long * 0.98, y + long * 0.24, wide, green[(i + 1) % 2], 1.0)
+    }
+    c.line(44.0, 175.0 + up, 198.0, 50.0 + up, wide * 0.9, 0x9A6A3C, 1.0)
+    for b in [(92.0f32, 84.0f32, 25.0f32), (134.0, 134.0, 28.0), (170.0, 82.0, 22.0)] {
+        let (x, y, r) = (b.0, b.1 + up, if fine { b.2 } else { b.2 * 1.25 })
+        c.shadow(kit.Plate { x: x - r, y: y - r + 5.0, w: r * 2.0, h: r * 2.0, r }, 9.0, 0.8)
+        c.plate(kit.Plate { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, r }, 0x6FA3F2, 0x1E3F96, 1.0)
+        c.disc(x - r * 0.34, y - r * 0.38, r * 0.22, 0xE4EEFF, 0.85)
+    }
+    if fine { c.icon_keys(0xD2D1CC, 0xF8F7F3) }
+}

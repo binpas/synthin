@@ -115,5 +115,6 @@ impl kit.Face for Face {
         for layer in 0..2u64 { for tone in 0..TONE_COUNT { draw_tablet(mut c, layer, tone, f.plays_tone(seen, layer, tone)) } }
     }
     fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn icon(f: Face, mut c: kit.Canvas, fine: bool) { draw_icon(mut c, fine) }
     fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
 }

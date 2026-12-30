@@ -1,5 +1,7 @@
 # synthin
 
+<img src="synth-80/app/icon/128.png" width="80" alt="synth-80"> <img src="juniper/app/icon/128.png" width="80" alt="juniper"> <img src="dexter/app/icon/128.png" width="80" alt="dexter"> <img src="minnow/app/icon/128.png" width="80" alt="minnow"> <img src="sibyl/app/icon/128.png" width="80" alt="sibyl"> <img src="junebug/app/icon/128.png" width="80" alt="junebug">
+
 A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
 
 - **synth-80**, in the tradition of the Deckard's Dream and the Yamaha CS-80: eight keys, two complete voices for each key, and pressure for every finger.
@@ -17,7 +19,7 @@ On Linux x86-64 with AVX2: Clang 16 or newer, and the development packages of SD
 
 ```sh
 ./build.sh            # programs and plugins into build/
-./build.sh install    # also to ~/.local/bin and ~/.vst3
+./build.sh install    # also to ~/.local/bin and ~/.vst3, with icons for the desktop
 PATH="$HOME/.blood/bin:$PATH" blood test --release
 ```
 
@@ -43,6 +45,7 @@ The sound and the pictures are the same, bit for bit, on all three systems. The 
 | `--render FILE.wav --preset N --notes 48,55,60 --seconds S` | Plays into a file, without a sound device |
 | `--shot FILE.ppm --scale S --bank` | Draws the panel into a file |
 | `--push-shot FILE.ppm --page 0-7` | Draws a page of the Push 2 screen into a file |
+| `--icon FILE.rgba --size N` | Draws the icon into a file: four bytes for each pixel |
 
 ## synth-80
 
@@ -215,6 +218,7 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/app`: the program, on SDL3.
 - `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
 - `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `tools/icons.py`: writes the icon files in `<synth>/app/icon/` from the drawings in `<synth>/core/icon.blood`. Only needed to change an icon: build, run it, and build again.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
 
 A new synth needs a folder like `juniper/`, a line in `workspace.blood`, and its name in `build.sh`.

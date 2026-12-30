@@ -1,0 +1,75 @@
+/// The icons of the programs. Each synth draws its own on a field of 256 by 256 points; the round corners,
+/// the light on the edge and the keys at the foot are the same for all.
+namespace kit
+
+/// The icon of a synth in `size` by `size` pixels, with the opacity in the highest byte.
+pub fn icon<F: Face>(f: F, size: u64) -> Vec<u32> {
+    // Drawn larger and made smaller, so that thin parts stay soft.
+    let times: u64 = if size <= 64 { 8 } else if size <= 256 { 4 } else { 2 }
+    let wide = size * times
+    let c = Canvas.new(wide, wide, wide.to_f32() / 256.0)
+    f.icon(mut c, size >= 40)
+    // A light upper edge and a dark lower one.
+    c.outline(Plate { x: 1.5, y: 1.5, w: 253.0, h: 253.0, r: 56.0 }, 3.0, 0x000000, 0.45)
+    c.outline(Plate { x: 4.0, y: 4.0, w: 248.0, h: 248.0, r: 53.5 }, 2.0, 0xFFFFFF, 0.16)
+    let edge = Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 57.0 }
+    let out: Vec<u32> = Vec.with_capacity(size * size)
+    let all = (times * times).to_u32()
+    for y in 0..size {
+        for x in 0..size {
+            let (r, g, b, n) = (0u32, 0u32, 0u32, 0u32)
+            for j in y * times..(y + 1) * times {
+                for i in x * times..(x + 1) * times {
+                    if edge.off(i.to_f32() + 0.5, j.to_f32() + 0.5, c.scale) > 0.0 { continue }
+                    let p = c.px[j * wide + i]
+                    r += (p >> 16) & 255
+                    g += (p >> 8) & 255
+                    b += p & 255
+                    n += 1
+                }
+            }
+            out.push(if n == 0 { 0 } else { ((n * 255 / all) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n) })
+        }
+    }
+    out
+}
+
+/// A shape with straight sides between its points, `top` at its upper end and `foot` at its lower one.
+pub fn Canvas.shape(mut c: Canvas, points: [(f32, f32)], top: u32, foot: u32, a: f32) {
+    let s = c.scale
+    let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for p in points { x0 = std.f32.min(x0, p.0); y0 = std.f32.min(y0, p.1); x1 = std.f32.max(x1, p.0); y1 = std.f32.max(y1, p.1) }
+    let box = c.area(x0, y0, x1 - x0, y1 - y0)
+    let n = points.len()
+    for j in box.y..box.y + box.h {
+        let y = (j.to_f32() + 0.5) / s
+        let ink = between(top, foot, (y - y0) / (y1 - y0))
+        for i in box.x..box.x + box.w {
+            let x = (i.to_f32() + 0.5) / s
+            // Inside when an odd number of sides lies to the right.
+            let inside = false
+            for k in 0..n {
+                let (p, q) = (points[k], points[(k + 1) % n])
+                if (p.1 > y) != (q.1 > y) && x < p.0 + (y - p.1) * (q.0 - p.0) / (q.1 - p.1) { inside = !inside }
+            }
+            if inside { c.px[j * c.w + i] = mix(c.px[j * c.w + i], ink, part(a)) }
+        }
+    }
+}
+/// Adds a bend from the last point to `to`; `one` and `two` pull at it.
+pub fn sweep(mut out: Vec<(f32, f32)>, one: (f32, f32), two: (f32, f32), to: (f32, f32)) {
+    let from = out[out.len() - 1]
+    for i in 1..17u64 {
+        let t = i.to_f32() / 16.0
+        let u = 1.0 - t
+        let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        out.push((from.0 * a + one.0 * b + two.0 * d + to.0 * e, from.1 * a + one.1 * b + two.1 * d + to.1 * e))
+    }
+}
+/// Five white keys and the black ones between them, at the foot of an icon.
+pub fn Canvas.icon_keys(mut c: Canvas, rear: u32, front: u32) {
+    c.rect(0.0, 192.0, 256.0, 64.0, 0x0A0A0B, 1.0)
+    for i in 0..5u64 { c.plate(Plate { x: 1.5 + i.to_f32() * 51.0, y: 190.0, w: 48.5, h: 70.0, r: 4.0 }, rear, front, 1.0) }
+    c.rect(0.0, 186.0, 256.0, 8.0, 0x0A0A0B, 1.0)
+    for i in [1u64, 2, 4] { let x = i.to_f32() * 51.0; c.plate(Plate { x: x - 14.0, y: 188.0, w: 29.0, h: 40.0, r: 3.0 }, 0x2C2C30, 0x0C0C0E, 1.0) }
+}

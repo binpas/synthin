@@ -52,6 +52,8 @@ pub trait Face {
     fn draw_extras(f: Self, mut c: Canvas, b: Board, seen: [f32]);
     /// What can change at any time, such as lamps.
     fn draw_lamps(f: Self, mut c: Canvas, b: Board, time: f32);
+    /// Draws the icon of the program on a field of 256 by 256 points. Without `fine` it is shown very small.
+    fn icon(f: Self, mut c: Canvas, fine: bool);
     /// Draws the picture that belongs to a control on the tube. False when the sound itself fits best.
     fn plot(f: Self, mut s: Screen, b: Board, id: u64) -> bool;
     /// A press on something that is not a control.

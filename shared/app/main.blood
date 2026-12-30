@@ -41,7 +41,7 @@ fn Speaker.fill<V: kit.Voices>(mut s: Speaker<V>, n: u64) {
     for i in 0..n { s.both[i * 2] = s.left[i]; s.both[i * 2 + 1] = s.right[i] }
 }
 
-struct Options { shot: str = "", push_shot: str = "", render: str = "", preset: u64 = 0, notes: str = "48,55,60,64", seconds: f32 = 4.0, scale: f32 = 1.0, bank: bool = false, page: u32 = 0, hover: str = "", own: Vec<(str, str)> }
+struct Options { icon: str = "", size: u64 = 256, shot: str = "", push_shot: str = "", render: str = "", preset: u64 = 0, notes: str = "48,55,60,64", seconds: f32 = 4.0, scale: f32 = 1.0, bank: bool = false, page: u32 = 0, hover: str = "", own: Vec<(str, str)> }
 
 /// The semitone above the lowest C of a key on the computer keyboard, by its place.
 fn typed_note(scan: u32) -> Option<u32> {
@@ -113,6 +113,8 @@ fn window<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(o: Options, 
     let name = board.model.name.clone()
     let places = panel.places
     provide { std.mem.Arena } { let _ = Sdl.app_info(std.ffi.CStr.from_str(name) ?? c"", c"0.1.0", std.ffi.CStr.from_str("io.github.binpas.$name") ?? c"") }
+    // Desktops look for the icon by this name, which is that of the desktop file.
+    provide { std.mem.Arena } { let _ = Sdl.set_hint(c"SDL_APP_ID", std.ffi.CStr.from_str(name) ?? c"") }
     // A small device buffer: about three milliseconds from key to sound.
     let _ = Sdl.set_hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"128")
     let _ = Sdl.set_hint(c"SDL_AUDIO_DEVICE_STREAM_ROLE", c"Production")
@@ -125,6 +127,17 @@ fn window<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(o: Options, 
     if win == 0 { std.sys.Stdio.eprintln("$name: no window: ${sdl_error()}"); return 1 }
     defer Sdl.destroy_window(win)
     let _ = Sdl.set_least_size(win, 700, 440)
+    // On a Mac the icon comes from the bundle, and on Windows from the program, which has one for each size.
+    if std.os.target() == .Linux {
+        let picture = Sdl.surface(128, 128, PIXELS)
+        if picture != 0 {
+            let small = kit.icon(panel.face, 128)
+            // SDL has the memory of the picture: a pointer to ours would be stale when it reads it.
+            for i in 0..small.len() { let p = small[i]; let _ = Sdl.paint(picture, (i % 128).to_i32(), (i / 128).to_i32(), ((p >> 16) & 255).to_u8(), ((p >> 8) & 255).to_u8(), (p & 255).to_u8(), (p >> 24).to_u8()) }
+            let _ = Sdl.set_icon(win, picture)
+            Sdl.destroy_surface(picture)
+        }
+    }
     let ren = Sdl.create_renderer(win, 0)
     if ren == 0 { std.sys.Stdio.eprintln("$name: no renderer: ${sdl_error()}"); return 1 }
     defer Sdl.destroy_renderer(ren)
@@ -224,6 +237,12 @@ fn picture_file(path: str, c: kit.Canvas) needs { std.sys.Fs } fails { std.sys.I
     for p in c.px { out.push(((p >> 16) & 255).to_u8()); out.push(((p >> 8) & 255).to_u8()); out.push((p & 255).to_u8()) }
     std.sys.Fs.write(path, out)?
 }
+/// The icon as red, green, blue and opacity, byte by byte. `tools/icons.py` makes the files of the desktops from it.
+fn icon_file(path: str, px: [u32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u8> = Vec.with_capacity(px.len() * 4)
+    for p in px { out.push(((p >> 16) & 255).to_u8()); out.push(((p >> 8) & 255).to_u8()); out.push((p & 255).to_u8()); out.push((p >> 24).to_u8()) }
+    std.sys.Fs.write(path, out)?
+}
 fn sound_file(path: str, l: [f32], r: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.with_capacity(l.len() * 8 + 44)
     let size = (l.len() * 8).to_u32()
@@ -252,6 +271,7 @@ fn offline<V: kit.Voices, F: kit.Face>(o: Options, mut e: kit.Engine<V>, mut p: 
     p.refresh(b)
     let (l, r) = perform(o, b, mut e)
     try {
+        if !o.icon.is_empty() { icon_file(o.icon, kit.icon(p.face, o.size))? }
         if !o.render.is_empty() { sound_file(o.render, l, r)? }
         if !o.shot.is_empty() {
             let c = kit.Canvas.new((places.w * o.scale).to_u64(), (places.h * o.scale).to_u64(), o.scale)
@@ -276,7 +296,7 @@ fn offline<V: kit.Voices, F: kit.Face>(o: Options, mut e: kit.Engine<V>, mut p: 
     } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("$name: cannot write the file"); 1 } }
 }
 
-priv const USAGE: str = "[--render FILE.wav] [--shot FILE.ppm [--scale S] [--bank] [--hover KEY]] [--push-shot FILE.ppm [--page 0-7]]\n[--preset N] [--notes 48,55,60] [--seconds S]\nWithout --render or a shot, the synth opens its window."
+priv const USAGE: str = "[--render FILE.wav] [--shot FILE.ppm [--scale S] [--bank] [--hover KEY]] [--push-shot FILE.ppm [--page 0-7]] [--icon FILE.rgba [--size N]]\n[--preset N] [--notes 48,55,60] [--seconds S]\nWithout --render or a shot, the synth opens its window."
 
 /// Runs a synth until its window closes, or does what the command line asks for.
 pub fn run<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(move board: kit.Board, move engine: kit.Engine<V>, move face: F, call: std.ffi.CFn<fn(u64, u64, i32, i32) -> ()>) -> u8 needs { Sdl, kit.io.Os, std.sys.Host } {
@@ -289,6 +309,8 @@ pub fn run<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(move board:
         let value = if more { args[i + 1].clone() } else { "" }
         let took = more
         match args[i] {
+            "--icon" if more => { o.icon = move value }
+            "--size" if more => { o.size = std.num.clamp(std.num.parse_u64(value) ?? 256, 8, 1024) }
             "--shot" if more => { o.shot = move value }
             "--push-shot" if more => { o.push_shot = move value }
             "--render" if more => { o.render = move value }
@@ -304,5 +326,5 @@ pub fn run<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(move board:
         }
         i += if took { 2 } else { 1 }
     }
-    if o.shot.is_empty() && o.push_shot.is_empty() && o.render.is_empty() { window(o, move engine, move panel, move board, call) } else { offline(o, mut engine, mut panel, board) }
+    if o.icon.is_empty() && o.shot.is_empty() && o.push_shot.is_empty() && o.render.is_empty() { window(o, move engine, move panel, move board, call) } else { offline(o, mut engine, mut panel, board) }
 }

@@ -1,0 +1,27 @@
+/// An eye that sees what comes, with a red lamp in it, on black in a frame of walnut.
+namespace sibyl
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.wood(0.0, 0.0, 256.0, 256.0, 6, 0.10)
+    let foot: f32 = if fine { 178.0 } else { 236.0 }
+    c.plate(kit.Plate { x: 20.0, y: 20.0, w: 216.0, h: foot - 20.0, r: 38.0 }, 0x2A2A2C, 0x0F0F10, 1.0)
+    let y = (foot + 20.0) * 0.5 + 8.0
+    let tall: f32 = if fine { 62.0 } else { 74.0 }
+    let eye: Vec<(f32, f32)> = [(38.0f32, y)]
+    kit.sweep(mut eye, (76.0, y - tall), (180.0, y - tall), (218.0, y))
+    kit.sweep(mut eye, (180.0, y + tall), (76.0, y + tall), (38.0, y))
+    c.shape(eye, 0xFFFFFF, 0xD9D7CE, 1.0)
+    if fine {
+        // Rays over it.
+        for i in 0..5u64 {
+            let (s, o) = ((i.to_f32() - 2.0) * 0.082 * std.f32.TAU).sin_cos()
+            c.line(128.0 + s * 68.0, y - o * 62.0, 128.0 + s * 84.0, y - o * 78.0, 7.0, 0xF2F1EC, 0.95)
+        }
+    }
+    let r: f32 = if fine { 35.0 } else { 43.0 }
+    c.disc(128.0, y, r, 0x2A0806, 1.0)
+    c.plate(kit.Plate { x: 134.0 - r, y: y - r + 6.0, w: r * 2.0 - 12.0, h: r * 2.0 - 12.0, r }, 0xFF5A48, 0xC41A10, 1.0)
+    c.glow(128.0, y, 128.0, y, r * 1.5, 0xFF2818, 0.5)
+    c.disc(128.0 - r * 0.3, y - r * 0.32, r * 0.21, 0xFFE9E4, 1.0)
+    if fine { c.icon_keys(0xD6D6D6, 0xFAFAF8) }
+}

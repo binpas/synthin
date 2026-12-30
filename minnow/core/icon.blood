@@ -1,0 +1,25 @@
+/// The fish of the badge, in the light of the display, on black in a frame of walnut.
+namespace minnow
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.wood(0.0, 0.0, 256.0, 256.0, 6, 0.10)
+    let foot: f32 = if fine { 178.0 } else { 236.0 }
+    c.plate(kit.Plate { x: 20.0, y: 20.0, w: 216.0, h: foot - 20.0, r: 38.0 }, 0x2A2A2C, 0x0F0F10, 1.0)
+    let y = (foot + 20.0) * 0.5
+    let tall: f32 = if fine { 1.0 } else { 1.15 }
+    // From the nose over the back to the tail, and under the belly to the nose again.
+    let fish: Vec<(f32, f32)> = [(38.0f32, y)]
+    kit.sweep(mut fish, (66.0, y - 58.0 * tall), (128.0, y - 58.0 * tall), (172.0, y - 11.0))
+    fish.push((214.0, y - 44.0 * tall))
+    kit.sweep(mut fish, (200.0, y - 16.0), (200.0, y + 16.0), (214.0, y + 44.0 * tall))
+    fish.push((172.0, y + 11.0))
+    kit.sweep(mut fish, (128.0, y + 58.0 * tall), (66.0, y + 58.0 * tall), (38.0, y))
+    c.glow(74.0, y, 180.0, y, 92.0, 0xFF8A10, 0.55)
+    c.shape(fish, 0xFFC65C, 0xE07A10, 1.0)
+    c.disc(76.0, y - 9.0, if fine { 9.5 } else { 13.0 }, 0x151210, 1.0)
+    if fine {
+        c.disc(73.0, y - 12.0, 3.0, 0xFFF0D0, 1.0)
+        c.arc(78.0, y, 34.0, 5.0, 0.14, 0.36, 0x8A430A, 0.8)
+        c.icon_keys(0xD5D0BE, 0xF5F1E2)
+    }
+}

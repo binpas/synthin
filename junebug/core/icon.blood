@@ -1,0 +1,29 @@
+/// A beetle in the orange of the buttons, on grey metal under the red and the blue bar.
+namespace junebug
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x8B8A92, 0x55545A, 1.0)
+    c.rect(0.0, 0.0, 256.0, 22.0, RED, 1.0)
+    c.rect(0.0, 22.0, 256.0, 10.0, BLUE, 1.0)
+    let y: f32 = if fine { 116.0 } else { 146.0 }
+    let k: f32 = if fine { 1.0 } else { 1.28 }
+    let black: u32 = 0x18181B
+    let leg: f32 = if fine { 8.0 } else { 13.0 }
+    for side in [-1.0f32, 1.0] {
+        for l in [(-26.0f32, -44.0f32, 74.0f32, -58.0f32), (4.0, 2.0, 80.0, 6.0), (30.0, 38.0, 68.0, 52.0)] {
+            c.line(128.0 + side * 30.0 * k, y + l.0 * k, 128.0 + side * 58.0 * k, y + l.1 * k, leg, black, 1.0)
+            c.line(128.0 + side * 58.0 * k, y + l.1 * k, 128.0 + side * l.2 * k, y + l.3 * k + 8.0, leg, black, 1.0)
+        }
+        if fine { c.line(128.0 + side * 10.0, y - 54.0, 128.0 + side * 26.0, y - 74.0, 6.0, black, 1.0) }
+    }
+    c.plate(kit.Plate { x: 128.0 - 25.0 * k, y: y - 62.0 * k, w: 50.0 * k, h: 50.0 * k, r: 25.0 * k }, 0x3A3A3F, black, 1.0)
+    let shell = kit.Plate { x: 128.0 - 46.0 * k, y: y - 42.0 * k, w: 92.0 * k, h: 104.0 * k, r: 46.0 * k }
+    c.shadow(kit.Plate { y: shell.y + 6.0, ..shell }, 10.0, 0.7)
+    c.plate(shell, 0xFFC04A, 0xDD7410, 1.0)
+    c.line(128.0, y - 40.0 * k, 128.0, y + 60.0 * k, 6.0 * k, black, 1.0)
+    if fine {
+        c.line(128.0 - 45.0, y - 14.0, 128.0 + 45.0, y - 14.0, 5.0, black, 0.9)
+        c.line(100.0, y + 4.0, 98.0, y + 26.0, 9.0, 0xFFF1D0, 0.75)
+        c.icon_keys(0xD6D6DA, 0xFAFAFA)
+    }
+}

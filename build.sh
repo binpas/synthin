@@ -20,6 +20,7 @@ plist() {
 <key>CFBundleIdentifier</key><string>io.github.binpas.$2.$3</string>
 <key>CFBundleName</key><string>$2</string>
 <key>CFBundlePackageType</key><string>$3</string>
+<key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -37,7 +38,14 @@ on_linux() {
     [ "$1" = install ] || return 0
     install -Dm755 "build/$name" "$HOME/.local/bin/$name"
     install -Dm755 "build/$inside" "$HOME/.vst3/$inside"
-    install -Dm644 "$name/$name.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/$name.desktop"
+    share=${XDG_DATA_HOME:-$HOME/.local/share}
+    install -Dm644 "$name/$name.desktop" "$share/applications/$name.desktop"
+    for picture in "$name"/app/icon/*.png; do
+        size=$(basename "$picture" .png)
+        install -Dm644 "$picture" "$share/icons/hicolor/${size}x$size/apps/$name.png"
+    done
+    # Desktops that keep a list of icons look again when the folder is newer.
+    touch "$share/icons/hicolor"
     echo "installed: ~/.local/bin/$name and ~/.vst3/$name.vst3"
 }
 
@@ -45,10 +53,12 @@ on_mac() {
     app=build/$name.app/Contents
     plug=build/$name.vst3/Contents
     rm -rf "build/$name.app" "build/$name.vst3"
-    mkdir -p "$app/MacOS" "$app/Frameworks" "$plug/MacOS"
+    mkdir -p "$app/MacOS" "$app/Frameworks" "$app/Resources" "$plug/MacOS" "$plug/Resources"
     blood build "$package.app.main" -o "$app/MacOS/$name"
     blood build "$package.vst3" --emit cdylib -o "$plug/MacOS/$name"
     cp shared/app/lib/macos/libSDL3.dylib "$app/Frameworks/"
+    cp "$name/app/icon/icon.icns" "$app/Resources/"
+    cp "$name/app/icon/icon.icns" "$plug/Resources/"
     plist "$app/Info.plist" "$name" APPL
     plist "$plug/Info.plist" "$name" BNDL
     printf 'BNDL????' > "$plug/PkgInfo"
