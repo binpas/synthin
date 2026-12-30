@@ -55,21 +55,38 @@ pub fn data_root() -> str needs { std.sys.Env } {
 pub fn data_dir(b: Board) -> str needs { std.sys.Env } { std.path.join(data_root(), b.model.name) }
 fn preset_dir(b: Board) -> str needs { std.sys.Env } { std.path.join(data_dir(b), "presets") }
 
-/// The names of all presets: first those of the synth, then those of the player in order.
+/// The files of the player with this ending, in order and without it.
+fn own_files(b: Board, ending: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let files = std.sys.Fs.list(preset_dir(b)) ?? []
+    for f in files { if f.name.ends_with(ending) && f.name.len() > ending.len() { out.push(f.name[0..f.name.len() - ending.len()].clone()) } }
+    out.sort()
+    out
+}
+fn cartridge(b: Board, name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } { std.sys.Fs.read(std.path.join(preset_dir(b), "$name.syx")) ?? [] }
+/// The names of all presets: first those of the synth, then those of the player, then the voices of his cartridges.
 pub fn preset_names(b: Board) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
     for f in b.model.factory { out.push(f.name.clone()) }
-    let own: Vec<str> = []
-    let files = std.sys.Fs.list(preset_dir(b)) ?? []
-    for f in files { if f.name.ends_with(".syn") && f.name.len() > 4 { own.push(f.name[0..f.name.len() - 4].clone()) } }
-    own.sort()
-    for n in move own { out.push(move n) }
+    for n in own_files(b, ".syn") { out.push(n.clone()) }
+    if b.model.packed.len() > 0 { for f in own_files(b, ".syx") { for n in cartridge_names(cartridge(b, f)) { out.push(n.clone()) } } }
     out
 }
 /// Loads preset `index` of `names`. False when the file is gone.
 pub fn load_preset(b: Board, names: [str], index: u64) -> bool needs { std.sys.Env, std.sys.Fs } {
     if index >= names.len() { return false }
     if index < b.model.factory.len() { load_factory(b, index); return true }
+    let first = b.model.factory.len() + own_files(b, ".syn").len()
+    if index >= first && b.model.packed.len() > 0 {
+        let left = index - first
+        for f in own_files(b, ".syx") {
+            let bytes = cartridge(b, f)
+            let n = cartridge_names(bytes).len()
+            if left < n { b.set_word(.PresetIndex, index.to_u32()); return load_cartridge(b, bytes, left) }
+            left -= n
+        }
+        return false
+    }
     let text = std.sys.Fs.read_text(std.path.join(preset_dir(b), "${names[index]}.syn")) ?? ""
     if text.is_empty() { return false }
     load_text(b, text, true)

@@ -1,0 +1,198 @@
+/// Eight keys of six operators each. An operator is a sine with its own envelope; it can be heard, or move
+/// the phase of others. Lane `i` of every vector belongs to key `i` of this bank.
+namespace dexter
+
+/// What moves a bank during the next tick, lane by lane.
+@derive(Copy) struct Aim {
+    /// Semitones: the note as it glides, and what bends every operator, also the fixed ones.
+    pitch: [f32; 8] = [60.0; 8], bend: [f32; 8] = [0.0; 8]
+    note: [i32; 8] = [60; 8], velocity: [f32; 8] = [0.0; 8]
+    /// From 0 to 1: how far the LFO swings the pitch, and how far it takes the loudness away.
+    swing: [f32; 8] = [0.0; 8], shake: [f32; 8] = [0.0; 8]
+    /// Steps of loudness for the operators that only move others.
+    bright: [f32; 8] = [0.0; 8]
+    gain: [f32; 8] = [0.0; 8]
+    gate: [bool; 8] = [false; 8]
+    /// The LFO from -1 to 1.
+    lfo: f32 = 0.0
+}
+
+/// The envelopes of one operator. Levels are octaves of loudness, so that they fall evenly to the ear.
+@derive(Copy) struct Env {
+    level: [f32; 8] = [0.0; 8]
+    /// The point that it goes to: 0 to 3. At 4 it has arrived at the last one.
+    point: [u64; 8] = [4; 8]
+    /// Seconds to wait before it goes on, or less than zero when it has just turned to a new point.
+    wait: [f32; 8] = [-1.0; 8]
+}
+/// How loud an operator is when the envelope stands at `level`: `top` is its own loudness in 1/256 octaves.
+@inline fn goal(level: i32, top: i32) -> f32 { std.num.max((hard_level(level) >> 1) * 64 + top - 4256, 16).to_f32() / 256.0 }
+
+fn Env.step(mut e: Env, i: u64, p: [f32], top: i32, more: i32, gate: bool, dt: f32) {
+    let at = e.point[i]
+    if !gate && at < 3 { e.point[i] = 3; e.wait[i] = -1.0; at = 3 }
+    if at == 3 && gate {
+        // It rests at the third level, and follows when someone moves that.
+        e.level[i] += (goal(p[L1 + 2].to_i32(), top) - e.level[i]) * 0.2
+        return
+    }
+    if at == 4 {
+        // On the DX7 a sound whose last level is not zero goes on for ever. Here it fades in the end.
+        e.level[i] = std.f32.max(e.level[i] - dt * 0.7, 0.0)
+        return
+    }
+    let level = p[L1 + at].to_i32()
+    let rate = p[R1 + at].to_i32()
+    let to = goal(level, top)
+    let now = e.level[i]
+    if e.wait[i] < 0.0 {
+        let still = (to - now).abs() < 0.004
+        e.wait[i] = if at == 0 && level == 0 { hard_wait(rate, more) * 0.05 } else if still { hard_wait(rate, more) } else { 0.0 }
+    }
+    if e.wait[i] > dt { e.wait[i] -= dt; return }
+    let by = hard_rate(rate, more) * dt
+    if to > now {
+        // It jumps over what no one hears, and slows down toward the top.
+        let up = std.f32.max(now, 6.703125)
+        now = up + std.f32.floor(17.0 - up) * by
+        if now < to { e.level[i] = now; return }
+    } else {
+        now -= by
+        if now > to { e.level[i] = now; return }
+    }
+    e.level[i] = to
+    e.point[i] = at + 1
+    e.wait[i] = -1.0
+}
+
+@derive(Copy) struct Bank {
+    priv phase: [simd<f32, 8>; 6], priv step: [kit.Ramp; 6], priv gain: [kit.Ramp; 6], priv back: kit.Ramp
+    /// The last four samples of the operator that feeds back.
+    priv past: [simd<f32, 8>; 4]
+    priv env: [Env; 6]
+    /// The pitch envelope in octaves.
+    priv pitch: [f32; 8] = [0.0; 8], priv pitch_point: [u64; 8] = [4; 8]
+    /// How loud each key is, from 0 to 1.
+    loud: [f32; 8] = [0.0; 8]
+}
+fn Bank.new() -> Bank {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    Bank { phase: [z; 6], step: [kit.Ramp.new(0.001); 6], gain: [r; 6], back: r, past: [z; 4], env: [Env {}; 6] }
+}
+fn Bank.strike(mut y: Bank, lane: u64, v: [f32]) {
+    for op in 0..6u64 { y.env[op].point[lane] = 0; y.env[op].wait[lane] = -1.0 }
+    y.pitch_point[lane] = 0
+    y.pitch[lane] = pitch_level(v[PL1 + 3].to_i32())
+    if v[KEY_SYNC] > 0.5 {
+        for op in 0..6u64 { let a = std.simd.f32x8.to_array(y.phase[op]); a[lane] = 0.0; y.phase[op] = std.simd.f32x8.from_array(a) }
+    }
+}
+fn Bank.step_pitch(mut y: Bank, i: u64, v: [f32], gate: bool, dt: f32) {
+    let at = y.pitch_point[i]
+    if !gate && at < 3 { at = 3; y.pitch_point[i] = 3 }
+    if at > 3 { return }
+    let holds = at == 3 && gate
+    let to = pitch_level(v[PL1 + (if holds { 2u64 } else { at })].to_i32())
+    let by = pitch_rate(v[PR1 + (if holds { 2u64 } else { at })].to_i32()) * dt
+    let far = to - y.pitch[i]
+    if far.abs() > by { y.pitch[i] += std.f32.copysign(by, far); return }
+    y.pitch[i] = to
+    if !holds { y.pitch_point[i] = at + 1 }
+}
+
+/// Moves the envelopes and aims every ramp. `v` holds all controls in their units.
+fn Bank.aim(mut y: Bank, v: [f32], how: Algorithm, a: Aim, rate: f32) {
+    let dt = kit.TICK.to_f32() / rate
+    let fine = rate * 2.0
+    let busy: [bool; 8] = [false; 8]
+    for i in 0..8u64 { busy[i] = a.gate[i] || y.loud[i] > 0.0; y.loud[i] = 0.0; if busy[i] { y.step_pitch(i, v, a.gate[i], dt) } }
+    let sense = PITCH_SENSE[v[PITCH_SHAKE].to_u64()]
+    // The chip makes room when several operators are heard.
+    let share = 1.0 / how.outputs().to_f32()
+    for op in 0..6u64 {
+        let p = v[op * OP_COUNT..(op + 1) * OP_COUNT]
+        let heard = how.hears(op)
+        let on = p[ON] > 0.5
+        let own = hard_level(p[LEVEL].to_i32())
+        let shaken = LEVEL_SENSE[p[SHAKE].to_u64()]
+        let fixed = p[FIXED] > 0.5
+        // Octaves over the note, or over one cycle in a second.
+        let ratio = if fixed { ((p[COARSE].to_u64() & 3).to_f32() + p[FINE] / 100.0) * 3.3219281 + std.f32.max(p[DETUNE], 0.0) * 0.000802 }
+            else { (if p[COARSE] < 0.5 { -1.0 } else { std.f32.log2(p[COARSE]) }) + std.f32.log2(1.0 + p[FINE] / 100.0) }
+        let step: [f32; 8] = [0.001; 8]
+        let gain: [f32; 8] = [0.0; 8]
+        for i in 0..8u64 {
+            if !busy[i] { continue }
+            let note = a.note[i]
+            let scaled = own + key_level(note, p[BREAK].to_i32(), (p[DEPTH_L].to_i32(), p[CURVE_L].to_u32()), (p[DEPTH_R].to_i32(), p[CURVE_R].to_u32()))
+            let more = if heard { 0.0 } else { a.bright[i] }
+            let top = std.num.max((std.f32.min(scaled.to_f32() + more, 127.0) * 32.0).to_i32() + hard_velocity(a.velocity[i], p[VELOCITY].to_i32()), 0)
+            y.env[op].step(i, p, top, key_rate(note, p[RATE_KEY].to_i32()), a.gate[i], dt)
+            let level = y.env[op].level[i]
+            // The LFO takes loudness away, more and more the deeper it goes.
+            if shaken > 0.0 { level -= level * 0.0119 * (std.f32.exp(4.48 * shaken * a.shake[i]) - 1.0) }
+            let loud = if level < 0.08 || !on { 0.0 } else { kit.pow2(level - 14.0) }
+            if heard { y.loud[i] = std.f32.max(y.loud[i], if loud < 0.0002 { 0.0 } else { loud * 0.5 }) }
+            gain[i] = if heard { loud * share * a.gain[i] } else { loud }
+            let bend = a.bend[i] / 12.0
+            let hz = if fixed { ratio + bend } else {
+                let base = (a.pitch[i] - 69.0) / 12.0 + 8.7813597
+                // A step of detuning is wider for low notes, measured in cents.
+                let apart = p[DETUNE] * 0.0029857 * std.f32.exp(-0.396 * base) * base
+                base + ratio + apart + bend + y.pitch[i] + a.lfo * a.swing[i] * sense
+            }
+            step[i] = std.f32.min(kit.pow2(hz) / fine, 0.45)
+        }
+        y.step[op].aim(std.simd.f32x8.from_array(step))
+        y.gain[op].aim(std.simd.f32x8.from_array(gain))
+    }
+    let back = v[FEEDBACK]
+    y.back.aim(kit.all8(if back < 0.5 { 0.0 } else { kit.pow2(back - 8.0) }))
+}
+
+/// Sine of any phase that is not far from zero, counted in cycles.
+@inline fn wave(x: simd<f32, 8>) -> simd<f32, 8> {
+    // Adding and taking away this number leaves the nearest whole one.
+    let round = kit.all8(12582912.0)
+    let r = x - ((x + round) - round)
+    let quarter = kit.all8(0.25)
+    let half = kit.all8(0.5)
+    let f = kit.pick(r > quarter, half - r, kit.pick(r < kit.all8(-0.25), kit.all8(-0.5) - r, r)) * kit.all8(std.f32.TAU)
+    let q = f * f
+    f * (kit.all8(0.9999966) + q * (kit.all8(-0.16664824) + q * (kit.all8(0.00830629) + q * kit.all8(-0.00018363))))
+}
+
+/// Adds one tick of this bank to the two channels.
+fn Bank.play(mut state: Bank, how: Algorithm, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    // Work on a copy: it stays in registers during the loop.
+    let y = state
+    let near = kit.all8(1.0) - side
+    // Who moves whom, as a list for each operator.
+    let from: [[u64; 3]; 6] = [[0; 3]; 6]
+    let count: [u64; 6] = [0; 6]
+    for op in 0..6u64 { for other in 0..6u64 { if how.moves(op, other) { from[op][count[op]] = other; count[op] += 1 } } }
+    let out: [simd<f32, 8>; 6] = [kit.all8(0.0); 6]
+    for n in 0..kit.FINE {
+        let back = y.back.next()
+        let sum = kit.all8(0.0)
+        // The numbers of those that move others are always higher.
+        for k in 0..6u64 {
+            let op = 5 - k
+            y.phase[op] = kit.wrap(y.phase[op] + y.step[op].next())
+            let x = y.phase[op]
+            for j in 0..count[op] { x += out[from[op][j]] }
+            // The hardware feeds back the mean of its last two samples. At twice the rate, they are these.
+            if op == how.into { x += (y.past[1] + y.past[3]) * kit.all8(0.5) * back }
+            out[op] = wave(x) * y.gain[op].next()
+            if how.hears(op) { sum += out[op] }
+        }
+        y.past[3] = y.past[2]
+        y.past[2] = y.past[1]
+        y.past[1] = y.past[0]
+        y.past[0] = out[how.from]
+        left[n] += std.simd.f32x8.reduce_add(sum * near)
+        right[n] += std.simd.f32x8.reduce_add(sum * side)
+    }
+    state = y
+}

@@ -1,0 +1,186 @@
+/// The controls of dexter and what is special about it. They are those of the Yamaha DX7, with its numbers
+/// from 0 to 99, so that its sounds fit; after them come effects and what the hands do.
+namespace dexter
+
+/// Controls that each of the six operators has. The index of one in operator 2 is `OP_COUNT` more.
+pub const ON: u64 = 0
+pub const COARSE: u64 = 1
+pub const FINE: u64 = 2
+pub const DETUNE: u64 = 3
+pub const FIXED: u64 = 4
+pub const LEVEL: u64 = 5
+pub const R1: u64 = 6
+pub const L1: u64 = 10
+pub const BREAK: u64 = 14
+pub const DEPTH_L: u64 = 15
+pub const DEPTH_R: u64 = 16
+pub const CURVE_L: u64 = 17
+pub const CURVE_R: u64 = 18
+pub const RATE_KEY: u64 = 19
+pub const VELOCITY: u64 = 20
+pub const SHAKE: u64 = 21
+pub const OP_COUNT: u64 = 22
+
+pub const ALGORITHM: u64 = 132
+pub const FEEDBACK: u64 = 133
+pub const KEY_SYNC: u64 = 134
+pub const TRANSPOSE: u64 = 135
+pub const LFO_WAVE: u64 = 136
+pub const LFO_SPEED: u64 = 137
+pub const LFO_DELAY: u64 = 138
+pub const LFO_PITCH: u64 = 139
+pub const LFO_LEVEL: u64 = 140
+pub const LFO_SYNC: u64 = 141
+pub const PITCH_SHAKE: u64 = 142
+pub const PR1: u64 = 143
+pub const PL1: u64 = 147
+pub const BRIGHT: u64 = 151
+pub const VOLUME: u64 = 152
+pub const TUNE: u64 = 153
+pub const ASSIGN: u64 = 154
+pub const PORTAMENTO: u64 = 155
+pub const BEND: u64 = 156
+pub const WHEEL: u64 = 157
+pub const WHEEL_TO: u64 = 158
+pub const TOUCH: u64 = 159
+pub const TOUCH_TO: u64 = 160
+pub const MPE: u64 = 161
+pub const SPREAD: u64 = 162
+pub const CONVERTER: u64 = 163
+pub const CHORUS: u64 = 164
+pub const CHORUS_SPEED: u64 = 165
+pub const CHORUS_DEPTH: u64 = 166
+pub const DRIVE: u64 = 167
+pub const DELAY_TIME: u64 = 168
+pub const DELAY_FEED: u64 = 169
+pub const DELAY_MIX: u64 = 170
+pub const REVERB_TIME: u64 = 171
+pub const REVERB_DAMP: u64 = 172
+pub const REVERB_MIX: u64 = 173
+pub const CONTROL_COUNT: u64 = 174
+pub const KEYS: u64 = 16
+
+/// A number of the DX7: from 0 to `top`, in whole steps.
+fn digit(key: str, name: str, section: str, top: u32, init: u32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Number, hi: top.to_f32(), init: init.to_f32(), steps: top } }
+fn choice(key: str, name: str, section: str, choices: str, init: u32) -> kit.Spec {
+    let top = choices.split("|").len().to_u32() - 1
+    kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Names, hi: top.to_f32(), init: init.to_f32(), steps: top, choices: choices.clone() }
+}
+priv const CURVES: str = "-LIN|-EXP|+EXP|+LIN"
+priv const TARGETS: str = "PITCH|LEVEL|EG BIAS|BRIGHT"
+/// The hundred notes that a break point can be, from A-1 on, as the DX7 counts them.
+fn break_notes() -> str {
+    let names: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let out = ""
+    for i in 0..100u64 { let n = i + 9; if i > 0 { out.push("|") }; out.push("${names[n % 12]}${(n / 12).to_i64() - 1}") }
+    out
+}
+fn operator_specs(op: u64) -> Vec<kit.Spec> {
+    let out = [
+        choice("on", "ON", "", "OFF|ON", 1), digit("coarse", "COARSE", "", 31, 1), digit("fine", "FINE", "", 99, 0)
+        kit.Spec { key: "detune", name: "DETUNE", unit: .Number, lo: -7.0, hi: 7.0, steps: 14 }
+        choice("fixed", "MODE", "", "RATIO|FIXED", 0), digit("level", "LEVEL", "", 99, if op == 0 { 99 } else { 0 })
+    ]
+    for i in 1..5u64 { out.push(digit("r$i", "RATE $i", "", 99, 99)) }
+    for i in 1..5u64 { out.push(digit("l$i", "LEVEL $i", "EG ", 99, if i == 4 { 0 } else { 99 })) }
+    out.push(choice("break", "BREAK PT", "", break_notes(), 39))
+    out.push(digit("depth_l", "L DEPTH", "", 99, 0))
+    out.push(digit("depth_r", "R DEPTH", "", 99, 0))
+    out.push(choice("curve_l", "L CURVE", "", CURVES, 0))
+    out.push(choice("curve_r", "R CURVE", "", CURVES, 0))
+    out.push(digit("rate_key", "RATE SCALE", "", 7, 0))
+    out.push(digit("velocity", "VELOCITY", "", 7, 0))
+    out.push(digit("shake", "AMP MOD", "", 3, 0))
+    out
+}
+fn shared_specs() -> Vec<kit.Spec> {
+    let out = [
+        kit.Spec { key: "algorithm", name: "ALGORITHM", unit: .Number, lo: 1.0, hi: 32.0, init: 1.0, steps: 31 }, digit("feedback", "FEEDBACK", "", 7, 0), choice("key_sync", "KEY SYNC", "", "OFF|ON", 1)
+        kit.Spec { key: "transpose", name: "TRANSPOSE", unit: .Semitones, lo: -24.0, hi: 24.0, steps: 48 }
+        choice("lfo_wave", "WAVE", "LFO ", "TRI|SAW DN|SAW UP|SQUARE|SINE|S&H", 0), digit("lfo_speed", "SPEED", "LFO ", 99, 35), digit("lfo_delay", "DELAY", "LFO ", 99, 0)
+        digit("lfo_pitch", "PITCH", "LFO ", 99, 0), digit("lfo_level", "LEVEL", "LFO ", 99, 0), choice("lfo_sync", "SYNC", "LFO ", "OFF|ON", 1), digit("pitch_shake", "PITCH SENS", "", 7, 3)
+    ]
+    for i in 1..5u64 { out.push(digit("pr$i", "RATE $i", "Pitch ", 99, 99)) }
+    for i in 1..5u64 { out.push(digit("pl$i", "LEVEL $i", "Pitch ", 99, 50)) }
+    for s in [
+        kit.Spec { key: "bright", name: "BRIGHT", unit: .Signed, lo: -1.0 }
+        kit.Spec { key: "volume", name: "VOLUME", unit: .Percent, init: 0.7 }
+        kit.Spec { key: "tune", name: "TUNE", unit: .Cents, lo: -50.0, hi: 50.0 }
+        choice("assign", "ASSIGN", "", "SOLO|UNISON|POLY", 2)
+        kit.Spec { key: "portamento", name: "PORTA", unit: .Seconds, lo: 0.001, hi: 4.0, init: 0.001 }
+        kit.Spec { key: "bend", name: "BEND", unit: .Semitones, hi: 24.0, init: 2.0, steps: 24 }
+        kit.Spec { key: "wheel", name: "WHEEL", unit: .Percent, init: 0.5 }, choice("wheel_to", "TO", "Wheel ", TARGETS, 0)
+        kit.Spec { key: "touch", name: "TOUCH", unit: .Percent, init: 0.3 }, choice("touch_to", "TO", "Touch ", TARGETS, 3)
+        choice("mpe", "MPE", "", "OFF|ON", 0)
+        kit.Spec { key: "spread", name: "SPREAD", unit: .Percent, init: 0.3 }
+        choice("converter", "DAC", "", "CLEAN|1983", 0)
+        choice("chorus", "CHORUS", "", "OFF|CHORUS|ENSEMBLE|TREMOLO", 0)
+        kit.Spec { key: "chorus_speed", name: "SPEED", section: "Chorus ", unit: .Hertz, lo: 0.05, hi: 10.0, init: 0.6 }
+        kit.Spec { key: "chorus_depth", name: "DEPTH", section: "Chorus ", unit: .Percent, init: 0.4 }
+        kit.Spec { key: "drive", name: "DRIVE", unit: .Percent }
+        kit.Spec { key: "delay_time", name: "DELAY", unit: .Seconds, lo: 0.02, hi: 1.6, init: 0.38 }
+        kit.Spec { key: "delay_feed", name: "FEED", section: "Delay ", unit: .Percent, init: 0.35 }
+        kit.Spec { key: "delay_mix", name: "ECHO", unit: .Percent }
+        kit.Spec { key: "reverb_time", name: "SPACE", unit: .Seconds, lo: 0.3, hi: 30.0, init: 2.5 }
+        kit.Spec { key: "reverb_damp", name: "DAMP", unit: .Percent, init: 0.4 }
+        kit.Spec { key: "reverb_mix", name: "REVERB", unit: .Percent, init: 0.15 },
+    ] { out.push(s.clone()) }
+    out
+}
+
+/// Where the controls are in a voice of a cartridge. The sixth operator comes first there.
+fn packed() -> Vec<kit.Packed> {
+    let out: Vec<kit.Packed> = []
+    for op in 0..6u64 {
+        let id = op * OP_COUNT
+        let bank = (5 - op) * 17
+        let one = (5 - op) * 21
+        for i in 0..4u64 { out.push(kit.Packed { id: id + R1 + i, byte: bank + i, single: one + i }); out.push(kit.Packed { id: id + L1 + i, byte: bank + 4 + i, single: one + 4 + i }) }
+        for (what, byte, shift, mask, single) in [
+            (BREAK, 8u64, 0u32, 127u32, 8u64), (DEPTH_L, 9, 0, 127, 9), (DEPTH_R, 10, 0, 127, 10), (CURVE_L, 11, 0, 3, 11), (CURVE_R, 11, 2, 3, 12), (RATE_KEY, 12, 0, 7, 13), (DETUNE, 12, 3, 15, 20)
+            (SHAKE, 13, 0, 3, 14), (VELOCITY, 13, 2, 7, 15), (LEVEL, 14, 0, 127, 16), (FIXED, 15, 0, 1, 17), (COARSE, 15, 1, 31, 18), (FINE, 16, 0, 127, 19),
+        ] { out.push(kit.Packed { id: id + what, byte: bank + byte, shift, mask, single: one + single }) }
+    }
+    for i in 0..4u64 { out.push(kit.Packed { id: PR1 + i, byte: 102 + i, single: 126 + i }); out.push(kit.Packed { id: PL1 + i, byte: 106 + i, single: 130 + i }) }
+    for (id, byte, shift, mask, single) in [
+        (ALGORITHM, 110u64, 0u32, 31u32, 134u64), (FEEDBACK, 111, 0, 7, 135), (KEY_SYNC, 111, 3, 1, 136), (LFO_SPEED, 112, 0, 127, 137), (LFO_DELAY, 113, 0, 127, 138), (LFO_PITCH, 114, 0, 127, 139)
+        (LFO_LEVEL, 115, 0, 127, 140), (LFO_SYNC, 116, 0, 1, 141), (LFO_WAVE, 116, 1, 7, 142), (PITCH_SHAKE, 116, 4, 7, 143), (TRANSPOSE, 117, 0, 63, 144),
+    ] { out.push(kit.Packed { id, byte, shift, mask, single }) }
+    out
+}
+
+priv const PUSH_PAGES: [[u64; 8]; 8] = [
+    [COARSE, FINE, DETUNE, FIXED, LEVEL, VELOCITY, SHAKE, RATE_KEY]
+    [6, 7, 8, 9, 10, 11, 12, 13]
+    [BREAK, CURVE_L, DEPTH_L, DEPTH_R, CURVE_R, RATE_KEY, VELOCITY, ON]
+    [ALGORITHM, FEEDBACK, BRIGHT, KEY_SYNC, TRANSPOSE, TUNE, ASSIGN, PORTAMENTO]
+    [LFO_WAVE, LFO_SPEED, LFO_DELAY, LFO_PITCH, LFO_LEVEL, PITCH_SHAKE, LFO_SYNC, CONVERTER]
+    [143, 144, 145, 146, 147, 148, 149, 150]
+    [WHEEL, WHEEL_TO, TOUCH, TOUCH_TO, BEND, MPE, SPREAD, VOLUME]
+    [CHORUS, CHORUS_DEPTH, DRIVE, DELAY_TIME, DELAY_MIX, REVERB_TIME, REVERB_DAMP, REVERB_MIX]
+]
+/// The teal of the buttons, their lilac, and the pink of the one that stores.
+priv const PUSH_PALETTE: [kit.Paint; 8] = [
+    kit.Paint { index: kit.LED_ONE, ink: 0x00FFC0 }, kit.Paint { index: kit.LED_ONE_DIM, ink: 0x006048 }, kit.Paint { index: kit.LED_TWO, ink: 0x7040FF }, kit.Paint { index: kit.LED_TWO_DIM, ink: 0x301880 }
+    kit.Paint { index: kit.LED_ALL, ink: 0xFF2850 }, kit.Paint { index: kit.LED_SCALE, ink: 0x00A0FF }, kit.Paint { index: kit.LED_FAINT, ink: 0x707070 }
+    kit.Paint { index: kit.LED_HOT, ink: 0xFFFFFF },
+]
+priv const WIRING: [kit.Wiring; 8] = [
+    kit.Wiring { cc: 5, id: PORTAMENTO }, kit.Wiring { cc: 7, id: VOLUME }, kit.Wiring { cc: 71, id: FEEDBACK }, kit.Wiring { cc: 74, id: BRIGHT }
+    kit.Wiring { cc: 76, id: LFO_SPEED }, kit.Wiring { cc: 77, id: LFO_PITCH }, kit.Wiring { cc: 91, id: REVERB_MIX }, kit.Wiring { cc: 93, id: CHORUS_DEPTH },
+]
+
+pub fn model() -> kit.Model {
+    let controls: Vec<kit.Spec> = Vec.with_capacity(CONTROL_COUNT)
+    for op in 0..6u64 { for s in operator_specs(op) { let own = s.clone(); own.key = "${op + 1}.${s.key}"; controls.push(move own) } }
+    for s in shared_specs() { controls.push(s.clone()) }
+    kit.Model {
+        // The class spells "dexter" and "vst3 v1".
+        name: "dexter", class: (0x6465787465720000, 0x7673743320763101), controls, keys: KEYS, layer: OP_COUNT, prefix: ["OP1 ", "OP2 ", "OP3 ", "OP4 ", "OP5 ", "OP6 "]
+        factory: factory(), first: 0, wiring: [w for w in WIRING], packed: packed()
+        desk: kit.Desk {
+            tabs: ["OPERATOR", "ENVELOPE", "KEYBOARD", "ALGORITHM", "LFO", "PITCH EG", "HANDS", "SPACE"], pages: PUSH_PAGES, own: 3
+            inks: [0x2BE0B4, 0x9A80FF, 0xFF6078], palette: PUSH_PALETTE, voices: ["OP 1", "OP 2", "OP 3", "OP 4", "OP 5", "OP 6"], switch: .Some(ON), master: VOLUME, swing: BRIGHT
+        }
+    }
+}

@@ -1,0 +1,8 @@
+/// dexter as a program.
+Package {
+    name: "dexter.app"
+    version: "0.1.0"
+    entry: "dexter.app.main"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "dexter" }]
+    ffi: Ffi { symbols: ["synth_audio"] }
+}

@@ -7,12 +7,12 @@ priv const RING_LEN: u64 = 256
 priv const CC_AT: u64 = 0
 priv const PAD_AT: u64 = CC_AT + 128
 priv const VOICE_AT: u64 = PAD_AT + 64
-priv const NAME_AT: u64 = VOICE_AT + 8
+priv const NAME_AT: u64 = VOICE_AT + 16
 priv const RINGS_AT: u64 = NAME_AT + 8
 priv const SCOPE_AT: u64 = RINGS_AT + 3 * (RING_LEN + 2)
 priv const WORDS_AT: u64 = SCOPE_AT + SCOPE_LEN
 /// After the fixed part come the controls, and then a mark for each that moved.
-priv const CONTROLS_AT: u64 = WORDS_AT + 17
+priv const CONTROLS_AT: u64 = WORDS_AT + 18
 
 /// A queue with one writer and one reader.
 @derive(Copy, Eq) pub enum Ring {
@@ -26,7 +26,7 @@ priv const CONTROLS_AT: u64 = WORDS_AT + 17
 fn Ring.at(r: Ring) -> u64 { RINGS_AT + (match r { .Midi => 0u64, .Hand => 1, .Push => 2 }) * (RING_LEN + 2) }
 
 /// Single words by name.
-@derive(Copy, Eq) pub enum Word { ScopeHead, PeakLeft, PeakRight, Learn, Load, PresetIndex, PushState, Bend, MidiSeen, Devices, PushWanted, Sub, PresetSerial, Running, DevicesWanted, PushTaken, MidiOpen }
+@derive(Copy, Eq) pub enum Word { ScopeHead, PeakLeft, PeakRight, Learn, Load, PresetIndex, PushState, Bend, MidiSeen, Devices, PushWanted, Sub, PresetSerial, Running, DevicesWanted, PushTaken, MidiOpen, Wheel }
 fn Word.at(w: Word) -> u64 {
     WORDS_AT + (match w {
         .ScopeHead => 0u64
@@ -46,6 +46,7 @@ fn Word.at(w: Word) -> u64 {
         .DevicesWanted => 14
         .PushTaken => 15
         .MidiOpen => 16
+        .Wheel => 17
     })
 }
 
@@ -129,13 +130,13 @@ pub fn Board.set_pad_note(b: Board, pad: u64, note: Option<u32>) { b.put(PAD_AT 
 
 /// What voice `i` plays: its note, how loud it is now, and whether its key is down.
 pub fn Board.voice(b: Board, i: u64) -> Sounding {
-    let v = b.read(VOICE_AT + i % 8)
+    let v = b.read(VOICE_AT + i % 16)
     Sounding { note: v & 127, level: ((v >> 8) & 255).to_f32() / 255.0, touch: ((v >> 16) & 127).to_f32() / 127.0, down: v >> 31 == 1 }
 }
 pub fn Board.set_voice(b: Board, i: u64, s: Sounding) {
     let level = (std.f32.clamp(s.level, 0.0, 1.0) * 255.0).to_u32()
     let touch = (std.f32.clamp(s.touch, 0.0, 1.0) * 127.0).to_u32()
-    b.put(VOICE_AT + i % 8, (s.note & 127) | (level << 8) | (touch << 16) | (if s.down { 0x80000000u32 } else { 0 }))
+    b.put(VOICE_AT + i % 16, (s.note & 127) | (level << 8) | (touch << 16) | (if s.down { 0x80000000u32 } else { 0 }))
 }
 @derive(Copy) pub struct Sounding { note: u32, level: f32 = 0.0, touch: f32 = 0.0, down: bool = false }
 

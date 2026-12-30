@@ -1,0 +1,99 @@
+/// Where everything is on the panel of dexter. The DX7 has one slider for 150 numbers; here all of them are
+/// in sight at once, in a table with a row for each operator.
+namespace dexter
+
+pub const SIZE: (f32, f32) = (1600.0, 800.0)
+priv const ROWS_Y: f32 = 286.0
+priv const ROW: f32 = 34.0
+priv const CELL_H: f32 = 26.0
+/// The place of the global numbers: three rows of thirteen.
+priv const GLOBALS_X: f32 = 808.0
+priv const GLOBALS_Y: f32 = 134.0
+priv const GLOBAL_ROW: f32 = 38.0
+priv const VOICES_Y: f32 = 522.0
+priv const VOICE_ROW: f32 = 46.0
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 800.0, keys: kit.Keybed { x: 176.0, y: 640.0, w: 1400.0, foot: 788.0, black: 96.0, rear: 0xD9CFBF, front: 0xF7EFE2 }
+    glass: kit.Spot { x: 344.0, y: 122.0, w: 274.0, h: 114.0 }, dot: 1.6, light: 0x18231A, crystal: true
+    ribbon: kit.Spot { x: 44.0, y: 662.0, w: 26.0, h: 104.0 }, upright: true, wheel: .Some(kit.Spot { x: 108.0, y: 662.0, w: 26.0, h: 104.0 })
+    lamps: [kit.Spot { x: 120.0, y: 118.0, w: 218.0, h: 120.0 }, kit.Spot { x: 18.0, y: 512.0, w: 1566.0, h: 92.0 }, kit.Spot { x: 24.0, y: 648.0, w: 132.0, h: 130.0 }]
+    store: kit.Spot { x: 130.0, y: 144.0, w: 56.0, h: 20.0 }, memory: kit.Spot { x: 194.0, y: 144.0, w: 56.0, h: 20.0 }
+    push: kit.Spot { x: 130.0, y: 200.0, w: 56.0, h: 20.0 }, off: kit.Spot { x: 194.0, y: 200.0, w: 56.0, h: 20.0 }
+    mark: 0xFF6078
+}
+
+/// A column of the table: a control of each operator.
+struct Column { id: u64, x: f32, w: f32 }
+priv const COLUMNS: [Column; 21] = [
+    Column { id: FIXED, x: 100.0, w: 50.0 }, Column { id: COARSE, x: 152.0, w: 46.0 }, Column { id: FINE, x: 200.0, w: 46.0 }, Column { id: DETUNE, x: 248.0, w: 46.0 }
+    Column { id: LEVEL, x: 360.0, w: 66.0 }
+    Column { id: 6, x: 606.0, w: 44.0 }, Column { id: 7, x: 652.0, w: 44.0 }, Column { id: 8, x: 698.0, w: 44.0 }, Column { id: 9, x: 744.0, w: 44.0 }
+    Column { id: 10, x: 800.0, w: 44.0 }, Column { id: 11, x: 846.0, w: 44.0 }, Column { id: 12, x: 892.0, w: 44.0 }, Column { id: 13, x: 938.0, w: 44.0 }
+    Column { id: BREAK, x: 1006.0, w: 48.0 }, Column { id: CURVE_L, x: 1056.0, w: 48.0 }, Column { id: DEPTH_L, x: 1106.0, w: 42.0 }, Column { id: DEPTH_R, x: 1150.0, w: 42.0 }, Column { id: CURVE_R, x: 1194.0, w: 48.0 }
+    Column { id: RATE_KEY, x: 1370.0, w: 56.0 }, Column { id: VELOCITY, x: 1450.0, w: 60.0 }, Column { id: SHAKE, x: 1512.0, w: 60.0 },
+]
+/// Pictures in each row: the envelope, and the level along the keyboard.
+fn envelope_spot(op: u64) -> kit.Spot { kit.Spot { x: 438.0, y: row_y(op), w: 158.0, h: CELL_H } }
+fn scaling_spot(op: u64) -> kit.Spot { kit.Spot { x: 1250.0, y: row_y(op), w: 108.0, h: CELL_H } }
+fn row_y(op: u64) -> f32 { ROWS_Y + op.to_f32() * ROW }
+
+/// The global numbers, row by row. A gap stands before those that start a group.
+struct Global { id: u64, row: u64, at: f32 }
+fn globals() -> Vec<Global> {
+    let rows: [[u64; 13]; 3] = [
+        [LFO_WAVE, LFO_SPEED, LFO_DELAY, LFO_SYNC, LFO_PITCH, LFO_LEVEL, PITCH_SHAKE, FEEDBACK, KEY_SYNC, TRANSPOSE, TUNE, ASSIGN, PORTAMENTO]
+        [PR1, PR1 + 1, PR1 + 2, PR1 + 3, PL1, PL1 + 1, PL1 + 2, PL1 + 3, WHEEL, WHEEL_TO, TOUCH, TOUCH_TO, BEND]
+        [CHORUS, CHORUS_SPEED, CHORUS_DEPTH, DRIVE, DELAY_TIME, DELAY_FEED, DELAY_MIX, REVERB_TIME, REVERB_DAMP, REVERB_MIX, SPREAD, CONVERTER, MPE]
+    ]
+    let out: Vec<Global> = []
+    for row in 0..3u64 {
+        let x: f32 = 0.0
+        for i in 0..13u64 {
+            let id = rows[row][i]
+            match id { FEEDBACK | ASSIGN | WHEEL | DRIVE | DELAY_TIME | REVERB_TIME | SPREAD => { x += 10.0 }, _ => {} }
+            out.push(Global { id, row, at: x })
+            x += GLOBAL_W + 2.0
+        }
+    }
+    out
+}
+priv const GLOBAL_W: f32 = 54.5
+
+/// The little pictures of all algorithms along the upper edge.
+fn chart(i: u64) -> kit.Spot { kit.Spot { x: 692.0 + (i % 16).to_f32() * 55.5, y: 14.0 + (i / 16).to_f32() * 46.0, w: 54.0, h: 44.0 } }
+fn operator_button(op: u64) -> kit.Spot { kit.Spot { x: 24.0, y: row_y(op), w: 64.0, h: CELL_H } }
+fn voice_button(i: u64) -> kit.Spot { kit.Spot { x: 24.0 + (i % 16).to_f32() * 97.2, y: VOICES_Y + (i / 16).to_f32() * VOICE_ROW, w: 94.0, h: 18.0 } }
+
+pub struct Face {}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for op in 0..6u64 {
+            let s = operator_button(op)
+            out.push(kit.Control { id: op * OP_COUNT + ON, look: .Lever, x: s.x, y: s.y, w: s.w, h: s.h })
+            for k in COLUMNS { out.push(kit.Control { id: op * OP_COUNT + k.id, look: .Lever, x: k.x, y: row_y(op), w: k.w, h: CELL_H }) }
+        }
+        for g in globals() { out.push(kit.Control { id: g.id, look: .Lever, x: GLOBALS_X + g.at, y: GLOBALS_Y + g.row.to_f32() * GLOBAL_ROW, w: GLOBAL_W, h: 24.0 }) }
+        out.push(kit.Control { id: ALGORITHM, look: .Lever, x: 632.0, y: 122.0, w: 164.0, h: 114.0 })
+        out.push(kit.Control { id: VOLUME, look: .Slider, x: 22.0, y: 122.0, w: 44.0, h: 114.0, slot: 24.0, long: 70.0 })
+        out.push(kit.Control { id: BRIGHT, look: .Slider, x: 70.0, y: 122.0, w: 44.0, h: 114.0, slot: 24.0, long: 70.0 })
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        for i in 0..32u64 {
+            if chart(i).has(x, y) { b.move_param(ALGORITHM, i.to_f32() / 31.0); return .Done }
+            if voice_button(i).has(x, y) { kit.load_factory(b, i); return .Done }
+        }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) { draw_pictures(mut c, b) }
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

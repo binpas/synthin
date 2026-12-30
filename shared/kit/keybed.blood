@@ -42,10 +42,10 @@ pub fn Keybed.draw(k: Keybed, mut c: Canvas) {
     c.rect(k.x - 2.0, k.y - 7.0, k.w + 4.0, 7.0, 0x0C0C0D, 1.0)
 }
 /// Keys go down when they play: a white one loses its front edge, and both lie in shade.
-fn Keybed.draw_played(k: Keybed, mut c: Canvas, b: Board, levels: [f32; 8]) {
+fn Keybed.draw_played(k: Keybed, mut c: Canvas, b: Board, levels: [f32; 16]) {
     let white = false
     for pass in 0..2u64 {
-        for i in 0..8u64 {
+        for i in 0..b.model.keys {
             let v = b.voice(i)
             if !v.down || v.note < KEY_FIRST || v.note > KEY_FIRST + 60 || is_black(v.note) != (pass == 1) { continue }
             if pass == 0 { white = true; k.white_key(mut c, k.key_x(v.note), levels[i]) } else { k.black_key(mut c, v.note, true) }

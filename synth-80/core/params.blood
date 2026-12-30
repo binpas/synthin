@@ -170,11 +170,11 @@ pub fn model() -> kit.Model {
     for s in SHARED_SPECS { controls.push(s.clone()) }
     kit.Model {
         // The class spells "synth-80" and "vst3 v1".
-        name: "synth-80", class: (0x73796E74682D3830, 0x7673743320763101), controls, layer: LAYER_COUNT, prefix: ("I ", "II ")
+        name: "synth-80", class: (0x73796E74682D3830, 0x7673743320763101), controls, layer: LAYER_COUNT, prefix: ["I ", "II "]
         factory: [f.clone() for f in FACTORY], first: 1, wiring: [w for w in WIRING]
         desk: kit.Desk {
             tabs: ["OSC", "FILTER", "CONTOUR", "AMP", "SUB OSC", "RING+KEYS", "ECHO", "SPACE"], pages: PUSH_PAGES, own: 4
-            inks: [0x2FE6E0, 0xFF3D7F, 0xFFA02E], palette: PUSH_PALETTE, voices: ("VOICE I", "VOICE II"), master: VOLUME, swing: BRILLIANCE
+            inks: [0x2FE6E0, 0xFF3D7F, 0xFFA02E], palette: PUSH_PALETTE, voices: ["VOICE I", "VOICE II"], master: VOLUME, swing: BRILLIANCE
         }
     }
 }

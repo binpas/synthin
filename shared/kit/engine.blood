@@ -31,16 +31,16 @@ pub struct Engine<V> {
     priv out_l: [f32; 16], priv out_r: [f32; 16], priv ready: u64 = 0
     priv peak_l: f32 = 0.0, priv peak_r: f32 = 0.0, priv quiet: f32 = 0.0
 }
-/// An engine for a synth with `count` controls.
-pub fn engine<V: Voices>(rate: f32, move voices: V, count: u64) -> Engine<V> {
+/// An engine for a synth with `count` controls and `keys` keys at once.
+pub fn engine<V: Voices>(rate: f32, move voices: V, count: u64, keys: u64) -> Engine<V> {
     let r = std.f32.clamp(rate, 22050.0, 384000.0)
-    Engine { rate: r, voices: voices.at_rate(r), keys: Keys.new(), habits: Habits {}, effects: Effects.new(r), halver: Halver.new(), at: zeros(count), value: zeros(count), out_l: [0.0; 16], out_r: [0.0; 16] }
+    Engine { rate: r, voices: voices.at_rate(r), keys: Keys.new(keys), habits: Habits {}, effects: Effects.new(r), halver: Halver.new(), at: zeros(count), value: zeros(count), out_l: [0.0; 16], out_r: [0.0; 16] }
 }
-pub fn Engine.at_rate<V: Voices>(e: Engine<V>, rate: f32) -> Engine<V> { engine(rate, e.voices.at_rate(rate), e.at.len()) }
+pub fn Engine.at_rate<V: Voices>(e: Engine<V>, rate: f32) -> Engine<V> { engine(rate, e.voices.at_rate(rate), e.at.len(), e.keys.count) }
 
 /// Lets go of every key at once and forgets the pedal and the wheels.
 pub fn Engine.release_all<V: Voices>(mut e: Engine<V>) {
-    for i in 0..8u64 { e.keys.key[i].down = false; e.keys.key[i].held = false }
+    for i in 0..e.keys.count { e.keys.key[i].down = false; e.keys.key[i].held = false }
     e.keys.stack.clear()
     e.keys.chord.clear()
     e.keys.stepped = .None
@@ -48,7 +48,7 @@ pub fn Engine.release_all<V: Voices>(mut e: Engine<V>) {
 }
 pub fn Engine.sounding<V: Voices>(e: Engine<V>) -> u64 {
     let n: u64 = 0
-    for i in 0..8u64 { if e.alive(i) { n += 1 } }
+    for i in 0..e.keys.count { if e.alive(i) { n += 1 } }
     n
 }
 fn Engine.alive<V: Voices>(e: Engine<V>, i: u64) -> bool { e.keys.key[i].gate() || e.voices.alive(i) }
@@ -63,7 +63,7 @@ pub fn Engine.midi<V: Voices>(mut e: Engine<V>, b: Board, msg: u32) {
     match kind {
         0x90 => if y > 0 { e.press(b, channel, x, amount) } else { e.lift(channel, x) }
         0x80 => e.lift(channel, x)
-        0xA0 => for i in 0..8u64 { if e.keys.key[i].note == x && e.keys.key[i].channel == channel && e.keys.key[i].down { e.keys.key[i].pressure = amount } }
+        0xA0 => for i in 0..e.keys.count { if e.keys.key[i].note == x && e.keys.key[i].channel == channel && e.keys.key[i].down { e.keys.key[i].pressure = amount } }
         0xD0 => { e.keys.squeeze[channel] = x.to_f32() / 127.0 }
         0xE0 => {
             let v = (x | (y << 7)).to_f32() - 8192.0
@@ -87,7 +87,7 @@ fn Engine.control<V: Voices>(mut e: Engine<V>, b: Board, channel: u64, cc: u64, 
     if cc == 74 && e.habits.mpe && channel > 0 { e.keys.timbre[channel] = amount * 2.0 - 1.0; return }
     if b.controller(cc) is .Some(id) { b.move_param(id, amount); return }
     match cc {
-        1 => { e.keys.wheel = amount }
+        1 => { e.keys.wheel = amount; b.set_word(.Wheel, amount.to_bits()) }
         11 => { e.keys.expression = amount }
         64 => {
             e.keys.pedal = amount >= 0.5
@@ -97,15 +97,15 @@ fn Engine.control<V: Voices>(mut e: Engine<V>, b: Board, channel: u64, cc: u64, 
         _ => {}
     }
 }
-fn Engine.drop_held<V: Voices>(mut e: Engine<V>) { for i in 0..8u64 { e.keys.key[i].held = false } }
+fn Engine.drop_held<V: Voices>(mut e: Engine<V>) { for i in 0..e.keys.count { e.keys.key[i].held = false } }
 
 /// The key that sounds for a new note: the same note again, a silent key, a fading one, or the oldest.
 fn Engine.choose<V: Voices>(e: Engine<V>, note: u32, channel: u64) -> u64 {
-    for i in 0..8u64 { if e.keys.key[i].note == note && e.keys.key[i].channel == channel && e.alive(i) { return i } }
-    if e.habits.assign == .Reuse { for i in 0..8u64 { if !e.keys.key[i].gate() { return i } } }
+    for i in 0..e.keys.count { if e.keys.key[i].note == note && e.keys.key[i].channel == channel && e.alive(i) { return i } }
+    if e.habits.assign == .Reuse { for i in 0..e.keys.count { if !e.keys.key[i].gate() { return i } } }
     let best: u64 = 0
     let score: f32 = 1.0e30
-    for i in 0..8u64 {
+    for i in 0..e.keys.count {
         let k = e.keys.key[i]
         let age = (e.keys.clock - k.age).to_f32()
         let s = if !e.alive(i) { 0.0 - 1.0e9 - age } else if !k.gate() { e.voices.level(i) - 1.0e6 } else { 0.0 - std.f32.min(age, 9.0e5) }
@@ -159,7 +159,7 @@ fn Engine.sound<V: Voices>(mut e: Engine<V>, note: u32, channel: u64, velocity: 
             if e.keys.stack.len() < 128 { e.keys.stack.push(note | (channel.to_u32() << 8)) }
             let count: u64 = if e.habits.assign == .Unison { 8 } else { 1 }
             for i in 0..count { e.start(i, note, channel, velocity, fresh) }
-            for i in count..8u64 { e.keys.key[i].down = false; e.keys.key[i].held = false }
+            for i in count..e.keys.count { e.keys.key[i].down = false; e.keys.key[i].held = false }
         }
     }
     e.keys.last_pitch = note.to_f32()
@@ -191,7 +191,7 @@ fn Engine.silence<V: Voices>(mut e: Engine<V>, channel: u64, note: u32) {
             return
         }
     }
-    for i in 0..8u64 {
+    for i in 0..e.keys.count {
         let k = e.keys.key[i]
         if k.down && k.note == note && k.channel == channel {
             e.keys.key[i].down = false
@@ -209,7 +209,7 @@ fn Engine.arpeggiate<V: Voices>(mut e: Engine<V>, dt: f32) {
     if e.keys.chord.len() == 0 && e.keys.stepped is .None { return }
     e.keys.step_at += h.arpeggio * dt
     if e.keys.stepped is .Some(n) && (e.keys.step_at >= 0.5 || e.keys.chord.len() == 0) {
-        for i in 0..8u64 { if e.keys.key[i].down && e.keys.key[i].note == n & 127 && e.keys.key[i].channel == ((n >> 8) & 15).to_u64() { e.keys.key[i].down = false } }
+        for i in 0..e.keys.count { if e.keys.key[i].down && e.keys.key[i].note == n & 127 && e.keys.key[i].channel == ((n >> 8) & 15).to_u64() { e.keys.key[i].down = false } }
         e.keys.stack.clear()
         e.keys.stepped = .None
     }
@@ -257,7 +257,7 @@ fn Engine.tick<V: Voices>(mut e: Engine<V>, b: Board) {
     e.voices.begin(b, e.value, mut e.keys, dt)
     e.keys.glide(e.habits, dt)
     let any = false
-    for i in 0..8u64 {
+    for i in 0..e.keys.count {
         let k = e.keys.key[i]
         if e.alive(i) { any = true }
         b.set_voice(i, Sounding { note: k.note, level: e.voices.level(i), touch: k.touch, down: k.gate() })

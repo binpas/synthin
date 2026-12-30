@@ -7,7 +7,7 @@ pub struct Voices {
     priv sub_phase: f32 = 0.0, priv sub_random: f32 = 0.0, priv sub: f32 = 0.0
 }
 pub fn Voices.new(rate: f32) -> Voices { Voices { rate, upper: Layer.new(), lower: Layer.new(), ring: Ring {}, hiss: kit.white(65536, 77) } }
-pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT) }
+pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT, 8) }
 
 impl kit.Voices for Voices {
     fn at_rate(v: Voices, rate: f32) -> Voices { Voices.new(rate) }

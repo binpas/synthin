@@ -1,0 +1,398 @@
+/// How dexter looks: a flat, dark brown panel with buttons under a foil. Teal is the usual colour of a
+/// button, lilac and pink are for special ones; the display is a liquid crystal, and a red number tells
+/// which voice plays.
+namespace dexter
+
+priv const PANEL: u32 = 0x211E1C
+priv const PRINT: u32 = 0xD8D2C4
+priv const LINE: u32 = 0x8C867A
+priv const TEAL: u32 = 0x35B3A0
+priv const LILAC: u32 = 0x8D88D0
+priv const PINK: u32 = 0xE0596E
+priv const BROWN: u32 = 0xBE7F4F
+priv const CREAM: u32 = 0xDAD4BE
+priv const INK: u32 = 0x12100F
+
+fn small(size: f32) -> kit.Type { kit.Type { size, ink: PRINT, align: .Middle, bold: true, track: 0.02 } }
+/// A button under the foil: flat, with a soft edge.
+fn foil(mut c: kit.Canvas, s: kit.Spot, ink: u32, a: f32) {
+    c.plate(kit.Plate { x: s.x - 1.0, y: s.y - 1.0, w: s.w + 2.0, h: s.h + 2.0, r: 2.0 }, 0x0A0908, 0x35302C, 1.0)
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 1.2 }, kit.between(ink, 0xFFFFFF, 0.08), kit.between(ink, 0x000000, 0.08), a)
+}
+
+/// Where an operator stands in a picture of its algorithm: columns from the left, rows from the bottom.
+@derive(Copy) struct Seats { x: [f32; 6], y: [f32; 6], wide: f32 }
+fn seats(a: Algorithm) -> Seats {
+    // Each operator stands over the first one that it moves; what moves several stands in their middle.
+    let first: [u64; 6] = [6; 6]
+    for op in 0..6u64 { for to in 0..op { if first[op] == 6 && a.moves(to, op) { first[op] = to } } }
+    let room: [f32; 6] = [0.0; 6]
+    for k in 0..6u64 { let op = 5 - k; room[op] = std.f32.max(room[op], 1.0); if first[op] < 6 { room[first[op]] += room[op] } }
+    let next: [f32; 7] = [0.0; 7]
+    let out = Seats { x: [0.0; 6], y: [0.0; 6], wide: 0.0 }
+    for op in 0..6u64 {
+        let left = next[first[op]]
+        next[first[op]] += room[op]
+        next[op] = left
+        out.x[op] = left + (room[op] - 1.0) * 0.5
+        let sum: f32 = 0.0
+        let count: f32 = 0.0
+        for to in 0..op { if a.moves(to, op) { sum += out.x[to]; count += 1.0; out.y[op] = std.f32.max(out.y[op], out.y[to] + 1.0) } }
+        if count > 1.0 { out.x[op] = sum / count }
+    }
+    out.wide = next[6]
+    out
+}
+/// Draws algorithm `a` with its lower edge in the middle at (x, y).
+fn draw_algorithm(mut c: kit.Canvas, a: Algorithm, x: f32, y: f32, pitch: (f32, f32), size: (f32, f32), line: f32, wire: u32, on: [bool; 6], named: bool) {
+    let s = seats(a)
+    let left = x - (s.wide - 1.0) * 0.5 * pitch.0
+    let px = [left + s.x[i] * pitch.0 for i in 0..6u64]
+    let py = [y - size.1 * 0.5 - s.y[i] * pitch.1 for i in 0..6u64]
+    let half = size.1 * 0.5
+    for op in 0..6u64 {
+        for to in 0..op {
+            if !a.moves(to, op) { continue }
+            let mid = (py[op] + half + py[to] - half) * 0.5
+            c.line(px[op], py[op], px[op], mid, line, wire, 1.0)
+            c.line(px[op], mid, px[to], mid, line, wire, 1.0)
+            c.line(px[to], mid, px[to], py[to], line, wire, 1.0)
+        }
+        if a.hears(op) { c.line(px[op], py[op], px[op], y + pitch.1 * 0.22, line, wire, 1.0) }
+    }
+    // What is heard meets in one line.
+    let ends: (f32, f32) = (1.0e9, -1.0e9)
+    for op in 0..6u64 { if a.hears(op) { ends = (std.f32.min(ends.0, px[op]), std.f32.max(ends.1, px[op])) } }
+    if ends.1 > ends.0 { c.line(ends.0, y + pitch.1 * 0.22, ends.1, y + pitch.1 * 0.22, line, wire, 1.0) }
+    // The feedback goes round the right side.
+    let far = px[a.into] + size.0 * 0.5 + pitch.0 * 0.14
+    let up = py[a.into] - half - pitch.1 * 0.13
+    let down = py[a.from] + half + pitch.1 * 0.09
+    c.line(px[a.into], py[a.into], px[a.into], up, line, wire, 1.0)
+    c.line(px[a.into], up, far, up, line, wire, 1.0)
+    c.line(far, up, far, down, line, wire, 1.0)
+    c.line(far, down, px[a.from], down, line, wire, 1.0)
+    for op in 0..6u64 {
+        let ink = if !on[op] { 0x4A4642 } else if !named { wire } else if a.hears(op) { TEAL } else { LILAC }
+        c.plate(kit.Plate { x: px[op] - size.0 * 0.5, y: py[op] - half, w: size.0, h: size.1, r: if named { 2.0 } else { 0.8 } }, ink, kit.between(ink, 0x000000, 0.1), 1.0)
+        if named { c.print(px[op], py[op] + 4.0, "${op + 1}", kit.Type { size: 11.0, ink: INK, align: .Middle, bold: true }) }
+    }
+}
+fn switches(b: kit.Board) -> [bool; 6] { let on: [bool; 6] = [true; 6]; for op in 0..6u64 { on[op] = b.param(op * OP_COUNT + ON) > 0.5 }; on }
+fn algorithm_now(b: kit.Board) -> u64 { b.plain(ALGORITHM).to_u64() - 1 }
+
+/// The points of an envelope from 0 to 1 each way: where the finger goes down, the four levels, and where it
+/// leaves in between. Long times take more room, but not as much as they last.
+fn envelope_points(rates: [f32; 4], levels: [f32; 4]) -> [(f32, f32); 6] {
+    let wide: [f32; 4] = [0.0; 4]
+    let sum: f32 = 0.22
+    let before = levels[3]
+    for i in 0..4u64 {
+        let way = (levels[i] - before).abs() / 6.2 + 0.05
+        wide[i] = 0.05 + std.f32.min(std.f32.log2(1.0 + 24.0 * way / hard_rate(rates[i].to_i32(), 0)) / 8.0, 1.0)
+        sum += wide[i]
+        before = levels[i]
+    }
+    let x: f32 = 0.0
+    let out: [(f32, f32); 6] = [(0.0, levels[3] / 99.0); 6]
+    for i in 0..3u64 { x += wide[i] / sum; out[i + 1] = (x, levels[i] / 99.0) }
+    out[4] = (x + 0.22 / sum, levels[2] / 99.0)
+    out[5] = (1.0, levels[3] / 99.0)
+    out
+}
+/// Four controls that follow each other.
+fn four(b: kit.Board, id: u64) -> [f32; 4] { [b.plain(id), b.plain(id + 1), b.plain(id + 2), b.plain(id + 3)] }
+fn operator_envelope(b: kit.Board, op: u64) -> [(f32, f32); 6] {
+    let at = op * OP_COUNT
+    envelope_points(four(b, at + R1), four(b, at + L1))
+}
+/// How far operator `op` is louder or quieter on a note, from -1 to 1.
+fn scaled_level(b: kit.Board, op: u64, note: i32) -> f32 {
+    let at = op * OP_COUNT
+    let by = key_level(note, b.plain(at + BREAK).to_i32(), (b.plain(at + DEPTH_L).to_i32(), b.plain(at + CURVE_L).to_u32()), (b.plain(at + DEPTH_R).to_i32(), b.plain(at + CURVE_R).to_u32()))
+    std.f32.clamp(by.to_f32() / 64.0, -1.0, 1.0)
+}
+
+/// Where a level from 0 to 1 is in a picture.
+@inline fn height(s: kit.Spot, level: f32) -> f32 { s.y + s.h - 2.0 - level * (s.h - 5.0) }
+
+/// What changes only when a control moves, and is not a control itself.
+fn draw_pictures(mut c: kit.Canvas, b: kit.Board) {
+    let now = algorithm_now(b)
+    let how = algorithm(now)
+    let s = chart(now)
+    c.plate(kit.Plate { x: s.x + 1.0, y: s.y, w: s.w - 2.0, h: s.h - 1.0, r: 2.0 }, TEAL, kit.between(TEAL, 0x000000, 0.12), 1.0)
+    draw_chart(mut c, now, INK)
+    let on = switches(b)
+    draw_algorithm(mut c, how, 714.0, 222.0, (25.0, 24.0), (18.0, 15.0), 1.2, 0xA39D90, on, true)
+    for op in 0..6u64 {
+        let at = op * OP_COUNT
+        let ink = if !on[op] { 0x5C5750 } else if how.hears(op) { TEAL } else { LILAC }
+        // The frequency that comes out: a ratio to the note, or cycles in a second.
+        let fine = b.plain(at + FINE)
+        let coarse = b.plain(at + COARSE)
+        let text = if b.plain(at + FIXED) > 0.5 {
+            let hz = kit.pow2(((coarse.to_u64() & 3).to_f32() + fine / 100.0) * 3.3219281)
+            "${std.text.fmt_f32_fixed(hz, if hz < 10.0 { 2 } else if hz < 100.0 { 1 } else { 0 })} Hz"
+        } else { std.text.fmt_f32_fixed((if coarse < 0.5 { 0.5 } else { coarse }) * (1.0 + fine / 100.0), 2) }
+        c.print(347.0, row_y(op) + 17.0, text, kit.Type { size: 11.0, ink: if on[op] { CREAM } else { 0x6C675F }, align: .Right, bold: true })
+
+        let e = envelope_spot(op)
+        let points = operator_envelope(b, op)
+        for i in 0..5u64 {
+            let (from, to) = (points[i], points[i + 1])
+            let (x0, x1) = (e.x + 3.0 + from.0 * (e.w - 6.0), e.x + 3.0 + to.0 * (e.w - 6.0))
+            // Whole pixels, so that no two of these stripes overlap.
+            for k in std.f32.ceil(x0 * c.scale).to_u64()..std.f32.ceil(x1 * c.scale).to_u64() {
+                let x = k.to_f32() / c.scale
+                let top = height(e, from.1 + (to.1 - from.1) * (x - x0) / std.f32.max(x1 - x0, 0.01))
+                c.rect(x, top, 1.0 / c.scale, e.y + e.h - 1.0 - top, ink, 0.20)
+            }
+            c.line(x0, height(e, from.1), x1, height(e, to.1), 1.3, ink, 1.0)
+        }
+        let k = scaling_spot(op)
+        let last: Option<f32> = .None
+        for i in 0..53u64 {
+            let h = k.y + k.h * 0.5 - scaled_level(b, op, 24 + i.to_i32() * 84 / 52) * (k.h * 0.5 - 2.5)
+            let x = k.x + 2.0 + i.to_f32() * 2.0
+            if last is .Some(l) { c.line(x - 2.0, l, x, h, 1.3, ink, 1.0) }
+            last = .Some(h)
+        }
+    }
+}
+fn draw_chart(mut c: kit.Canvas, i: u64, ink: u32) {
+    let s = chart(i)
+    c.print(s.x + 3.0, s.y + 9.0, "${i + 1}", kit.Type { size: 8.0, ink, bold: true })
+    draw_algorithm(mut c, algorithm(i), s.x + s.w * 0.5 + 1.0, s.y + s.h - 5.0, (8.2, 8.6), (5.4, 5.0), 0.8, ink, [true; 6], false)
+}
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    let spec = b.spec(k.id)
+    let x = k.x + k.w * 0.5
+    if k.look == .Slider {
+        // A short, wide cap with a white line.
+        let y = k.cap(at)
+        c.shadow(kit.Plate { x: x - 12.0, y: y - 3.0, w: 24.0, h: 16.0, r: 2.0 }, 7.0, 0.9)
+        c.plate(kit.Plate { x: x - 12.0, y: y - 8.0, w: 24.0, h: 16.0, r: 2.0 }, if hot { 0x5A534D } else { 0x423D39 }, 0x181513, 1.0)
+        c.rect(x - 12.0, y - 0.9, 24.0, 1.8, 0xF4EFE2, 1.0)
+        return
+    }
+    if k.id == ALGORITHM {
+        c.print(k.x + 5.0, k.y + 21.0, "${algorithm_now(b) + 1}", kit.Type { size: 20.0, ink: if hot { 0xFFFFFF } else { CREAM }, bold: true })
+        if hot { c.outline(kit.Plate { x: k.x, y: k.y, w: k.w, h: k.h, r: 2.0 }, 1.0, LINE, 0.8) }
+        return
+    }
+    let own = k.id < ALGORITHM
+    let op = k.id / OP_COUNT
+    let what = k.id % OP_COUNT
+    let on = !own || b.param(op * OP_COUNT + ON) > 0.5
+    let heard = own && algorithm(algorithm_now(b)).hears(op)
+    if own && what == ON {
+        foil(mut c, kit.Spot { x: k.x, y: k.y, w: k.w, h: k.h }, if !on { 0x3A3632 } else if heard { TEAL } else { LILAC }, 1.0)
+        if hot { c.outline(kit.Plate { x: k.x, y: k.y, w: k.w, h: k.h, r: 1.5 }, 1.0, 0xFFFFFF, 0.5) }
+        c.print(x, k.y + 17.0, "OP ${op + 1}", kit.Type { size: 12.0, ink: if on { INK } else { 0x8C867A }, align: .Middle, bold: true })
+        return
+    }
+    // The number stands over a bar that shows how much it is.
+    if hot { c.plate(kit.Plate { x: k.x + 1.0, y: k.y + 1.0, w: k.w - 2.0, h: k.h - 2.0, r: 1.5 }, 0x3C3733, 0x322E2A, 1.0) }
+    let ink = if !on { 0x5C5750 } else if !own { BROWN } else if heard { TEAL } else { LILAC }
+    let middle = if spec.lo < 0.0 { 0.5 } else { 0.0 }
+    let (lo, hi) = (std.f32.min(at, middle), std.f32.max(at, middle))
+    let wide = k.w - 6.0
+    let foot = k.y + k.h - 4.4
+    c.rect(k.x + 3.0, foot, wide, 2.0, 0x3A3632, 1.0)
+    if spec.unit == .Names && spec.steps < 12 { let part = wide / (spec.steps.to_f32() + 1.0); c.rect(k.x + 3.0 + part * std.f32.round(at * spec.steps.to_f32()), foot, part, 2.0, ink, 1.0) }
+    else if hi > lo { c.rect(k.x + 3.0 + lo * wide, foot, (hi - lo) * wide, 2.0, ink, 1.0) }
+    let text = spec.short_reading(at)
+    let type_of = kit.Type { size: 11.5, ink: if hot { 0xFFFFFF } else if on { 0xEFE9DA } else { 0x7A756C }, align: .Middle, bold: true }
+    let size = std.f32.min(11.5, 11.5 * (k.w - 5.0) / std.f32.max(kit.print_width(text, type_of), 1.0))
+    c.print(x, k.y + (if own { 15.5 } else { 14.5 }), text, kit.Type { size, ..type_of })
+}
+
+/// The segments of the figures: upper, upper right, lower right, lower, lower left, upper left, middle.
+priv const FIGURES: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F]
+@inline fn lean(v: f32) -> f32 { (2.0 - v) * 1.3 }
+fn figure(mut c: kit.Canvas, x: f32, y: f32, n: u64) {
+    let w: f32 = 15.0
+    let h: f32 = 13.0
+    let ends: [(f32, f32, f32, f32); 7] = [(0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 1.0, 1.0), (1.0, 1.0, 1.0, 2.0), (0.0, 2.0, 1.0, 2.0), (0.0, 1.0, 0.0, 2.0), (0.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0)]
+    for i in 0..7u64 {
+        let e = ends[i]
+        // The figures lean a little, and their segments do not touch.
+        let (dx, dy) = ((e.2 - e.0) * 2.0, (e.3 - e.1) * 2.0)
+        let (x0, y0, x1, y1) = (x + e.0 * w + lean(e.1) + dx, y + e.1 * h + dy, x + e.2 * w + lean(e.3) - dx, y + e.3 * h - dy)
+        let lit = n < 10 && (FIGURES[n] >> i.to_u8()) & 1 == 1
+        c.line(x0, y0, x1, y1, 2.8, if lit { 0xFF3B30 } else { 0x34100D }, 1.0)
+        if lit { c.glow(x0, y0, x1, y1, 7.0, 0xFF2010, 0.55) }
+    }
+}
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32) {
+    let index = b.word(.PresetIndex).to_u64()
+    let shown = (index + 1) % 100
+    figure(mut c, 272.0, 164.0, if index + 1 < 10 { 10 } else { shown / 10 })
+    figure(mut c, 299.0, 164.0, shown % 10)
+    let lit = kit.push_lamp(b, time)
+    c.disc(PLACES.push.x + PLACES.push.w - 7.0, PLACES.push.y + 10.0, 2.4, if lit { 0xFF3B30 } else { 0x3A3570 }, 1.0)
+    if lit { c.glow(PLACES.push.x + PLACES.push.w - 7.0, PLACES.push.y + 10.0, PLACES.push.x + PLACES.push.w - 7.0, PLACES.push.y + 10.0, 8.0, 0xFF2010, 0.8) }
+    if index < 32 && b.name() == b.model.factory[index].name {
+        let s = voice_button(index)
+        foil(mut c, s, CREAM, 1.0)
+        c.print(s.x + s.w - 5.0, s.y + 13.0, "${index + 1}", kit.Type { size: 10.0, ink: INK, align: .Right, bold: true })
+    }
+    wheel(mut c, PLACES.ribbon, 0.5 + b.level(.Bend) * 0.5)
+    if PLACES.wheel is .Some(w) { wheel(mut c, w, b.level(.Wheel)) }
+}
+/// A wheel that sticks out of the panel. Its notch shows how far it is turned.
+fn wheel(mut c: kit.Canvas, s: kit.Spot, at: f32) {
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 3.0 }, 0x050404, 0x0B0A09, 1.0)
+    for i in 0..s.h.to_u64() - 6 {
+        // Lit from above, dark at both ends.
+        let u = i.to_f32() / (s.h - 6.0) * 2.0 - 1.0
+        c.rect(s.x + 4.0, s.y + 3.0 + i.to_f32(), s.w - 8.0, 1.0, kit.between(0x5A544E, 0x0C0A09, std.f32.clamp(u * u + u * 0.35, 0.0, 1.0)), 1.0)
+    }
+    let turn = at * 2.0 - 1.0
+    for k in 0..15u64 {
+        let a = (k.to_f32() - 7.0) * 0.22 - turn * 1.1
+        if a.abs() < 1.45 { let y = s.y + s.h * 0.5 + a.sin() * (s.h * 0.5 - 5.0); c.rect(s.x + 4.0, y, s.w - 8.0, 1.0, 0x0A0908, 0.55) }
+    }
+    let y = s.y + s.h * 0.5 - (turn * 1.1).sin() * (s.h * 0.5 - 5.0)
+    c.plate(kit.Plate { x: s.x + 4.0, y: y - 3.5, w: s.w - 8.0, h: 7.0, r: 3.0 }, 0x080706, 0x3A3530, 1.0)
+    c.rect(s.x + 5.0, y + 2.6, s.w - 10.0, 1.0, 0xCFC8B8, 0.8)
+}
+
+/// The picture on the display that belongs to a control.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let g = kit.PLOT
+    let t = kit.trace(1.0)
+    if id < ALGORITHM {
+        let op = id / OP_COUNT
+        let what = id % OP_COUNT
+        if what >= R1 && what < BREAK || what == RATE_KEY {
+            for p in operator_envelope(b, op) { t.to(mut s.beam, g.x + p.0 * g.w, g.y + g.h * (1.0 - p.1)) }
+            return true
+        }
+        if what >= BREAK && what <= CURVE_R {
+            for i in 0..160u64 { if i % 6 == 0 { s.dot(i.to_i32(), (g.y + g.h * 0.5).to_i32(), 0.4) } }
+            for i in 0..85u64 { t.to(mut s.beam, g.x + g.w * i.to_f32() / 84.0, g.y + g.h * (0.5 - 0.47 * scaled_level(b, op, 24 + i.to_i32()))) }
+            return true
+        }
+        return false
+    }
+    if id >= PR1 && id < BRIGHT {
+        let points = envelope_points(four(b, PR1), four(b, PL1))
+        for p in points { t.to(mut s.beam, g.x + p.0 * g.w, g.y + g.h * (1.0 - p.1)) }
+        return true
+    }
+    if id >= LFO_WAVE && id <= LFO_SYNC {
+        let kind = b.plain(LFO_WAVE).to_u64()
+        let grit = 5u32
+        let step: f32 = 0.0
+        for i in 0..160u64 {
+            let ph = (i.to_f32() / 159.0 * 3.0 + 0.0001).fract()
+            if i % 27 == 0 { grit = kit.random(grit); step = (grit >> 8).to_f32() / 8388608.0 - 1.0 }
+            let y = match kind { 0 => 1.0 - (ph * 4.0 - 2.0).abs(), 1 => 1.0 - ph * 2.0, 2 => ph * 2.0 - 1.0, 3 => if ph < 0.5 { 1.0 } else { -1.0 }, 4 => (ph * std.f32.TAU).sin(), _ => step }
+            t.to(mut s.beam, g.x + g.w * i.to_f32() / 159.0, g.y + g.h * (0.5 - 0.42 * y))
+        }
+        return true
+    }
+    false
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    c.fill(PANEL)
+    c.sheen(500.0, 60.0, 900.0, 160.0, 0x38332F, 0.55)
+    c.sheen(1300.0, 420.0, 800.0, 260.0, 0x151312, 0.8)
+    // Cheeks, and the steps between the parts of the panel.
+    for x in [0.0f32, 1590.0] { c.plate(kit.Plate { x, y: -4.0, w: 10.0, h: 808.0, r: 1.0 }, 0x161413, 0x0C0B0A, 1.0) }
+    for y in [109.0f32, 612.0] { c.rect(10.0, y, 1580.0, 1.0, 0x0A0908, 1.0); c.rect(10.0, y + 1.0, 1580.0, 1.0, 0x4A443F, 0.9) }
+    logo(mut c)
+    for i in 0..32u64 { draw_chart(mut c, i, 0xA9A395) }
+    c.print(686.0, 104.0, "ALGORITHM", kit.Type { size: 8.4, ink: PRINT, align: .Right, bold: true, track: 0.04 })
+
+    // The slots of the two sliders.
+    for k in controls {
+        if k.look != .Slider { continue }
+        let x = k.x + k.w * 0.5
+        c.print(x, k.y + 9.0, b.spec(k.id).name, small(8.4))
+        for i in 0..11u64 { let y = k.y + k.slot + k.long * i.to_f32() / 10.0; c.line(x + 14.0, y, x + (if i % 5 == 0 { 20.0 } else { 17.5 }), y, 0.8, PRINT, 0.7) }
+        c.plate(kit.Plate { x: x - 3.0, y: k.y + k.slot - 8.0, w: 6.0, h: k.long + 16.0, r: 2.0 }, 0x040303, 0x0C0A09, 1.0)
+    }
+    for (s, word, ink) in [(PLACES.store, "STORE", PINK), (PLACES.memory, "MEMORY", TEAL), (PLACES.push, "PUSH 2", LILAC), (PLACES.off, "ALL OFF", BROWN)] {
+        foil(mut c, s, ink, 1.0)
+        c.print(s.x + s.w * 0.5, s.y - 5.0, word, small(8.4))
+    }
+    // Smoked glass over the number, and the display in its frame.
+    let g = PLACES.glass
+    c.plate(kit.Plate { x: 258.0, y: g.y, w: g.x + g.w - 252.0, h: g.h, r: 3.0 }, 0x0B0A09, 0x100E0D, 1.0)
+    c.print(295.0, 152.0, "VOICE", small(8.4))
+    c.plate(kit.Plate { x: g.x, y: g.y + 4.0, w: g.w, h: g.h - 8.0, r: 2.0 }, 0x8E9C86, 0xA9B79E, 1.0)
+    c.fade(g.x, g.y + 4.0, g.w, 12.0, 0x000000, 0.35, 0.0)
+    c.plate(kit.Plate { x: 632.0, y: 122.0, w: 164.0, h: 114.0, r: 2.0 }, 0x171412, 0x1B1816, 1.0)
+
+    // The global numbers.
+    for k in controls { if k.look != .Slider && k.id >= ALGORITHM && k.id != ALGORITHM { well(mut c, k.x, k.y, k.w, k.h); c.print(k.x + k.w * 0.5, k.y - 3.5, global_name(b, k.id), small(8.2)) } }
+
+    // The table of the operators.
+    for (from, to, title) in [(100.0f32, 350.0f32, "FREQUENCY"), (360.0, 426.0, "OUTPUT"), (438.0, 982.0, "ENVELOPE"), (1006.0, 1426.0, "KEYBOARD SCALING"), (1450.0, 1572.0, "SENSITIVITY")] { heading(mut c, from, to, 256.0, title) }
+    for k in COLUMNS { c.print(k.x + k.w * 0.5, 279.0, b.spec(k.id).name, small(8.2)) }
+    for (y, ink, word) in [(262.0f32, TEAL, "HEARD"), (274.0, LILAC, "MOVES OTHERS")] { c.rect(24.0, y - 6.0, 6.0, 6.0, ink, 1.0); c.print(34.0, y, word, kit.Type { align: .Left, ..small(8.0) }) }
+    c.print(347.0, 279.0, "RATIO", kit.Type { align: .Right, ..small(8.2) })
+    for op in 0..6u64 {
+        for k in COLUMNS { well(mut c, k.x, row_y(op), k.w, CELL_H) }
+        for s in [envelope_spot(op), scaling_spot(op)] { well(mut c, s.x, s.y, s.w, s.h) }
+        let s = scaling_spot(op)
+        c.rect(s.x + 2.0, s.y + s.h * 0.5, s.w - 4.0, 1.0, 0x3A3632, 1.0)
+    }
+
+    for i in 0..32u64 {
+        let s = voice_button(i)
+        foil(mut c, s, TEAL, 1.0)
+        c.print(s.x + s.w - 5.0, s.y + 13.0, "${i + 1}", kit.Type { size: 10.0, ink: INK, align: .Right, bold: true })
+        if i < b.model.factory.len() { c.print(s.x + s.w * 0.5, s.y + 29.5, b.model.factory[i].name, small(8.6)) }
+    }
+
+    // The felt behind the keys, and the wheels.
+    c.rect(170.0, 632.0, 1412.0, 3.0, 0x7A2E22, 1.0)
+    c.print(57.0, 654.0, "PITCH", small(8.4))
+    c.print(121.0, 654.0, "MODULATION", small(8.4))
+    PLACES.keys.draw(mut c)
+}
+/// Letters with lines through them, like the name on the original.
+fn logo(mut c: kit.Canvas) {
+    let t = kit.Type { size: 74.0, ink: 0xCFC8B8, bold: true, track: 0.03 }
+    // The lines are the panel itself, as it was before.
+    let plain = kit.Canvas.new(c.w, c.h, c.scale)
+    plain.restore(c)
+    c.print(26.0, 84.0, "DEXTER", t)
+    let wide = kit.print_width("DEXTER", t)
+    let box = c.area(20.0, 30.0, wide + 14.0, 56.0)
+    for y in box.y..box.y + box.h {
+        // How much of this row of pixels lies in a line, looked at in eight places.
+        let part: f32 = 0.0
+        for k in 0..8u64 { if (((y.to_f32() + (k.to_f32() + 0.5) / 8.0) / c.scale + 2.0) * 0.25).fract() < 0.42 { part += 0.125 } }
+        for i in y * c.w + box.x..y * c.w + box.x + box.w { c.px[i] = kit.between(c.px[i], plain.px[i], part) }
+    }
+    c.print(34.0 + wide, 84.0, "SIX OPERATORS   THIRTY-TWO ALGORITHMS   SIXTEEN KEYS", kit.Type { size: 9.4, ink: PRINT, track: 0.06 })
+}
+/// The dark field that a number stands in.
+fn well(mut c: kit.Canvas, x: f32, y: f32, w: f32, h: f32) {
+    c.plate(kit.Plate { x, y, w, h, r: 2.0 }, 0x090807, 0x4A443F, 1.0)
+    c.plate(kit.Plate { x: x + 1.0, y: y + 1.0, w: w - 2.0, h: h - 2.0, r: 1.5 }, 0x171412, 0x1B1816, 1.0)
+}
+fn global_name(b: kit.Board, id: u64) -> str {
+    match id {
+        LFO_WAVE => "LFO WAVE", LFO_SYNC => "SYNC", LFO_PITCH => "PITCH", LFO_LEVEL => "LEVEL", PITCH_SHAKE => "PITCH SENS", CHORUS_SPEED => "SPEED", CHORUS_DEPTH => "DEPTH"
+        WHEEL_TO | TOUCH_TO => "MOVES", REVERB_TIME => "SPACE"
+        _ => if id >= PR1 && id < PL1 { "PITCH R${id - PR1 + 1}" } else if id >= PL1 && id < BRIGHT { "PITCH L${id - PL1 + 1}" } else { b.spec(id).name.clone() }
+    }
+}
+/// A title over a line whose ends bend down to what belongs to it.
+fn heading(mut c: kit.Canvas, from: f32, to: f32, y: f32, title: str) {
+    let t = small(9.0)
+    let half = kit.print_width(title, t) * 0.5 + 6.0
+    let mid = (from + to) * 0.5
+    if mid - half > from { c.line(from, y, mid - half, y, 0.9, LINE, 0.9); c.line(from, y, from, y + 5.0, 0.9, LINE, 0.9) }
+    if to > mid + half { c.line(mid + half, y, to, y, 0.9, LINE, 0.9); c.line(to, y, to, y + 5.0, 0.9, LINE, 0.9) }
+    c.print(mid, y + 3.2, title, t)
+}

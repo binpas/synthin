@@ -4,6 +4,7 @@ A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
 
 - **synth-80**, in the tradition of the Deckard's Dream and the Yamaha CS-80: eight keys, two complete voices for each key, and pressure for every finger.
 - **Juniper**, after the Roland Jupiter-8: eight keys, two sounds that play together or share the keyboard, an arpeggiator, and buttons in every colour.
+- **Dexter**, after the Yamaha DX7: sixteen keys, six operators in 32 algorithms, and it reads DX7 cartridges.
 
 It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.20, because every release can break the syntax.
 
@@ -89,6 +90,24 @@ There are two of these sounds, *upper* and *lower*. `WHOLE` plays the upper one,
 
 The sliders show one sound at a time: `UPPER` and `LOWER` choose which one. The buttons `1` to `8` and `A` to `H` are the sixteen patches. `WRITE` keeps a sound, `MEMORY` or the display opens the list. The lever at the left bends the pitch, and the four sliders above it say how far. Mouse and computer keyboard work as on synth-80.
 
+## Dexter
+
+### The sound
+
+Six operators, each a sine with an envelope of its own. One can be heard, or move the phase of others; the algorithm says which. The numbers are those of the DX7, from 0 to 99, and so are the curves behind them: envelopes that fall evenly in decibels, keyboard scaling with a break point, velocity, the LFO and the pitch envelope.
+
+New are `BRIGHT`, which turns all modulators up or down at once, `DAC`, which adds the grain of the converter of 1983, unison and portamento, and the effects of the other synths.
+
+### The panel
+
+The DX7 has one slider for 150 numbers. Here each operator has a row with all of its numbers. Drag one up or down, or turn the wheel over it. Teal operators are heard, lilac ones move others.
+
+The 32 pictures along the upper edge choose the algorithm, and the 32 buttons over the keys a voice. A press on `OP 1` to `OP 6` turns an operator off. `WHEEL` and `TOUCH` say how far the modulation wheel and the pressure go, and `MOVES` what they move: the pitch, the level, the bias of the envelopes, or the brightness. As on the DX7, the first two need `PITCH SENS` or `AMP MOD` over zero.
+
+### Cartridges
+
+Put `.syx` files into the folder of your own sounds (see below), as they are: banks of 32 voices or single ones. Their voices stand at the end of the list on the display. The effects and what the hands do are not part of a cartridge and start at their first positions.
+
 ## Your own sounds
 
 They are text files, in a folder for each synth:
@@ -105,15 +124,15 @@ A program connects to every MIDI device by itself, also when it is plugged in la
 
 Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1) work at once, and so do these controllers. For an MPE controller, turn `MPE` on: each channel then has its own bend over 48 semitones, pressure, and brilliance on 74.
 
-| Number | synth-80 | Juniper |
-|---|---|---|
-| 5, 7 | Portamento, volume | The same |
-| 8 | Mix of the voices | Balance of the sounds |
-| 71, 74 | Resonance, brilliance | Resonance, cutoff |
-| 72, 73 | | Release, attack |
-| 76, 77 | Sub oscillator | |
-| 91, 93 | Reverb, chorus | The same |
-| 94 | Detune | |
+| Number | synth-80 | Juniper | Dexter |
+|---|---|---|---|
+| 5, 7 | Portamento, volume | The same | The same |
+| 8 | Mix of the voices | Balance of the sounds | |
+| 71, 74 | Resonance, brilliance | Resonance, cutoff | Feedback, bright |
+| 72, 73 | | Release, attack | |
+| 76, 77 | Sub oscillator | | LFO speed and pitch |
+| 91, 93 | Reverb, chorus | The same | The same |
+| 94 | Detune | | |
 
 ## Push 2
 
@@ -124,7 +143,7 @@ A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it
 | Pads | Play in a scale, each with its own pressure |
 | Buttons over the screen | The eight pages of controls |
 | Eight encoders | The controls on the screen. Hold Shift for fine steps |
-| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on |
+| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off |
 | Octave, Scale, arrows | Octave, next scale, presets |
 | Tempo, swing and master encoders | Preset, brilliance, volume |
 | Touch strip, pedal | Pitch bend, sustain |
@@ -139,9 +158,11 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
 - `shared/app`: the program, on SDL3.
 - `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
-- `synth-80/` and `juniper/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `synth-80/`, `juniper/` and `dexter/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.
 
 A new synth needs a folder like `juniper/`, a line in `workspace.blood`, and its name in `build.sh`.
+
+The tables in `dexter/core/scales.blood` follow measurements of the DX7 by the [msfa](https://github.com/google/music-synthesizer-for-android) project (Apache License 2.0) and by [Dexed](https://github.com/asb2m10/dexed). The code is new.
 
 The lettering is TeX Gyre Heros Condensed, under the GUST Font License (`packaging/GUST-FONT-LICENSE.txt`).

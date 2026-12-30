@@ -3,7 +3,7 @@
 namespace kit
 
 @derive(Copy, Eq)
-pub enum Unit { Percent, Signed, Hertz, Seconds, Cents, Semitones, Names }
+pub enum Unit { Percent, Signed, Number, Hertz, Seconds, Cents, Semitones, Names }
 
 /// A control. It is a number from 0 to 1, and this says what the number means.
 pub struct Spec {
@@ -22,11 +22,14 @@ pub struct Factory { name: str, text: str }
 /// What the Push 2 shows and which controls its encoders move.
 pub struct Desk {
     tabs: [str; 8], pages: [[u64; 8]; 8]
-    /// How many pages belong to one voice. On the others, the controls are for both.
+    /// How many pages belong to one layer. On the others, the controls are for all.
     own: u64
-    /// Colours of the first voice, the second one, and what both share.
+    /// Colours of the first layer, the second one, and what all share. A third layer has the first colour again.
     inks: [u32; 3], palette: [Paint; 8]
-    voices: (str, str)
+    /// The layers, one for each button under the screen.
+    voices: Vec<str>
+    /// The control of a layer that its button turns on and off while Shift is down.
+    switch: Option<u64> = .None
     /// The controls of the master encoder and of the one beside the tempo.
     master: u64, swing: u64
 }
@@ -37,11 +40,16 @@ pub struct Model {
     class: (u64, u64)
     /// Hosts and presets know controls by index and key: add new ones at the end, never between.
     controls: Vec<Spec>
-    /// How many controls one voice has. Voice I comes first, then voice II, then what both share.
+    /// How many keys can sound at once: 8 or 16.
+    keys: u64 = 8
+    /// How many controls one layer has: a voice, or an operator. The first layer comes first, and what they
+    /// share comes last.
     layer: u64
-    /// What stands before the name of a control of either voice, such as `II `.
-    prefix: (str, str)
+    /// What stands before the name of a control of each layer, such as `II `.
+    prefix: Vec<str>
     factory: Vec<Factory>, first: u64, wiring: Vec<Wiring>, desk: Desk
+    /// How the cartridges of an older instrument map to the controls. Empty when the synth reads none.
+    packed: Vec<Packed> = []
 }
 
 pub fn Model.find(m: Model, key: str) -> Option<u64> {
@@ -50,7 +58,7 @@ pub fn Model.find(m: Model, key: str) -> Option<u64> {
 }
 /// The name in a host, where nothing else tells the two voices apart.
 pub fn Model.long_name(m: Model, id: u64) -> str {
-    let head = if id < m.layer { m.prefix.0.clone() } else if id < m.layer * 2 { m.prefix.1.clone() } else { "" }
+    let head = if id < m.layer * m.prefix.len() { m.prefix[id / m.layer].clone() } else { "" }
     "$head${m.section_name(id)}"
 }
 /// The name with the section of the control, but without its voice.
@@ -85,6 +93,7 @@ pub fn Spec.reading(s: Spec, at: f32) -> str {
     match s.unit {
         .Percent => "${fixed(v * 100.0, 0)}%"
         .Signed => signed(v * 100.0)
+        .Number => if s.lo < 0.0 { signed(v) } else { "$i" }
         .Cents => "${signed(v)} C"
         .Hertz => if v >= 1000.0 { "${fixed(v / 1000.0, 2)} KHZ" } else if v >= 100.0 { "${fixed(v, 0)} HZ" } else { "${fixed(v, 2)} HZ" }
         .Seconds => if v >= 1.0 { "${fixed(v, 2)} S" } else if v <= 0.00101 { "OFF" } else { "${fixed(v * 1000.0, if v < 0.01 { 1 } else { 0 })} MS" }

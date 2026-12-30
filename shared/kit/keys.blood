@@ -1,4 +1,4 @@
-/// The eight keys that can sound at once, and what fingers, pedals and wheels do to them. The voices of a
+/// The keys that can sound at once, and what fingers, pedals and wheels do to them. The voices of a
 /// synth read the keys; they do not decide who plays.
 namespace kit
 
@@ -14,7 +14,7 @@ namespace kit
 @derive(Copy, Eq) pub enum Assign {
     /// A silent one, then the oldest.
     Poly
-    /// All eight on one note.
+    /// Eight of them on one note.
     Unison
     /// One, and the last key wins.
     Solo
@@ -37,7 +37,9 @@ namespace kit
 }
 
 pub struct Keys {
-    key: [Key; 8]
+    key: [Key; 16]
+    /// How many of them this synth has.
+    count: u64
     /// For every random choice of the engine.
     seed: u32 = 2049
     priv bend: [f32; 16] = [0.0; 16], priv bend_now: [f32; 16] = [0.0; 16], priv squeeze: [f32; 16] = [0.0; 16], timbre: [f32; 16] = [0.0; 16]
@@ -48,7 +50,7 @@ pub struct Keys {
     /// The keys of the arpeggio, lowest first: note, channel and velocity.
     priv chord: Vec<u32>, priv step_at: f32 = 1.0, priv step: u64 = 0, priv stepped: Option<u32> = .None
 }
-pub fn Keys.new() -> Keys { Keys { key: [Key {}; 8], stack: Vec.with_capacity(128), chord: Vec.with_capacity(128) } }
+pub fn Keys.new(count: u64) -> Keys { Keys { key: [Key {}; 16], count, stack: Vec.with_capacity(128), chord: Vec.with_capacity(128) } }
 
 /// How far the wheels bend key `i`, in semitones.
 @inline pub fn Keys.bent(k: Keys, i: u64, h: Habits) -> f32 {
@@ -60,7 +62,7 @@ fn Keys.glide(mut s: Keys, h: Habits, dt: f32) {
     for c in 0..16u64 { s.bend_now[c] += (s.bend[c] - s.bend_now[c]) * 0.12 }
     let glide = if h.portamento > 0.0011 { pace(h.portamento * 0.3, dt) } else { 1.0 }
     let settle = pace(0.05, dt)
-    for i in 0..8u64 {
+    for i in 0..s.count {
         let k = s.key[i]
         k.pitch += (k.note.to_f32() - k.pitch) * glide
         if (k.note.to_f32() - k.pitch).abs() < 0.002 { k.pitch = k.note.to_f32() }

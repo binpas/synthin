@@ -23,8 +23,12 @@ pub fn Spot.has(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && 
     w: f32, h: f32, keys: Keybed
     /// The glass of the tube, the size of its dots, and its light.
     glass: Spot, dot: f32 = 1.8, light: u32 = 0xD6ECE6
-    /// What bends the pitch, from left to right.
-    ribbon: Spot
+    /// The dots are dark on light glass, as in a liquid crystal.
+    crystal: bool = false
+    /// What bends the pitch, from left to right, or upward when it is a wheel.
+    ribbon: Spot, upright: bool = false
+    /// The modulation wheel, for panels that have one.
+    wheel: Option<Spot> = .None
     store: Spot, memory: Spot, push: Spot, off: Spot
     /// Where the lamps and the bender are, with room for their light. Nothing else changes by itself.
     lamps: [Spot; 3]
@@ -59,13 +63,13 @@ pub trait Face {
 @derive(Copy, Eq) pub enum Stroke { Begin, Move, End }
 /// A control that the player moves. A host records these.
 @derive(Copy) pub struct Edit { stroke: Stroke, id: u64 }
-@derive(Copy) enum Grab { Nothing, Knob { index: u64, y: f32, at: f32 }, Key { note: u32 }, Ribbon }
+@derive(Copy) enum Grab { Nothing, Knob { index: u64, y: f32, at: f32 }, Key { note: u32 }, Ribbon, Wheel }
 @derive(Copy, Eq) enum Page { Main, Bank, Naming }
 
 pub struct Panel<F> {
     face: F, places: Places, controls: Vec<Control>, priv base: Canvas
     /// The base with all controls on it, and what they showed when it was drawn.
-    priv still: Canvas, whole: bool = true, priv keys_seen: [u32; 16] = [0; 16], priv seen: Vec<f32>, priv seen_hot: Option<u64> = .None, priv stale: bool = true
+    priv still: Canvas, whole: bool = true, priv keys_seen: [u32; 32] = [0; 32], priv seen: Vec<f32>, priv seen_hot: Option<u64> = .None, priv stale: bool = true
     priv grab: Grab = .Nothing, priv hover: Option<u64> = .None
     priv page: Page = .Main, priv names: Vec<str>, priv typed: str = "", priv save_due: bool = false, priv load_due: Option<u64> = .None, priv names_due: bool = true
     /// The first line of the list on the tube.
@@ -73,7 +77,7 @@ pub struct Panel<F> {
     priv clicked: Option<u64> = .None, priv clicked_at: f32 = -9.0
     /// The player did something, or a control moved, up to this time.
     priv busy_until: f32 = 1.0
-    priv time: f32 = 0.0, priv screen: Screen, priv wave: [f32; 720], priv levels: [f32; 8], priv note_line: str = "", priv note_until: f32 = 0.0
+    priv time: f32 = 0.0, priv screen: Screen, priv wave: [f32; 720], priv levels: [f32; 16], priv note_line: str = "", priv note_until: f32 = 0.0
     /// What the last call of `draw` changed in the picture.
     changed: Vec<Area>
     /// What the player did since the host last looked. The host clears it.
@@ -85,7 +89,7 @@ pub fn panel<F: Face>(move face: F, b: Board) -> Panel<F> { let controls = face.
 pub fn assemble<F: Face>(move face: F, move controls: Vec<Control>, count: u64) -> Panel<F> {
     let places = face.places()
     let seen: Vec<f32> = [-1.0f32 for _ in 0..count]
-    Panel { face, places, controls, base: Canvas.new(0, 0, 1.0), still: Canvas.new(0, 0, 1.0), seen, names: [], screen: Screen.new(), wave: [0.0; 720], levels: [0.0; 8], changed: Vec.with_capacity(8), edits: Vec.with_capacity(32) }
+    Panel { face, places, controls, base: Canvas.new(0, 0, 1.0), still: Canvas.new(0, 0, 1.0), seen, names: [], screen: Screen.new(), wave: [0.0; 720], levels: [0.0; 16], changed: Vec.with_capacity(8), edits: Vec.with_capacity(32) }
 }
 
 fn Panel.control_at<F: Face>(p: Panel<F>, x: f32, y: f32) -> Option<u64> {
@@ -144,6 +148,7 @@ pub fn Panel.press<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, button: B
         return
     }
     if p.places.ribbon.has(x, y) { p.grab = .Ribbon; p.drag(b, x, y, fine); return }
+    if p.places.wheel is .Some(w) && w.has(x, y) { p.grab = .Wheel; p.drag(b, x, y, fine); return }
     if p.places.keys.at(x, y) is .Some(n) {
         p.grab = .Key { note: n }
         let _ = b.send(.Hand, midi(0x90, n, p.places.keys.force(n, y)))
@@ -175,9 +180,11 @@ pub fn Panel.drag<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, fine: bool
             p.grab = .Key { note: n }
         }
         .Ribbon => {
-            let v = (std.f32.clamp((x - p.places.ribbon.x) / p.places.ribbon.w, 0.0, 1.0) * 16383.0).to_u32()
+            let r = p.places.ribbon
+            let v = (std.f32.clamp(if p.places.upright { 1.0 - (y - r.y) / r.h } else { (x - r.x) / r.w }, 0.0, 1.0) * 16383.0).to_u32()
             let _ = b.send(.Hand, midi(0xE0, v & 127, v >> 7))
         }
+        .Wheel => if p.places.wheel is .Some(w) { let _ = b.send(.Hand, midi(0xB0, 1, (std.f32.clamp(1.0 - (y - w.y) / w.h, 0.0, 1.0) * 127.0).to_u32())) }
     }
 }
 pub fn Panel.release<F: Face>(mut p: Panel<F>, b: Board) {
@@ -186,7 +193,7 @@ pub fn Panel.release<F: Face>(mut p: Panel<F>, b: Board) {
         .Knob { index, .. } => p.edits.push(Edit { stroke: .End, id: p.controls[index].id })
         .Key { note } => { let _ = b.send(.Hand, midi(0x80, note, 0)) }
         .Ribbon => { let _ = b.send(.Hand, midi(0xE0, 0, 64)) }
-        .Nothing => {}
+        .Wheel | .Nothing => {}
     }
     p.grab = .Nothing
 }
@@ -261,7 +268,7 @@ pub fn Panel.tend<F: Face>(mut p: Panel<F>, b: Board) needs { std.sys.Env, std.s
 /// Whether something moves on the panel. If not, it need not be drawn so often.
 pub fn Panel.awake<F: Face>(p: Panel<F>, b: Board) -> bool {
     if p.time < p.busy_until || p.time < p.note_until + 0.5 || b.word(.Learn) > 0 || p.page == .Naming || b.level(.PeakLeft) > 0.0005 || b.level(.PeakRight) > 0.0005 { return true }
-    for i in 0..8u64 { if b.voice(i).down { return true } }
+    for i in 0..b.model.keys { if b.voice(i).down { return true } }
     false
 }
 fn Panel.wake<F: Face>(mut p: Panel<F>) { p.busy_until = p.time + 0.5 }
@@ -278,18 +285,18 @@ pub fn Panel.draw<F: Face>(mut p: Panel<F>, b: Board, mut c: Canvas, dt: f32) {
     p.whole = waiting > 0
     if whole { c.restore(p.still); p.changed.push(Area { x: 0, y: 0, w: c.w, h: c.h }) }
     else { for s in p.places.lamps { let a = c.area(s.x, s.y, s.w, s.h); c.restore_area(p.still, a); p.changed.push(a) } }
-    for i in 0..8u64 {
+    for i in 0..b.model.keys {
         let v = b.voice(i)
         p.levels[i] += ((if v.down { 1.0 } else { v.level * 0.6 }) - p.levels[i]) * std.f32.min(dt * 30.0, 1.0)
     }
     p.draw_screen(b, dt)
     let g = p.places.glass
     if !whole { let a = c.area(g.x, g.y, g.w, g.h); c.restore_area(p.still, a); p.changed.push(a) }
-    p.screen.show(mut c, g.x + GLASS_EDGE, g.y + (g.h - DOTS_H.to_f32() * p.places.dot) * 0.5, p.places.dot, p.places.light)
+    p.screen.show(mut c, g.x + GLASS_EDGE, g.y + (g.h - DOTS_H.to_f32() * p.places.dot) * 0.5, p.places.dot, p.places.light, p.places.crystal)
     p.face.draw_lamps(mut c, b, p.time)
     // What the keys look like: the note, and how far down it is.
-    let look: [u32; 16] = [0; 16]
-    for i in 0..8u64 { let v = b.voice(i); if v.down { look[i] = v.note + 1; look[i + 8] = p.levels[i].to_bits() } }
+    let look: [u32; 32] = [0; 32]
+    for i in 0..b.model.keys { let v = b.voice(i); if v.down { look[i] = v.note + 1; look[i + 16] = p.levels[i].to_bits() } }
     if whole || look != p.keys_seen {
         let k = p.places.keys
         // With the shadows of the black keys.
@@ -355,8 +362,9 @@ fn Panel.draw_screen<F: Face>(mut p: Panel<F>, b: Board, dt: f32) {
     let index = b.word(.PresetIndex).to_u64()
     // The number belongs to a sound from the list, and not to one that tones have changed.
     let known = p.plays_listed(b, index)
-    if known { p.screen.write(0, 1, two_digits(index + 1), 0.55) }
-    p.screen.write(if known { 16 } else { 0 }, 1, b.name(), 1.0)
+    let number = two_digits(index + 1)
+    if known { p.screen.write(0, 1, number, 0.55) }
+    p.screen.write(if known { dots_wide(number) + 5 } else { 0 }, 1, b.name(), 1.0)
 
     let waiting = b.word(.Learn).to_u64()
     let at: Option<u64> = match p.grab { .Knob { index: i, .. } => .Some(p.controls[i].id), .Nothing => if p.hover is .Some(i) { .Some(p.controls[i].id) } else { .None }, _ => .None }
@@ -406,8 +414,9 @@ fn Panel.draw_list<F: Face>(mut p: Panel<F>, b: Board) {
         if i >= n { break }
         let y = 12 + line.to_i32() * 8
         let playing = p.plays_listed(b, i)
-        p.screen.write(0, y, two_digits(i + 1), if playing { 1.0 } else { 0.35 })
-        p.screen.write(16, y, p.names[i], if playing { 1.0 } else { 0.62 })
+        let number = two_digits(i + 1)
+        p.screen.write(0, y, number, if playing { 1.0 } else { 0.35 })
+        p.screen.write(dots_wide(number) + 5, y, p.names[i], if playing { 1.0 } else { 0.62 })
     }
     // Where in the list we are.
     if n > BANK_LINES {

@@ -1,0 +1,60 @@
+/// Voices from the cartridges of an older instrument, as the files that people exchange: MIDI dumps of 32
+/// voices with 128 bytes each, or of a single voice. The table `Model.packed` says where each control is.
+namespace kit
+
+/// Where the number of a control is: in a bank its byte, shift and mask, and the byte in a single voice.
+@derive(Copy) pub struct Packed { id: u64, byte: u64, shift: u32 = 0, mask: u32 = 127, single: u64 }
+
+priv const BANK_LEN: u64 = 4096
+priv const VOICE_LEN: u64 = 128
+priv const SINGLE_LEN: u64 = 155
+priv const TITLE_LEN: u64 = 10
+
+/// Where the voices begin in a file, and how many there are.
+@derive(Copy, Eq) enum Dump { Nothing, Bank { at: u64 }, Single { at: u64 } }
+fn dump_in(bytes: [u8]) -> Dump {
+    // `F0 43 0n`, then what it is and how long: 9 for a bank, 0 for one voice.
+    let i: u64 = 0
+    while i + 6 + SINGLE_LEN <= bytes.len() {
+        if bytes[i] == 0xF0 && bytes[i + 1] == 0x43 && bytes[i + 2] < 16 {
+            if bytes[i + 3] == 9 && i + 6 + BANK_LEN <= bytes.len() { return .Bank { at: i + 6 } }
+            if bytes[i + 3] == 0 { return .Single { at: i + 6 } }
+        }
+        i += 1
+    }
+    // Some files have the voices alone.
+    if bytes.len() == BANK_LEN { .Bank { at: 0 } } else { .Nothing }
+}
+/// The names of all voices in a file.
+pub fn cartridge_names(bytes: [u8]) -> Vec<str> {
+    match dump_in(bytes) {
+        .Bank { at } => [title(bytes, at + i * VOICE_LEN + 118) for i in 0..32u64]
+        .Single { at } => [title(bytes, at + 145)]
+        .Nothing => []
+    }
+}
+fn title(bytes: [u8], at: u64) -> str {
+    let out = ""
+    for i in at..at + TITLE_LEN { let c = bytes[i] & 127; std.text.push_byte(mut out, if c >= 'a' && c <= 'z' { c - 32 } else if c < 32 || c > 95 { ' ' } else { c }) }
+    let clean = out.trim()
+    if clean.is_empty() { "NO NAME" } else { clean }
+}
+/// Puts voice `index` of a file on the controls. False when the file does not have it.
+pub fn load_cartridge(b: Board, bytes: [u8], index: u64) -> bool {
+    let names = cartridge_names(bytes)
+    if index >= names.len() { return false }
+    let single = false
+    let from: u64 = 0
+    match dump_in(bytes) { .Bank { at } => { from = at + index * VOICE_LEN }, .Single { at } => { from = at; single = true }, .Nothing => { return false } }
+    // What a cartridge does not know goes to its first position.
+    for i in 0..b.count { b.move_param(i, b.spec(i).initial()) }
+    for p in b.model.packed {
+        let raw = if single { (bytes[from + p.single] & 127).to_u32() } else { (bytes[from + p.byte].to_u32() >> p.shift) & p.mask }
+        let s = b.spec(p.id)
+        // Both count from zero. Bytes that make no sense go to the end of the control.
+        b.move_param(p.id, s.position(s.lo + raw.to_f32()))
+    }
+    b.set_name(names[index])
+    b.bump(.PresetSerial)
+    true
+}

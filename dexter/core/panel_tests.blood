@@ -1,0 +1,143 @@
+namespace dexter
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+
+test "every control has a place of its own, inside the panel" {
+    let b = board()
+    let p = panel(b)
+    assert p.controls.len() == CONTROL_COUNT
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id { times += 1 } }; assert times == 1 }
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 10.0 && a.x + a.w <= SIZE.0 - 10.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y || o.y + o.h <= a.y }
+    }
+    for i in 0..32u64 { for s in [voice_button(i), chart(i)] { assert p.control_at(s.x + 5.0, s.y + 5.0) is .None } }
+}
+
+test "the operators of every algorithm stand apart, inside the picture" {
+    for i in 0..32u64 {
+        let s = seats(algorithm(i))
+        assert s.wide <= 6.0
+        for op in 0..6u64 {
+            assert s.x[op] >= 0.0 && s.x[op] <= s.wide - 1.0 && s.y[op] <= 3.0
+            for other in 0..op { assert (s.x[op] - s.x[other]).abs() > 0.99 || s.y[op] != s.y[other] }
+        }
+    }
+}
+
+test "buttons choose voices and algorithms, and an operator button turns it off" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = board()
+        let p = panel(b)
+        for i in 0..32u64 {
+            let s = voice_button(i)
+            p.press(b, s.x + 10.0, s.y + 9.0, .Left, false)
+            p.tend(b)
+            assert b.name() == b.model.factory[i].name
+            let c = chart(i)
+            p.press(b, c.x + 20.0, c.y + 20.0, .Left, false)
+            assert b.plain(ALGORITHM).to_u64() == i + 1
+        }
+        for op in 0..6u64 {
+            let s = operator_button(op)
+            for want in ["OFF", "ON"] { p.press(b, s.x + 9.0, s.y + 9.0, .Left, false); p.release(b); assert b.reading(op * OP_COUNT + ON) == want }
+        }
+    }
+}
+
+test "the wheels move upward, and only the one for the pitch springs back" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + 5.0, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + 5.0, s.y + 2.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..16u64 { b.set_voice(i, kit.Sounding { note: (i * 8).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        for id in [R1, BREAK, LFO_WAVE, PR1, LEVEL] { for k in p.controls { if k.id == id { p.drag(b, k.x + 4.0, k.y + 4.0, false) } }; p.draw(b, mut c, 0.016) }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+/// Presses a button of the Push.
+fn tap(mut m: kit.Brain, b: kit.Board, n: u32) { m.event(b, kit.midi(0xB0, n, 127)); m.event(b, kit.midi(0xB0, n, 0)) }
+test "on the Push, the lower buttons choose the operator that the encoders move" {
+    let b = board()
+    let m = kit.Brain.new()
+    for op in 0..6u64 {
+        tap(mut m, b, 102)
+        tap(mut m, b, 20 + op.to_u32())
+        let id = op * OP_COUNT + LEVEL
+        b.set_param(id, 0.5)
+        let before = b.plain(id)
+        m.event(b, kit.midi(0xB0, 75, 30))
+        assert b.plain(id) > before
+        m.event(b, kit.midi(0xB0, 49, 127))
+        tap(mut m, b, 20 + op.to_u32())
+        m.event(b, kit.midi(0xB0, 49, 0))
+        assert b.reading(op * OP_COUNT + ON) == "OFF"
+        assert m.lights(b).buttons[20 + op] == kit.LED_FAINT
+    }
+    // On a page for all, the same buttons leave the operators alone.
+    tap(mut m, b, 106)
+    let speed = b.param(LFO_SPEED)
+    m.event(b, kit.midi(0xB0, 72, 30))
+    assert b.param(LFO_SPEED) > speed
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 102..110u32 { tap(mut m, b, page); m.draw(b, mut c, 0.02) }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 1)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 350, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 3)
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        // The other panel starts from an empty canvas each time.
+        q.whole = true
+        let d = kit.Canvas.new(700, 350, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

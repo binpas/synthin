@@ -4,7 +4,7 @@ namespace juniper
 
 pub struct Voices { priv rate: f32, priv upper: Layer, priv lower: Layer, priv hiss: Vec<f32> }
 pub fn Voices.new(rate: f32) -> Voices { Voices { rate, upper: Layer.new(), lower: Layer.new(), hiss: kit.white(65536, 77) } }
-pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT) }
+pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT, 8) }
 
 priv const WHOLE: u64 = 0
 priv const DUAL: u64 = 1

@@ -1,0 +1,161 @@
+/// The sounds that come with dexter: one for each voice button, and INIT.
+namespace dexter
+
+/// An operator of a sound. What stands here is what a simple operator has.
+@derive(Copy) struct Op {
+    level: u32 = 0, coarse: u32 = 1, fine: u32 = 0, detune: i32 = 0, fixed: u32 = 0
+    r: [u32; 4] = [99; 4], l: [u32; 4] = [99, 99, 99, 0]
+    /// Break point, depths and curves of the keyboard scaling.
+    at: u32 = 39, left: u32 = 0, right: u32 = 0, curve_l: u32 = 0, curve_r: u32 = 0
+    rate_key: u32 = 0, velocity: u32 = 0, shake: u32 = 0
+}
+struct Patch { name: str, algorithm: u32, feedback: u32, ops: [Op; 6], more: str = "" }
+
+/// The lines of a preset for a patch.
+fn Patch.text(p: Patch) -> str {
+    let t = "algorithm ${p.algorithm};feedback ${p.feedback}"
+    for i in 0..6u64 {
+        let o = p.ops[i]
+        let n = i + 1
+        t.push(";$n.level ${o.level};$n.coarse ${o.coarse};$n.fine ${o.fine};$n.detune ${o.detune};$n.fixed ${o.fixed};$n.break ${o.at};$n.depth_l ${o.left};$n.depth_r ${o.right}")
+        t.push(";$n.curve_l ${o.curve_l};$n.curve_r ${o.curve_r};$n.rate_key ${o.rate_key};$n.velocity ${o.velocity};$n.shake ${o.shake}")
+        for k in 0..4u64 { t.push(";$n.r${k + 1} ${o.r[k]};$n.l${k + 1} ${o.l[k]}") }
+    }
+    if !p.more.is_empty() { t.push(";${p.more}") }
+    t
+}
+fn factory() -> Vec<kit.Factory> {
+    let out = [kit.Factory { name: p.name.clone(), text: p.text() } for p in PATCHES]
+    out.push(kit.Factory { name: "INIT", text: "" })
+    out
+}
+
+priv const PATCHES: [Patch; 32] = [
+    Patch { name: "TINE TIME", algorithm: 5, feedback: 3, more: "chorus 1;chorus_depth .35;reverb_mix .2;spread .5;volume .60"
+        ops: [Op { level: 98, r: [96, 34, 21, 53], l: [99, 82, 0, 0], rate_key: 2, velocity: 2 }, Op { level: 67, coarse: 14, r: [95, 52, 35, 65], l: [99, 58, 0, 0], rate_key: 3, velocity: 7, right: 12 }
+            Op { level: 97, detune: 3, r: [95, 28, 20, 50], l: [99, 88, 0, 0], rate_key: 2, velocity: 2 }, Op { level: 77, r: [95, 30, 23, 50], l: [99, 82, 0, 0], rate_key: 2, velocity: 6, right: 22 }
+            Op { level: 95, detune: -3, r: [95, 26, 20, 50], l: [99, 88, 0, 0], rate_key: 2, velocity: 2 }, Op { level: 71, detune: 2, r: [95, 32, 25, 50], l: [99, 80, 0, 0], rate_key: 2, velocity: 6, right: 25 }] }
+    Patch { name: "SOFT TINES", algorithm: 5, feedback: 2, more: "lfo_wave 4;lfo_speed 32;lfo_level 30;chorus 1;chorus_speed .4;reverb_mix .28;reverb_time 4;spread .6;volume .64"
+        ops: [Op { level: 97, r: [88, 26, 18, 48], l: [99, 90, 0, 0], rate_key: 1, velocity: 3, shake: 2 }, Op { level: 60, r: [90, 35, 20, 50], l: [99, 80, 0, 0], velocity: 6, right: 20 }
+            Op { level: 93, detune: 4, r: [88, 26, 18, 48], l: [99, 90, 0, 0], rate_key: 1, velocity: 3, shake: 2 }, Op { level: 56, coarse: 3, r: [92, 50, 30, 55], l: [99, 70, 0, 0], velocity: 7, right: 20 }
+            Op { level: 80, coarse: 4, detune: -2, r: [92, 45, 32, 55], l: [99, 70, 0, 0], rate_key: 3, velocity: 5, shake: 1 }, Op { level: 50, coarse: 7, r: [95, 60, 40, 60], l: [99, 50, 0, 0], velocity: 7 }] }
+    Patch { name: "BELL TOWER", algorithm: 5, feedback: 5, more: "delay_mix .12;reverb_time 9;reverb_mix .42;reverb_damp .3;spread .7;volume .77"
+        ops: [Op { level: 96, r: [97, 30, 15, 26], l: [99, 90, 0, 0], rate_key: 2, velocity: 2 }, Op { level: 82, coarse: 3, fine: 50, r: [97, 28, 17, 30], l: [99, 82, 0, 0], rate_key: 1, velocity: 3 }
+            Op { level: 90, coarse: 2, detune: 4, r: [97, 32, 17, 28], l: [99, 85, 0, 0], rate_key: 2, velocity: 2 }, Op { level: 78, coarse: 5, fine: 41, r: [97, 34, 20, 32], l: [99, 76, 0, 0], rate_key: 1, velocity: 4 }
+            Op { level: 80, coarse: 5, fine: 12, detune: -5, r: [98, 45, 25, 35], l: [99, 70, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 74, coarse: 7, fine: 7, r: [98, 50, 30, 35], l: [99, 65, 0, 0], velocity: 5 }] }
+    Patch { name: "BRASS MEMO", algorithm: 22, feedback: 6, more: "lfo_wave 4;lfo_speed 34;lfo_delay 45;lfo_pitch 6;pr1 92;pr2 70;pr3 99;pl1 49;touch_to 3;touch .5;chorus 1;chorus_depth .25;reverb_mix .2;volume .72"
+        ops: [Op { level: 97, r: [72, 40, 30, 62], l: [99, 94, 92, 0], rate_key: 1, velocity: 2 }, Op { level: 84, r: [58, 38, 28, 60], l: [99, 90, 86, 0], rate_key: 1, velocity: 4, right: 16 }
+            Op { level: 97, detune: 3, r: [66, 40, 30, 62], l: [99, 95, 93, 0], rate_key: 1, velocity: 2 }, Op { level: 96, detune: -3, r: [64, 40, 30, 62], l: [99, 95, 93, 0], rate_key: 1, velocity: 2 }
+            Op { level: 92, coarse: 0, r: [62, 40, 30, 62], l: [99, 95, 93, 0], rate_key: 1, velocity: 2 }, Op { level: 88, r: [54, 36, 28, 58], l: [99, 89, 84, 0], rate_key: 1, velocity: 4, right: 20 }] }
+    Patch { name: "SLAP LOGIC", algorithm: 16, feedback: 6, more: "assign 2;drive .25;reverb_mix .05;spread .1;transpose -12;volume .47"
+        ops: [Op { level: 99, r: [98, 38, 28, 70], l: [99, 90, 0, 0], rate_key: 1, velocity: 2 }, Op { level: 84, coarse: 1, r: [98, 45, 30, 65], l: [99, 74, 0, 0], velocity: 5, right: 20 }
+            Op { level: 86, coarse: 5, r: [99, 72, 45, 70], l: [99, 45, 0, 0], velocity: 7 }, Op { level: 72, coarse: 9, r: [99, 78, 50, 70], l: [99, 30, 0, 0], velocity: 7 }
+            Op { level: 82, coarse: 0, r: [98, 50, 32, 65], l: [99, 72, 0, 0], velocity: 3 }, Op { level: 78, coarse: 3, r: [99, 66, 40, 70], l: [99, 50, 0, 0], velocity: 5 }] }
+    Patch { name: "ROUND BASS", algorithm: 17, feedback: 4, more: "assign 0;portamento .03;drive .3;reverb_mix .04;spread 0;transpose -12;volume .49"
+        ops: [Op { level: 99, r: [94, 30, 24, 72], l: [99, 93, 85, 0], velocity: 1 }, Op { level: 75, coarse: 0, r: [94, 46, 28, 70], l: [99, 80, 62, 0], velocity: 4 }
+            Op { level: 77, r: [95, 52, 30, 70], l: [99, 74, 50, 0], velocity: 5, right: 12 }, Op { level: 53, coarse: 2, r: [95, 60, 40, 70], l: [99, 60, 40, 0], velocity: 5 }
+            Op { level: 63, coarse: 3, r: [96, 66, 45, 70], l: [99, 55, 20, 0], velocity: 6 }, Op { level: 43, coarse: 1, r: [96, 66, 45, 70], l: [99, 50, 0, 0] }] }
+    Patch { name: "MALLET MIND", algorithm: 5, feedback: 0, more: "reverb_mix .22;reverb_time 2;spread .5;volume 1"
+        ops: [Op { level: 99, r: [97, 48, 38, 55], l: [99, 80, 0, 0], rate_key: 4, velocity: 3 }, Op { level: 66, coarse: 4, r: [98, 70, 50, 65], l: [99, 45, 0, 0], rate_key: 3, velocity: 6 }
+            Op { level: 86, coarse: 4, r: [98, 60, 48, 60], l: [99, 70, 0, 0], rate_key: 4, velocity: 4 }, Op { level: 60, coarse: 3, r: [98, 74, 55, 65], l: [99, 40, 0, 0], velocity: 6 }
+            Op { level: 74, coarse: 10, r: [99, 72, 58, 65], l: [99, 50, 0, 0], rate_key: 4, velocity: 5 }, Op { level: 62, coarse: 7, fine: 30, r: [99, 80, 60, 70], l: [99, 20, 0, 0], velocity: 7 }] }
+    Patch { name: "VIBE CHECK", algorithm: 5, feedback: 1, more: "lfo_wave 4;lfo_speed 34;lfo_level 45;lfo_sync 0;reverb_mix .3;reverb_time 3.5;spread .4;volume .73"
+        ops: [Op { level: 99, r: [96, 26, 20, 42], l: [99, 92, 0, 0], rate_key: 2, velocity: 3, shake: 2 }, Op { level: 54, coarse: 4, r: [97, 48, 30, 50], l: [99, 70, 0, 0], rate_key: 2, velocity: 6 }
+            Op { level: 84, coarse: 4, r: [96, 40, 28, 45], l: [99, 84, 0, 0], rate_key: 3, velocity: 4, shake: 2 }, Op { level: 48, coarse: 1, r: [97, 50, 35, 50], l: [99, 60, 0, 0], velocity: 5 }
+            Op { level: 70, coarse: 10, r: [98, 60, 42, 55], l: [99, 60, 0, 0], rate_key: 3, velocity: 6 }, Op { level: 50, coarse: 3, r: [98, 70, 50, 60], l: [99, 40, 0, 0], velocity: 6 }] }
+    Patch { name: "GLASS HARP", algorithm: 20, feedback: 2, more: "lfo_wave 4;lfo_speed 28;lfo_delay 50;lfo_pitch 5;chorus 2;chorus_depth .4;delay_mix .15;reverb_time 9;reverb_mix .5;spread .9;volume 1"
+        ops: [Op { level: 94, r: [42, 40, 30, 36], l: [99, 95, 92, 0], velocity: 1 }, Op { level: 88, coarse: 3, detune: 3, r: [36, 36, 28, 34], l: [99, 92, 88, 0], velocity: 2 }
+            Op { level: 48, coarse: 2, r: [40, 30, 25, 36], l: [99, 85, 80, 0], velocity: 4 }, Op { level: 82, coarse: 6, detune: -4, r: [34, 34, 26, 32], l: [99, 90, 80, 0], velocity: 3 }
+            Op { level: 46, coarse: 1, r: [38, 34, 25, 36], l: [99, 85, 80, 0], velocity: 3 }, Op { level: 56, coarse: 11, r: [90, 50, 30, 40], l: [99, 60, 40, 0], velocity: 5 }] }
+    Patch { name: "STRING THEORY", algorithm: 2, feedback: 7, more: "lfo_wave 4;lfo_speed 35;lfo_delay 40;lfo_pitch 7;chorus 2;chorus_depth .55;reverb_time 4;reverb_mix .34;spread .8;volume .68"
+        ops: [Op { level: 95, r: [52, 40, 30, 44], l: [99, 96, 94, 0], velocity: 1 }, Op { level: 83, coarse: 1, detune: 1, r: [56, 40, 30, 46], l: [99, 93, 90, 0], velocity: 2, right: 22 }
+            Op { level: 94, detune: 5, r: [50, 40, 30, 44], l: [99, 96, 94, 0], velocity: 1 }, Op { level: 82, coarse: 1, detune: -3, r: [54, 40, 30, 46], l: [99, 92, 88, 0], velocity: 2, right: 26 }
+            Op { level: 78, coarse: 3, r: [58, 40, 30, 46], l: [99, 90, 85, 0], velocity: 2, right: 30 }, Op { level: 68, coarse: 1, r: [60, 40, 30, 46], l: [99, 90, 85, 0] }] }
+    Patch { name: "PIPE DREAM", algorithm: 19, feedback: 5, more: "reverb_time 12;reverb_mix .55;reverb_damp .35;spread .8;chorus 1;chorus_speed .25;chorus_depth .3;volume .54"
+        ops: [Op { level: 96, coarse: 0, r: [70, 99, 99, 60], l: [99, 99, 99, 0] }, Op { level: 68, coarse: 1, r: [72, 99, 99, 60], l: [99, 99, 99, 0], right: 10 }
+            Op { level: 62, coarse: 4, r: [80, 60, 99, 60], l: [99, 90, 90, 0] }, Op { level: 92, coarse: 2, detune: 2, r: [74, 99, 99, 62], l: [99, 99, 99, 0] }
+            Op { level: 86, coarse: 4, detune: -3, r: [76, 99, 99, 64], l: [99, 99, 99, 0] }, Op { level: 68, coarse: 2, r: [80, 60, 99, 64], l: [99, 92, 92, 0], right: 14 }] }
+    Patch { name: "DRAWBAR SIX", algorithm: 32, feedback: 3, more: "lfo_wave 4;lfo_speed 40;chorus 2;chorus_speed 5.6;chorus_depth .28;drive .3;reverb_mix .16;wheel_to 0;wheel .35;touch 0;spread .3;volume .58"
+        ops: [Op { level: 99, coarse: 0, r: [95, 99, 99, 88] }, Op { level: 97, coarse: 1, fine: 50, r: [95, 99, 99, 88] }, Op { level: 97, coarse: 1, r: [95, 99, 99, 88] }, Op { level: 90, coarse: 2, r: [95, 99, 99, 88] }
+            Op { level: 80, coarse: 3, r: [97, 70, 60, 88], l: [99, 40, 0, 0], velocity: 3 }, Op { level: 82, coarse: 4, r: [95, 99, 99, 88] }] }
+    Patch { name: "CLAV COMMAND", algorithm: 3, feedback: 6, more: "reverb_mix .08;chorus 1;chorus_depth .2;drive .2;spread .3;volume .69"
+        ops: [Op { level: 97, r: [98, 45, 32, 80], l: [99, 84, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 88, coarse: 3, r: [98, 48, 35, 75], l: [99, 80, 0, 0], rate_key: 2, velocity: 4, right: 20 }
+            Op { level: 80, coarse: 4, r: [98, 62, 45, 75], l: [99, 60, 0, 0], velocity: 5, right: 25 }, Op { level: 96, coarse: 1, detune: 2, r: [98, 48, 34, 80], l: [99, 82, 0, 0], rate_key: 3, velocity: 3 }
+            Op { level: 90, coarse: 2, r: [98, 50, 36, 75], l: [99, 78, 0, 0], rate_key: 2, velocity: 4, right: 22 }, Op { level: 82, coarse: 7, r: [99, 65, 48, 75], l: [99, 55, 0, 0], velocity: 6, right: 25 }] }
+    Patch { name: "KOTO LOGIC", algorithm: 8, feedback: 5, more: "reverb_mix .26;reverb_time 3;delay_mix .1;spread .5;pr1 92;pl1 52;pr2 80;volume .76"
+        ops: [Op { level: 98, r: [99, 42, 28, 48], l: [99, 84, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 76, coarse: 5, r: [99, 58, 38, 55], l: [99, 66, 0, 0], rate_key: 2, velocity: 6 }
+            Op { level: 94, detune: 3, r: [99, 38, 27, 48], l: [99, 86, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 74, coarse: 3, r: [99, 52, 34, 55], l: [99, 70, 0, 0], rate_key: 2, velocity: 5, right: 14 }
+            Op { level: 68, coarse: 2, r: [99, 55, 36, 55], l: [99, 68, 0, 0], velocity: 5 }, Op { level: 70, coarse: 9, r: [99, 74, 50, 60], l: [99, 40, 0, 0], velocity: 7 }] }
+    Patch { name: "STEEL PAN ALLEY", algorithm: 15, feedback: 5, more: "lfo_wave 4;lfo_speed 42;lfo_level 10;reverb_mix .24;chorus 1;chorus_depth .3;spread .6;volume .80"
+        ops: [Op { level: 98, r: [97, 44, 30, 48], l: [99, 82, 0, 0], rate_key: 3, velocity: 3, shake: 1 }, Op { level: 74, coarse: 1, fine: 70, r: [94, 55, 40, 55], l: [99, 70, 0, 0], velocity: 4 }
+            Op { level: 95, coarse: 2, detune: 5, r: [95, 42, 30, 48], l: [99, 80, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 76, coarse: 2, r: [90, 48, 34, 55], l: [99, 74, 0, 0], velocity: 4 }
+            Op { level: 62, coarse: 3, fine: 2, r: [95, 60, 45, 60], l: [99, 55, 0, 0], velocity: 6 }, Op { level: 60, coarse: 5, r: [97, 66, 50, 60], l: [99, 40, 0, 0], velocity: 7 }] }
+    Patch { name: "LIP SERVICE", algorithm: 1, feedback: 6, more: "lfo_wave 4;lfo_speed 38;lfo_delay 38;lfo_pitch 9;lfo_level 18;reverb_mix .22;delay_mix .12;chorus 1;chorus_depth .2;pr1 85;pl1 48;pr2 60;volume .58"
+        ops: [Op { level: 97, r: [66, 45, 35, 66], l: [99, 95, 94, 0], velocity: 2, shake: 1 }, Op { level: 86, coarse: 1, r: [62, 42, 35, 64], l: [99, 92, 90, 0], velocity: 3, right: 18 }
+            Op { level: 92, coarse: 2, detune: 3, r: [64, 45, 35, 66], l: [99, 94, 92, 0], velocity: 2, shake: 1 }, Op { level: 80, coarse: 4, r: [62, 42, 35, 64], l: [99, 88, 85, 0], velocity: 3, right: 25 }
+            Op { level: 68, coarse: 1, r: [66, 45, 35, 64], l: [99, 90, 85, 0], velocity: 2 }, Op { level: 72, coarse: 7, r: [70, 50, 35, 64], l: [99, 85, 80, 0], velocity: 3 }] }
+    Patch { name: "BREATH OF AIR", algorithm: 16, feedback: 7, more: "lfo_wave 4;lfo_speed 34;lfo_delay 42;lfo_pitch 7;lfo_level 22;reverb_time 5;reverb_mix .36;delay_mix .12;spread .3;volume .41"
+        ops: [Op { level: 99, r: [60, 50, 40, 58], l: [99, 95, 94, 0], velocity: 2, shake: 2 }, Op { level: 52, coarse: 1, r: [62, 45, 40, 58], l: [99, 88, 84, 0], velocity: 4 }
+            Op { level: 50, coarse: 2, r: [75, 60, 40, 60], l: [99, 80, 76, 0], velocity: 3 }, Op { level: 60, coarse: 4, r: [80, 60, 40, 60], l: [99, 60, 40, 0], velocity: 4 }
+            Op { level: 56, coarse: 5, fine: 13, r: [80, 58, 40, 60], l: [99, 76, 72, 0], velocity: 3 }, Op { level: 96, coarse: 11, fine: 37, r: [85, 60, 40, 60], l: [99, 92, 90, 0], velocity: 1 }] }
+    Patch { name: "REED ALL ABOUT", algorithm: 18, feedback: 6, more: "lfo_wave 4;lfo_speed 36;lfo_delay 40;lfo_pitch 8;reverb_mix .22;delay_mix .1;spread .2;volume .39"
+        ops: [Op { level: 99, r: [68, 48, 35, 68], l: [99, 95, 94, 0], velocity: 2 }, Op { level: 82, coarse: 2, r: [70, 50, 35, 66], l: [99, 92, 90, 0], velocity: 3, right: 22 }
+            Op { level: 80, coarse: 1, r: [66, 48, 35, 66], l: [99, 93, 90, 0], velocity: 4, right: 18 }, Op { level: 70, coarse: 4, r: [72, 52, 35, 66], l: [99, 85, 82, 0], velocity: 3, right: 28 }
+            Op { level: 58, coarse: 1, r: [70, 50, 35, 66], l: [99, 85, 80, 0] }, Op { level: 48, coarse: 3, r: [80, 60, 40, 66], l: [99, 70, 60, 0] }] }
+    Patch { name: "VOX SIX", algorithm: 28, feedback: 4, more: "lfo_wave 4;lfo_speed 33;lfo_delay 35;lfo_pitch 8;chorus 2;chorus_depth .6;reverb_time 6;reverb_mix .42;spread .9;volume .89"
+        ops: [Op { level: 95, coarse: 1, r: [48, 40, 30, 42], l: [99, 95, 93, 0], velocity: 1 }, Op { level: 63, coarse: 4, r: [46, 38, 30, 44], l: [99, 90, 86, 0], velocity: 2, right: 25 }
+            Op { level: 94, coarse: 1, detune: 5, r: [46, 40, 30, 42], l: [99, 95, 93, 0], velocity: 1 }, Op { level: 69, coarse: 3, r: [48, 38, 30, 44], l: [99, 90, 88, 0], velocity: 2, right: 28 }
+            Op { level: 65, coarse: 6, r: [60, 40, 30, 46], l: [99, 80, 74, 0], velocity: 2, right: 30 }, Op { level: 82, coarse: 2, detune: -4, r: [42, 38, 30, 40], l: [99, 94, 90, 0], velocity: 1 }] }
+    Patch { name: "CRYSTAL CAVE", algorithm: 22, feedback: 3, more: "chorus 1;chorus_depth .4;delay_time .42;delay_feed .5;delay_mix .32;reverb_time 14;reverb_mix .52;spread 1;volume 1"
+        ops: [Op { level: 90, r: [40, 30, 24, 30], l: [99, 92, 85, 0] }, Op { level: 56, coarse: 1, detune: 3, r: [36, 30, 24, 32], l: [99, 88, 80, 0], velocity: 3 }
+            Op { level: 86, coarse: 4, detune: 4, r: [96, 34, 20, 30], l: [99, 80, 0, 0], velocity: 4 }, Op { level: 84, coarse: 7, detune: -4, r: [96, 36, 22, 30], l: [99, 76, 0, 0], velocity: 5 }
+            Op { level: 80, coarse: 11, r: [97, 42, 26, 32], l: [99, 70, 0, 0], velocity: 6 }, Op { level: 60, coarse: 3, fine: 1, r: [96, 40, 26, 32], l: [99, 74, 0, 0], velocity: 5 }] }
+    Patch { name: "LATE NIGHT PAD", algorithm: 4, feedback: 4, more: "lfo_wave 4;lfo_speed 18;lfo_pitch 4;lfo_level 25;lfo_sync 0;chorus 2;chorus_speed .3;chorus_depth .7;reverb_time 11;reverb_mix .5;spread 1;touch_to 3;touch .6;volume .69"
+        ops: [Op { level: 95, r: [32, 30, 25, 28], l: [99, 96, 92, 0], velocity: 1 }, Op { level: 66, coarse: 1, detune: 2, r: [22, 24, 20, 28], l: [99, 90, 78, 0], velocity: 2, shake: 2 }
+            Op { level: 58, coarse: 2, r: [24, 25, 20, 28], l: [99, 85, 70, 0], velocity: 2 }, Op { level: 93, detune: -5, r: [30, 30, 25, 28], l: [99, 96, 92, 0], velocity: 1 }
+            Op { level: 64, coarse: 1, r: [20, 24, 20, 28], l: [99, 88, 75, 0], velocity: 2, shake: 2 }, Op { level: 56, coarse: 3, r: [26, 25, 20, 28], l: [99, 80, 70, 0], velocity: 2 }] }
+    Patch { name: "DIGITAL DAWN", algorithm: 6, feedback: 3, more: "lfo_speed 12;lfo_level 35;lfo_sync 0;chorus 1;chorus_depth .5;delay_time .5;delay_feed .45;delay_mix .25;reverb_time 10;reverb_mix .48;spread 1;volume .76"
+        ops: [Op { level: 94, r: [44, 30, 24, 30], l: [99, 94, 90, 0] }, Op { level: 66, coarse: 7, r: [30, 28, 22, 32], l: [99, 84, 66, 0], velocity: 4, shake: 3, right: 20 }
+            Op { level: 92, detune: 5, r: [42, 30, 24, 30], l: [99, 94, 90, 0] }, Op { level: 68, coarse: 3, r: [24, 26, 22, 32], l: [99, 86, 70, 0], velocity: 3, shake: 2, right: 20 }
+            Op { level: 88, coarse: 2, detune: -4, r: [94, 32, 24, 30], l: [99, 84, 70, 0], velocity: 3 }, Op { level: 62, coarse: 5, fine: 1, r: [95, 40, 28, 32], l: [99, 74, 50, 0], velocity: 5 }] }
+    Patch { name: "METAL RAIN", algorithm: 7, feedback: 7, more: "lfo_wave 5;lfo_speed 50;lfo_pitch 40;pitch_shake 5;lfo_sync 0;delay_time .23;delay_feed .55;delay_mix .35;reverb_time 8;reverb_mix .45;spread 1;volume 1"
+        ops: [Op { level: 92, coarse: 2, fine: 41, r: [98, 50, 34, 44], l: [99, 74, 0, 0], velocity: 3 }, Op { level: 80, coarse: 5, fine: 33, r: [98, 45, 34, 44], l: [99, 70, 0, 0], velocity: 4 }
+            Op { level: 90, coarse: 3, fine: 17, r: [98, 46, 32, 42], l: [99, 76, 0, 0], velocity: 3 }, Op { level: 78, coarse: 7, fine: 71, r: [98, 48, 34, 44], l: [99, 68, 0, 0], velocity: 4 }
+            Op { level: 74, coarse: 4, fine: 53, r: [98, 50, 36, 44], l: [99, 64, 0, 0] }, Op { level: 70, coarse: 9, fine: 29, r: [99, 60, 40, 48], l: [99, 50, 0, 0] }] }
+    Patch { name: "GUITAR ZERO", algorithm: 8, feedback: 6, more: "reverb_mix .2;chorus 1;chorus_depth .18;spread .4;volume .58"
+        ops: [Op { level: 98, r: [96, 36, 25, 56], l: [99, 88, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 78, coarse: 3, r: [97, 55, 35, 58], l: [99, 72, 0, 0], rate_key: 3, velocity: 5, right: 25 }
+            Op { level: 94, detune: 2, r: [96, 34, 25, 56], l: [99, 88, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 78, coarse: 1, r: [97, 46, 30, 58], l: [99, 78, 0, 0], rate_key: 2, velocity: 4, right: 20 }
+            Op { level: 68, coarse: 2, r: [97, 50, 32, 58], l: [99, 72, 0, 0], velocity: 4 }, Op { level: 72, coarse: 6, r: [99, 74, 50, 65], l: [99, 40, 0, 0], velocity: 7 }] }
+    Patch { name: "HARP SEAL", algorithm: 5, feedback: 2, more: "reverb_time 5;reverb_mix .34;delay_mix .08;spread .8;volume .91"
+        ops: [Op { level: 99, r: [97, 34, 24, 38], l: [99, 86, 0, 0], rate_key: 4, velocity: 3 }, Op { level: 66, coarse: 2, r: [97, 48, 32, 45], l: [99, 74, 0, 0], rate_key: 3, velocity: 5, right: 18 }
+            Op { level: 86, coarse: 2, detune: 2, r: [97, 42, 30, 40], l: [99, 80, 0, 0], rate_key: 4, velocity: 3 }, Op { level: 60, coarse: 3, r: [98, 60, 40, 50], l: [99, 60, 0, 0], velocity: 6 }
+            Op { level: 80, coarse: 1, detune: -4, r: [97, 32, 24, 38], l: [99, 86, 0, 0], rate_key: 4, velocity: 3 }, Op { level: 68, coarse: 5, r: [99, 72, 50, 55], l: [99, 40, 0, 0], velocity: 7 }] }
+    Patch { name: "CELESTA QUEST", algorithm: 5, feedback: 1, more: "transpose 12;reverb_time 3.5;reverb_mix .3;chorus 1;chorus_depth .2;spread .6;volume 1"
+        ops: [Op { level: 98, r: [97, 40, 30, 46], l: [99, 84, 0, 0], rate_key: 3, velocity: 3 }, Op { level: 54, coarse: 4, r: [98, 60, 40, 55], l: [99, 60, 0, 0], velocity: 6 }
+            Op { level: 84, coarse: 4, r: [97, 50, 38, 50], l: [99, 76, 0, 0], rate_key: 3, velocity: 4 }, Op { level: 48, coarse: 1, r: [98, 60, 45, 55], l: [99, 60, 0, 0], velocity: 5 }
+            Op { level: 72, coarse: 8, detune: 3, r: [98, 58, 44, 55], l: [99, 66, 0, 0], rate_key: 3, velocity: 5 }, Op { level: 52, coarse: 3, r: [99, 72, 55, 60], l: [99, 40, 0, 0], velocity: 6 }] }
+    Patch { name: "KALIMBA CODE", algorithm: 7, feedback: 4, more: "reverb_mix .24;reverb_time 3;delay_time .3;delay_mix .14;spread .6;volume 1"
+        ops: [Op { level: 99, r: [97, 44, 32, 50], l: [99, 82, 0, 0], rate_key: 4, velocity: 3 }, Op { level: 58, coarse: 6, fine: 27, r: [98, 64, 44, 58], l: [99, 55, 0, 0], rate_key: 3, velocity: 6 }
+            Op { level: 80, coarse: 5, fine: 40, r: [98, 62, 45, 55], l: [99, 60, 0, 0], rate_key: 4, velocity: 5 }, Op { level: 60, coarse: 1, r: [98, 60, 45, 55], l: [99, 60, 0, 0], velocity: 5 }
+            Op { level: 62, coarse: 3, fine: 50, r: [99, 76, 55, 60], l: [99, 30, 0, 0], velocity: 7 }, Op { level: 60, coarse: 11, r: [99, 82, 60, 60], l: [99, 0, 0, 0], velocity: 7 }] }
+    Patch { name: "TIMPANI ALLEY", algorithm: 16, feedback: 7, more: "transpose -12;pr1 99;pr2 72;pr3 60;pl1 53;pl2 50;reverb_time 4;reverb_mix .36;spread .3;volume .62"
+        ops: [Op { level: 99, r: [97, 40, 27, 44], l: [99, 84, 0, 0], rate_key: 2, velocity: 3 }, Op { level: 72, coarse: 0, fine: 72, r: [97, 48, 32, 46], l: [99, 72, 0, 0], velocity: 4 }
+            Op { level: 70, coarse: 0, fine: 99, r: [98, 58, 40, 50], l: [99, 62, 0, 0], velocity: 5 }, Op { level: 60, coarse: 1, fine: 50, r: [98, 62, 45, 50], l: [99, 50, 0, 0], velocity: 5 }
+            Op { level: 80, coarse: 1, fine: 31, r: [99, 76, 55, 55], l: [99, 30, 0, 0], velocity: 6 }, Op { level: 84, coarse: 2, fine: 93, r: [99, 82, 60, 60], l: [99, 0, 0, 0], velocity: 5 }] }
+    Patch { name: "WOBBLE UNIT", algorithm: 18, feedback: 6, more: "transpose -12;assign 0;portamento .06;lfo_wave 0;lfo_speed 24;lfo_level 85;lfo_sync 1;wheel_to 3;wheel 1;drive .45;reverb_mix .1;spread 0;volume .43"
+        ops: [Op { level: 99, r: [94, 50, 40, 70], l: [99, 97, 95, 0], velocity: 1 }, Op { level: 76, coarse: 1, r: [94, 50, 40, 70], l: [99, 95, 92, 0], shake: 2, velocity: 2 }
+            Op { level: 80, coarse: 2, r: [94, 50, 40, 70], l: [99, 95, 92, 0], shake: 2, velocity: 2 }, Op { level: 74, coarse: 3, r: [94, 50, 40, 70], l: [99, 94, 90, 0], shake: 3, velocity: 2 }
+            Op { level: 64, coarse: 1, r: [94, 50, 40, 70], l: [99, 90, 85, 0], shake: 2 }, Op { level: 50, coarse: 5, r: [94, 60, 40, 70], l: [99, 80, 70, 0] }] }
+    Patch { name: "FEEDBACK LEAD", algorithm: 11, feedback: 7, more: "assign 0;portamento .04;lfo_wave 4;lfo_speed 37;lfo_delay 45;lfo_pitch 8;delay_time .36;delay_feed .4;delay_mix .28;drive .35;reverb_mix .25;touch_to 0;touch .3;volume .56"
+        ops: [Op { level: 97, r: [90, 50, 40, 64], l: [99, 97, 96, 0], velocity: 1 }, Op { level: 78, coarse: 1, r: [88, 46, 35, 62], l: [99, 92, 88, 0], velocity: 3, right: 14 }
+            Op { level: 64, coarse: 2, r: [90, 50, 35, 62], l: [99, 88, 82, 0], velocity: 3 }, Op { level: 96, detune: 4, r: [90, 50, 40, 64], l: [99, 97, 96, 0], velocity: 1 }
+            Op { level: 74, coarse: 3, r: [88, 48, 35, 62], l: [99, 90, 84, 0], velocity: 3, right: 18 }, Op { level: 80, coarse: 1, r: [88, 46, 35, 62], l: [99, 94, 90, 0], velocity: 2, right: 14 }] }
+    Patch { name: "INSECT MODEM", algorithm: 14, feedback: 7, more: "lfo_wave 3;lfo_speed 68;lfo_pitch 60;lfo_level 70;pitch_shake 6;lfo_sync 0;pr1 40;pr2 35;pr3 30;pl1 80;pl2 28;pl3 62;pl4 50;delay_time .19;delay_feed .6;delay_mix .3;reverb_mix .35;reverb_time 5;spread 1;volume .76"
+        ops: [Op { level: 90, coarse: 4, r: [80, 40, 40, 50], l: [99, 92, 88, 0], shake: 2 }, Op { level: 82, coarse: 7, fine: 13, r: [60, 35, 35, 50], l: [99, 80, 92, 0], shake: 3 }
+            Op { level: 88, coarse: 6, fine: 7, r: [70, 40, 40, 50], l: [99, 90, 85, 0], shake: 1 }, Op { level: 80, coarse: 11, r: [50, 35, 35, 50], l: [99, 75, 92, 0] }
+            Op { level: 74, coarse: 1, fine: 20, fixed: 1, r: [90, 50, 40, 50], l: [99, 95, 95, 0] }, Op { level: 84, coarse: 2, fine: 80, fixed: 1, r: [90, 50, 40, 50], l: [99, 95, 95, 0] }] }
+    Patch { name: "SIX SINES", algorithm: 32, feedback: 5, more: "lfo_wave 4;lfo_speed 9;lfo_level 40;lfo_sync 0;chorus 2;chorus_speed .2;chorus_depth .8;delay_time .7;delay_feed .5;delay_mix .25;reverb_time 18;reverb_mix .6;spread 1;volume 1"
+        ops: [Op { level: 97, r: [30, 25, 20, 24], l: [99, 95, 92, 0] }, Op { level: 92, coarse: 2, detune: 4, r: [22, 22, 18, 24], l: [99, 85, 92, 0], shake: 1 }
+            Op { level: 88, coarse: 3, detune: -3, r: [18, 20, 16, 24], l: [99, 78, 90, 0], shake: 2 }, Op { level: 80, coarse: 5, detune: 2, r: [15, 18, 15, 24], l: [99, 70, 86, 0], shake: 3 }
+            Op { level: 84, coarse: 1, fine: 50, r: [20, 20, 16, 24], l: [99, 80, 88, 0], shake: 2 }, Op { level: 86, coarse: 0, r: [26, 25, 20, 24], l: [99, 96, 94, 0] }] },
+]

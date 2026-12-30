@@ -76,8 +76,9 @@ pub fn Screen.settle(mut s: Screen, dt: f32) {
         }
     }
 }
-/// Shows the tube with its upper left dot at (x, y) and `size` points for each dot.
-pub fn Screen.show(s: Screen, mut c: Canvas, x: f32, y: f32, size: f32, ink: u32) {
+/// Shows the tube with its upper left dot at (x, y) and `size` points for each dot. A crystal does not shine:
+/// its dots take light away.
+pub fn Screen.show(s: Screen, mut c: Canvas, x: f32, y: f32, size: f32, ink: u32, crystal: bool) {
     let k = c.scale * size
     let b = c.span(x * c.scale, y * c.scale, (x + DOTS_W.to_f32() * size) * c.scale, (y + DOTS_H.to_f32() * size) * c.scale)
     let last_x = DOTS_W - 1
@@ -97,6 +98,7 @@ pub fn Screen.show(s: Screen, mut c: Canvas, x: f32, y: f32, size: f32, ink: u32
             let lit = (s.glow[at] + (s.glow[to] - s.glow[at]) * f) * line
             let around = s.halo[at] + (s.halo[to] - s.halo[at]) * f
             let p = j * c.w + i
+            if crystal { c.px[p] = between(c.px[p], ink, std.f32.min(s.glow[at] + (s.glow[to] - s.glow[at]) * f, 1.0) * 0.86 + around * 0.05); continue }
             c.px[p] = shine(c.px[p], ink, part(lit * 0.92 + around * 0.16))
         }
     }

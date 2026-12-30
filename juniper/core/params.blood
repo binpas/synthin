@@ -180,11 +180,11 @@ pub fn model() -> kit.Model {
     for s in SHARED_SPECS { controls.push(s.clone()) }
     kit.Model {
         // The class spells "juniper" and "vst3 v1".
-        name: "juniper", class: (0x6A756E6970657200, 0x7673743320763101), controls, layer: LAYER_COUNT, prefix: ("UPPER ", "LOWER ")
+        name: "juniper", class: (0x6A756E6970657200, 0x7673743320763101), controls, layer: LAYER_COUNT, prefix: ["UPPER ", "LOWER "]
         factory: [f.clone() for f in FACTORY], first: 0, wiring: [w for w in WIRING]
         desk: kit.Desk {
             tabs: ["LFO+MOD", "VCO", "VCF", "ENV", "KEYS", "ARP+BEND", "ECHO", "SPACE"], pages: PUSH_PAGES, own: 4
-            inks: [0xFF5A1E, 0x20D8C0, 0xFFC020], palette: PUSH_PALETTE, voices: ("UPPER", "LOWER"), master: VOLUME, swing: CUTOFF
+            inks: [0xFF5A1E, 0x20D8C0, 0xFFC020], palette: PUSH_PALETTE, voices: ["UPPER", "LOWER"], master: VOLUME, swing: CUTOFF
         }
     }
 }

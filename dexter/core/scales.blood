@@ -1,0 +1,60 @@
+/// How the DX7 turns its numbers into loudness, time and pitch. The curves are not straight, and sounds made
+/// for it depend on them. The measurements come from the msfa project (Apache License 2.0) and from Dexed.
+///
+/// Loudness counts in octaves here: one more is twice the amplitude. 15 is as loud as an operator can be.
+namespace dexter
+
+priv const SOFT_LEVELS: [i32; 20] = [0, 5, 9, 13, 17, 20, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 42, 43, 45, 46]
+/// A level from 0 to 99 on the scale of the hardware, where a step is three quarters of a decibel.
+@inline fn hard_level(level: i32) -> i32 { if level >= 20 { 28 + level } else { SOFT_LEVELS[level.to_u64()] } }
+
+priv const FORCE: [i32; 64] = [
+    0, 70, 86, 97, 106, 114, 121, 126, 132, 138, 142, 148, 152, 156, 160, 163, 166, 170, 173, 174, 178, 181, 184, 186, 189, 190, 194, 196, 198, 200, 202, 205
+    206, 209, 211, 214, 216, 218, 220, 222, 224, 225, 227, 229, 230, 232, 233, 235, 237, 238, 240, 241, 242, 243, 244, 246, 246, 248, 249, 250, 251, 252, 253, 254
+]
+/// What velocity adds to the loudness of an operator, in steps of 1/256 octave.
+@inline fn hard_velocity(velocity: f32, sense: i32) -> i32 { ((sense * (FORCE[std.num.min((velocity * 63.5).to_u64(), 63)] - 239) + 7) >> 3) << 4 }
+
+priv const BENDS: [i32; 33] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 14, 16, 19, 23, 27, 33, 39, 47, 56, 66, 80, 94, 110, 126, 142, 158, 174, 190, 206, 222, 238, 250]
+/// How far the place on the keyboard moves the level of an operator, in steps of the hardware.
+fn key_level(note: i32, at: i32, left: (i32, u32), right: (i32, u32)) -> i32 {
+    let far = note - at - 17
+    // Every third key makes a step.
+    let group = (if far >= 0 { far + 1 } else { 1 - far }) / 3
+    let (depth, curve) = if far >= 0 { right } else { left }
+    let by = if curve == 0 || curve == 3 { (group * depth * 329) >> 12 } else { (BENDS[std.num.min(group.to_u64(), 32)] * depth * 329) >> 15 }
+    if curve < 2 { 0 - by } else { by }
+}
+@inline fn key_rate(note: i32, sense: i32) -> i32 { (sense * std.num.clamp(note / 3 - 7, 0, 31)) >> 3 }
+
+/// Octaves in a second that an envelope moves at a rate from 0 to 99.
+@inline fn hard_rate(rate: i32, more: i32) -> f32 {
+    let q = std.num.clamp(((rate * 41) >> 6) + more, 0, 63)
+    ((4 + (q & 3)) << (2 + (q >> 2))).to_f32() * 0.0026285648
+}
+/// Seconds that an envelope waits when two of its levels are the same.
+fn hard_wait(rate: i32, more: i32) -> f32 { let r = std.num.min(rate + more, 99).to_f32(); if r < 77.0 { 40.0 * kit.pow2(r * -0.159) } else { (99.0 - r) * 0.000453 } }
+
+/// Cycles in a second of the LFO.
+fn hard_speed(speed: f32) -> f32 { if speed < 0.5 { 0.0625 } else if speed < 64.0 { speed * 0.1605 } else { 10.12 + (speed - 63.0) * 1.0873 } }
+/// Seconds until the LFO starts, and seconds that it takes to come in.
+fn hard_delay(delay: i32) -> (f32, f32) {
+    if delay == 0 { return (0.0, 0.0001) }
+    let a = 99 - delay
+    let b = (16 + (a & 15)) << (1 + (a >> 4))
+    (85.25 / b.to_f32(), 85.25 / std.num.max(b & 0xFF80, 0x80).to_f32())
+}
+priv const PITCH_SENSE: [f32; 8] = [0.0, 0.0392, 0.0784, 0.1294, 0.2157, 0.3608, 0.6, 1.0]
+priv const LEVEL_SENSE: [f32; 4] = [0.0, 0.2588, 0.4274, 1.0]
+
+priv const PITCH_ENDS: [f32; 35] = [128.0, 116.0, 104.0, 95.0, 85.0, 76.0, 68.0, 61.0, 56.0, 52.0, 49.0, 46.0, 43.0, 41.0, 39.0, 37.0, 35.0, 33.0, 33.0, 34.0, 35.0, 38.0, 40.0, 43.0, 46.0, 49.0, 53.0, 58.0, 65.0, 73.0, 82.0, 92.0, 103.0, 115.0, 127.0]
+/// Octaves that a level of the pitch envelope stands for: none at 50, four at either end.
+fn pitch_level(level: i32) -> f32 {
+    if level < 18 { PITCH_ENDS[level.to_u64()] / -32.0 } else if level < 83 { (level - 50).to_f32() / 32.0 } else { PITCH_ENDS[(level - 65).to_u64()] / 32.0 }
+}
+priv const PITCH_RATES: [u8; 100] = [
+    1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 16, 16, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 33, 34, 36, 37, 38, 39
+    41, 42, 44, 46, 47, 49, 51, 53, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 79, 82, 85, 88, 91, 94, 98, 102, 106, 110, 115, 120, 125, 130, 135, 141, 147, 153, 159, 165, 171, 178, 185, 193, 202, 211, 232, 243, 254, 255
+]
+/// Octaves in a second that the pitch envelope moves.
+fn pitch_rate(rate: i32) -> f32 { PITCH_RATES[rate.to_u64()].to_f32() / 21.3 }

@@ -1,0 +1,97 @@
+/// How dexter makes its sound: two banks of eight keys, one LFO for all, and the converter at the end.
+namespace dexter
+
+pub struct Voices {
+    priv rate: f32, priv bank: [Bank; 2]
+    priv lfo: f32 = 0.0, priv lfo_phase: f32 = 0.0, priv lfo_random: f32 = 0.0
+    /// Seconds since the last key went down: the LFO comes in late.
+    priv since: f32 = 0.0, priv knocked: bool = false
+}
+pub fn Voices.new(rate: f32) -> Voices { Voices { rate, bank: [Bank.new(); 2] } }
+pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT, KEYS) }
+
+/// Adds what a hand does to the place that its control names.
+fn reach(to: f32, by: f32, mut hand: [f32; 4]) { let k = to.to_u64(); hand[k] = std.f32.max(hand[k], by) }
+
+impl kit.Voices for Voices {
+    fn at_rate(v: Voices, rate: f32) -> Voices { Voices.new(rate) }
+    fn habits(v: Voices, value: [f32]) -> kit.Habits {
+        kit.Habits { assign: match value[ASSIGN].to_u64() { 0 => .Solo, 1 => .Unison, _ => .Poly }, portamento: value[PORTAMENTO], mpe: value[MPE] > 0.5, bend_range: value[BEND] }
+    }
+    fn settings(v: Voices, value: [f32]) -> kit.Settings {
+        kit.Settings {
+            drive: value[DRIVE], chorus: value[CHORUS].to_u64(), chorus_speed: value[CHORUS_SPEED], chorus_depth: value[CHORUS_DEPTH]
+            delay_time: value[DELAY_TIME], delay_feed: value[DELAY_FEED], delay_mix: value[DELAY_MIX]
+            reverb_time: value[REVERB_TIME], reverb_damp: value[REVERB_DAMP], reverb_mix: value[REVERB_MIX], volume: value[VOLUME]
+        }
+    }
+    fn level(v: Voices, lane: u64) -> f32 { std.f32.min(v.bank[lane / 8].loud[lane % 8], 1.0) }
+    fn alive(v: Voices, lane: u64) -> bool { v.bank[lane / 8].loud[lane % 8] > 0.0 }
+    fn pressed(mut v: Voices) { v.knocked = true }
+    fn strike(mut v: Voices, lane: u64, value: [f32]) { v.bank[lane / 8].strike(lane % 8, value) }
+    fn begin(mut v: Voices, b: kit.Board, value: [f32], mut keys: kit.Keys, dt: f32) {
+        if v.knocked { v.since = 0.0; if value[LFO_SYNC] > 0.5 { v.lfo_phase = 0.5 } }
+        v.knocked = false
+        v.since += dt
+        v.lfo_phase += hard_speed(value[LFO_SPEED]) * dt
+        if v.lfo_phase >= 1.0 {
+            v.lfo_phase = v.lfo_phase.fract()
+            keys.seed = kit.random(keys.seed)
+            v.lfo_random = (keys.seed >> 8).to_f32() / 8388608.0 - 1.0
+        }
+        let ph = v.lfo_phase
+        v.lfo = match value[LFO_WAVE].to_u64() {
+            0 => 1.0 - (ph * 4.0 - 2.0).abs()
+            1 => 1.0 - 2.0 * (ph + 0.5).fract()
+            2 => 2.0 * (ph + 0.5).fract() - 1.0
+            3 => if ph < 0.5 { 1.0 } else { -1.0 }
+            4 => (ph * std.f32.TAU).sin()
+            _ => v.lfo_random
+        }
+        b.set_word(.Sub, v.lfo.to_bits())
+    }
+    fn play(mut e: Voices, v: [f32], h: kit.Habits, mut keys: kit.Keys, mut left: [f32; 32], mut right: [f32; 32]) {
+        let how = algorithm(v[ALGORITHM].to_u64() - 1)
+        let (late, rise) = hard_delay(v[LFO_DELAY].to_i32())
+        let come = std.f32.clamp((e.since - late) / rise, 0.0, 1.0)
+        let unison = h.assign == .Unison
+        let biased = (v[WHEEL_TO].to_u64() == 2 && v[WHEEL] > 0.0) || (v[TOUCH_TO].to_u64() == 2 && v[TOUCH] > 0.0)
+        for bank in 0..2u64 {
+            let a: Aim = Aim { lfo: e.lfo }
+            let side: [f32; 8] = [0.5; 8]
+            let any = false
+            for i in 0..8u64 {
+                let k = keys.key[bank * 8 + i]
+                if k.gate() || e.bank[bank].loud[i] > 0.0 { any = true }
+                let fan = (i.to_f32() - 3.5) / 3.5 * (if i % 2 == 0 { 1.0 } else { -1.0 }) * (if bank == 0 { 1.0 } else { -0.85 })
+                side[i] = 0.5 + 0.5 * fan * v[SPREAD] * 0.8
+                // What the hands do: to the pitch, the loudness, the envelopes, or the brightness.
+                let hand: [f32; 4] = [0.0; 4]
+                reach(v[WHEEL_TO], keys.wheel * v[WHEEL], mut hand)
+                reach(v[TOUCH_TO], k.touch * v[TOUCH], mut hand)
+                a.pitch[i] = k.pitch + v[TRANSPOSE]
+                a.bend[i] = keys.bent(bank * 8 + i, h) + v[TUNE] / 100.0 + (if unison { fan * 0.14 } else { 0.0 })
+                a.note[i] = k.note.to_i32() + v[TRANSPOSE].to_i32()
+                a.velocity[i] = k.velocity
+                a.swing[i] = std.f32.max(v[LFO_PITCH] / 99.0 * come, hand[0])
+                a.shake[i] = std.f32.max(std.f32.max(v[LFO_LEVEL] / 99.0 * come, hand[1]) * (0.5 - 0.5 * e.lfo), if biased { 1.0 - hand[2] } else { 0.0 })
+                a.bright[i] = std.f32.clamp(v[BRIGHT] + hand[3] + keys.timbre[k.channel] * 0.7, -1.0, 1.0) * 28.0
+                a.gain[i] = 0.45 * keys.expression * (if unison { 0.42 } else { 1.0 })
+                a.gate[i] = k.gate()
+            }
+            if !any { continue }
+            e.bank[bank].aim(v, how, a, e.rate)
+            e.bank[bank].play(how, std.simd.f32x8.from_array(side), mut left, mut right)
+        }
+    }
+    fn after(mut v: Voices, value: [f32], mut left: [f32; 16], mut right: [f32; 16]) {
+        if value[CONVERTER] < 0.5 { return }
+        for i in 0..16u64 { left[i] = convert(left[i]); right[i] = convert(right[i]) }
+    }
+}
+/// The converter of 1983: twelve bits, and three more that say how far to turn them up for quiet sounds.
+fn convert(x: f32) -> f32 {
+    let size = x.abs()
+    let grid: f32 = if size > 0.5 { 2048.0 } else if size > 0.25 { 4096.0 } else if size > 0.125 { 8192.0 } else { 16384.0 }
+    std.f32.round(x * grid) / grid
+}
