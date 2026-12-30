@@ -41,6 +41,8 @@ on_linux() {
     install -Dm755 "build/$inside" "$HOME/.vst3/$inside"
     share=${XDG_DATA_HOME:-$HOME/.local/share}
     install -Dm644 "$name/$name.desktop" "$share/applications/$name.desktop"
+    # With its whole path: the search path of a desktop often lacks ~/.local/bin.
+    sed -i "s|^Exec=.*|Exec=\"$HOME/.local/bin/$name\"|" "$share/applications/$name.desktop"
     for picture in "$name"/app/icon/*.png; do
         size=$(basename "$picture" .png)
         install -Dm644 "$picture" "$share/icons/hicolor/${size}x$size/apps/$name.png"
