@@ -2,5 +2,5 @@
 /// the brain of the Push 2. No C and no devices.
 Package {
     name: "kit"
-    version: "0.1.0"
+    version: "0.1.1"
 }

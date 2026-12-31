@@ -1,5 +1,5 @@
 /// Tones: sounds for one voice alone. Each voice takes its own, as with the two rows of tablets on the
-/// CS-80. What both voices share stays as it is.
+/// CS-80. What both voices share stays as it is, but the ring modulator of a preset goes with its sound.
 namespace synth80
 
 /// `name` is for the tube, `print` for the tablet, and `text` is like a preset, but for one voice.
@@ -30,12 +30,15 @@ pub fn tone_goal(b: kit.Board, tone: u64) -> [f32; 27] {
     }
     goal
 }
+fn is_tone(name: str) -> bool { for t in TONES { if t.name == name { return true } }; false }
 /// Gives voice `layer` a tone, and the sound a name for both of its halves, such as `BRASS 1 / FLUTE`.
 pub fn load_tone(b: kit.Board, layer: u64, tone: u64) {
     let goal = tone_goal(b, tone)
     for i in 0..LAYER_COUNT { b.move_param(layer * LAYER_COUNT + i, goal[i]) }
     let name = b.name()
     let halves = name.split(" / ")
+    // It belongs to the preset, and makes a tone rough. After the first tone, it is the player who sets it.
+    if !is_tone(halves[0]) && !is_tone(halves[halves.len() - 1]) { b.move_param(RING_DEPTH, 0.0) }
     // A sound with one name lends it to the voice that stays.
     let one = if layer == 0 { TONES[tone].name.clone() } else { halves[0].clone() }
     let two = if layer == 1 { TONES[tone].name.clone() } else { halves[halves.len() - 1].clone() }

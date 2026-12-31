@@ -258,3 +258,26 @@ pub fn bench_eight_voices(mut t: std.perf.Bencher) -> u64 {
     while t.step() { e.render(b, mut l, mut r) }
     l[7].to_bits().to_u64()
 }
+
+test "a loud chord comes out as it went in, only quieter" {
+    // Octaves on an organ at full volume, far over full scale, and the same at a volume that fits. They repeat
+    // for ever, so the limiter finds one volume and stays there.
+    let text = "drift 0;spread 0;detune 0;chorus 0;delay_mix 0;reverb_mix 0;drive 0;1.saw 0;1.sine 1;1.filtered 0;1.sustain 1;2.saw 0;2.sine 1;2.filtered 0;2.sustain 1;1.level 1;2.level 1"
+    let takes: Vec<Vec<f32>> = []
+    for volume in ["1", ".1"] {
+        let b = board()
+        kit.load_text(b, "$text;volume $volume", false)
+        let e = engine(48000.0)
+        for n in [24u32, 36, 48, 60, 72, 84] { e.midi(b, on(n)) }
+        let _ = hear(mut e, b, 48000)
+        takes.push(hear(mut e, b, 24000))
+    }
+    let (loud, soft) = (loudest(takes[0]), loudest(takes[1]))
+    assert loud > 0.8 && loud < 0.892 && loud < soft * 90.0
+    // In pieces of ten milliseconds, one is the other times a number: nothing bent the wave.
+    for piece in 0..50u64 {
+        let (aa, bb, ab) = (0.0f32, 0.0f32, 0.0f32)
+        for i in piece * 480..(piece + 1) * 480 { let (x, y) = (takes[0][i], takes[1][i]); aa += x * x; bb += y * y; ab += x * y }
+        assert aa - ab * ab / bb < aa * 0.0001
+    }
+}

@@ -1,4 +1,4 @@
-/// Everything after the voices: drive, chorus, echo and a large room.
+/// Everything after the voices: drive, chorus, echo, a large room, and a limiter.
 namespace kit
 
 /// White noise, made once.
@@ -108,7 +108,7 @@ pub struct Effects {
     /// Eight delay lines side by side: sample `t` of line `i` is at `t * 8 + i`.
     priv room: Vec<f32>, priv room_mask: u64, priv room_at: u64 = 0, priv room_len: [f32; 8]
     priv room_dull: simd<f32, 8>, priv drift: f32 = 0.0
-    priv gain: f32 = 0.0, priv block_l: f32 = 0.0, priv block_r: f32 = 0.0
+    priv gain: f32 = 0.0, priv block_l: f32 = 0.0, priv block_r: f32 = 0.0, priv limit: Limiter = Limiter {}
 }
 pub fn Effects.new(rate: f32) -> Effects {
     let ms = rate / 1000.0
@@ -131,12 +131,17 @@ pub fn Effects.new(rate: f32) -> Effects {
 }
 pub fn Effects.run(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 16]) {
     let dt = 1.0 / e.rate
-    // Drive: louder into the bend, and quieter after it.
-    let push = 1.0 + s.drive * s.drive * 11.0
-    let pull = 1.0 / std.f32.pow(push, 0.62)
-    for i in 0..TICK {
-        l[i] = soften1(l[i] * push) * pull
-        r[i] = soften1(r[i] * push) * pull
+    // Drive: louder into the bend, and quieter after it. At zero nothing bends, however many keys are down;
+    // the first quarter of the knob mixes the bent sound in.
+    if s.drive > 0.0 {
+        let push = 1.0 + s.drive * s.drive * 11.0
+        let pull = 1.0 / std.f32.pow(push, 0.62)
+        let t = std.f32.min(s.drive * 4.0, 1.0)
+        let bent = t * t * (3.0 - 2.0 * t)
+        for i in 0..TICK {
+            l[i] += (soften1(l[i] * push) * pull - l[i]) * bent
+            r[i] += (soften1(r[i] * push) * pull - r[i]) * bent
+        }
     }
     e.swirl(s, mut l, mut r)
     let echo_goal = s.delay_time * e.rate
@@ -158,7 +163,7 @@ pub fn Effects.run(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 1
         let back_r = e.echo_r.tap(e.echo_back)
         e.dull_l += (back_l - e.dull_l) * dull
         e.dull_r += (back_r - e.dull_r) * dull
-        e.echo_l.write(soften1((l[i] + r[i]) * 0.5 * send + e.dull_r * feed))
+        e.echo_l.write(roomy((l[i] + r[i]) * 0.5 * send + e.dull_r * feed))
         e.echo_r.write(e.dull_l * (0.35 + 0.65 * feed))
         let x = l[i] + back_l * 0.9
         let y = r[i] + back_r * 0.9
@@ -166,17 +171,56 @@ pub fn Effects.run(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 1
         e.gain += (goal - e.gain) * 0.002
         let out_l = (x * dry + a * wet) * e.gain
         let out_r = (y * dry + b * wet) * e.gain
-        // Take away what does not move, then bend the last peaks.
+        // Take away what does not move.
         e.block_l += (out_l - e.block_l) * 0.0006
         e.block_r += (out_r - e.block_r) * 0.0006
-        l[i] = ceiling(out_l - e.block_l)
-        r[i] = ceiling(out_r - e.block_r)
+        l[i] = out_l - e.block_l
+        r[i] = out_r - e.block_r
     }
+    e.limit.run(mut l, mut r, TICK.to_f32() * dt)
 }
-/// Straight up to 0.7, then bent so that nothing passes 1.
-@inline fn ceiling(x: f32) -> f32 {
-    let a = x.abs()
-    if a <= 0.7 { x } else { std.f32.copysign(0.7 + 0.3 * soften1((a - 0.7) / 0.3), x) }
+/// Bends like tape, but only what is far louder than a full chord.
+@inline fn roomy(x: f32) -> f32 { soften1(x * 0.33333333) * 3.0 }
+
+/// Keeps every peak below full scale without bending the wave. It sees the sound `LATENCY` samples before
+/// anyone hears it, and turns the volume down in time; after the last peak, the volume waits and then comes back slowly.
+struct Limiter {
+    /// The ticks that wait, and which of them is next.
+    priv left: [f32; 64] = [0.0; 64], priv right: [f32; 64] = [0.0; 64], priv at: u64 = 0
+    /// How far each of the last ticks must go down, and the volumes whose middle is the next one.
+    priv need: [f32; 5] = [1.0; 5], priv held: [f32; 4] = [1.0; 4], priv slow: f32 = 1.0, priv now: f32 = 1.0
+    /// Seconds since a peak needed this volume.
+    priv calm: f32 = 0.0
+}
+/// Samples between the voices and the output, at every sample rate.
+pub const LATENCY: u64 = 64
+/// The loudest that comes out: one decibel below full scale.
+priv const TOP: f32 = 0.891
+fn Limiter.run(mut m: Limiter, mut l: [f32; 16], mut r: [f32; 16], time: f32) {
+    let peak: f32 = 0.0
+    for i in 0..TICK { peak = std.f32.max(peak, std.f32.max(l[i].abs(), r[i].abs())) }
+    for i in 0..4u64 { m.need[i] = m.need[i + 1] }
+    m.need[4] = if peak > TOP { TOP / peak } else { 1.0 }
+    // The lowest of all ticks that wait or go out now. A mean of four such values never comes too late.
+    let low = m.need[4]
+    for i in 0..4u64 { low = std.f32.min(low, m.need[i]) }
+    // The next wave of a low note may be as tall as the last one, so the volume stays for a while first.
+    m.calm = if low <= m.slow * 1.05 { 0.0 } else { m.calm + time }
+    m.slow = if m.calm > 0.06 { std.f32.min(low, m.slow + (1.0 - m.slow) * pace(0.3, time)) } else { std.f32.min(low, m.slow) }
+    for i in 0..3u64 { m.held[i] = m.held[i + 1] }
+    m.held[3] = m.slow
+    let next = (m.held[0] + m.held[1] + m.held[2] + m.held[3]) * 0.25
+    for i in 0..TICK {
+        let j = m.at * TICK + i
+        let g = m.now + (next - m.now) * (i + 1).to_f32() * 0.0625
+        let (x, y) = (m.left[j] * g, m.right[j] * g)
+        m.left[j] = l[i]
+        m.right[j] = r[i]
+        l[i] = x
+        r[i] = y
+    }
+    m.now = next
+    m.at = (m.at + 1) % 4
 }
 
 fn Effects.swirl(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 16]) {
@@ -218,7 +262,7 @@ fn Effects.swirl(mut e: Effects, s: Settings, mut l: [f32; 16], mut r: [f32; 16]
         } else if kind >= 4 {
             // Both chains get the same sound. A triangle moves their clocks between 1.66 and 5.35 ms, and what
             // is loud bends in the buckets.
-            e.swirl_l.write(soften1(e.into.run((l[i] + r[i]) * 0.5, one, two)))
+            e.swirl_l.write(roomy(e.into.run((l[i] + r[i]) * 0.5, one, two)))
             let turn = (1.0 - (e.slow * 4.0 - 2.0).abs()) * 1.845 * depth
             let x = e.from_l.run(e.swirl_l.tap((3.505 + turn) * ms), one, two)
             let y = e.from_r.run(e.swirl_l.tap((3.505 + (if kind == 4 { 0.0 - turn } else { turn })) * ms), one, two)

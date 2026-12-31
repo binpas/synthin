@@ -1,6 +1,6 @@
 /// sibyl: its controls, voices, sounds and panel.
 Package {
     name: "sibyl"
-    version: "0.1.0"
+    version: "0.1.1"
     deps: [Dep { name: "kit" }]
 }

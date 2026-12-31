@@ -1,7 +1,7 @@
 /// juniper as a program.
 Package {
     name: "juniper.app"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "juniper.app.main"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "juniper" }]
     ffi: Ffi {

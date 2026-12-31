@@ -1,7 +1,7 @@
 /// A synth as a program: a window, a sound device, and the MIDI ports of `kit.io`.
 Package {
     name: "kit.app"
-    version: "0.1.0"
+    version: "0.1.1"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["SDL_*"]

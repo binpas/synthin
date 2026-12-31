@@ -188,3 +188,18 @@ test "drawing only what moved gives the same picture as drawing all of it" {
         assert same
     }
 }
+
+test "the first tone turns off the ring modulator of a preset, and later ones leave it to the player" {
+    for layer in 0..2u64 {
+        let b = board()
+        kit.load_factory(b, 7)
+        assert b.param(RING_DEPTH) > 0.2
+        let shared = b.param(REVERB_MIX)
+        load_tone(b, layer, 7)
+        assert b.param(RING_DEPTH) == 0.0 && b.param(REVERB_MIX) == shared
+        b.set_param(RING_DEPTH, 0.5)
+        load_tone(b, 1 - layer, 7)
+        load_tone(b, layer, 0)
+        assert b.param(RING_DEPTH) == 0.5
+    }
+}

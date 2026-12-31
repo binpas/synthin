@@ -42,8 +42,8 @@ tools/libs.sh windows # once
 
 | System | File in `build/` | Programs | Plugins |
 |---|---|---|---|
-| Windows | `synthin-0.1.0-windows.exe` | `C:\Program Files\synthin`, and the start menu | `C:\Program Files\Common Files\VST3` |
-| macOS | `synthin-0.1.0-macos.dmg` | `/Applications` | `/Library/Audio/Plug-Ins/VST3` |
+| Windows | `synthin-VERSION-windows.exe` | `C:\Program Files\synthin`, and the start menu | `C:\Program Files\Common Files\VST3` |
+| macOS | `synthin-VERSION-macos.dmg` | `/Applications` | `/Library/Audio/Plug-Ins/VST3` |
 | Linux | `./build.sh install` | `~/.local/bin`, and the desktop menu | `~/.vst3` |
 
 These are the folders where music software looks for plugins by itself. In both installers you can leave out single programs and plugins. On a Mac you can also install only for yourself; then both folders are in your home folder. On Windows, remove everything in Settings under Installed apps. Your own sounds stay.
@@ -77,7 +77,7 @@ Both voices share the mix, detune, sub oscillator, ring modulator with its own e
 
 The colour of a cap tells what it is for, as on the CS-80: white moves the pitch, green the brightness, red the resonance, grey the loudness. Black shapes a contour and yellow ends it.
 
-The value of each control stands under it. A tablet stays lit while its voice is as the tone made it. A tone changes the sliders of its voice only, not what both voices share. The colour of a tablet is its family: yellow for strings and plucked sounds, red for brass, white for pipes, green for funk.
+The value of each control stands under it. A tablet stays lit while its voice is as the tone made it. A tone changes the sliders of its voice only, not what both voices share. One exception: the first tone after a preset turns `DEPTH` of the ring modulator to zero, because that belongs to the preset and makes other tones rough. The colour of a tablet is its family: yellow for strings and plucked sounds, red for brass, white for pipes, green for funk.
 
 The tube shows the sound. While you point at a control, it shows what that control changes and its value; the other voice stays visible behind.
 

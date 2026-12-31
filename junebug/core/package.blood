@@ -1,6 +1,6 @@
 /// junebug: its controls, voices, sounds and panel.
 Package {
     name: "junebug"
-    version: "0.1.0"
+    version: "0.1.1"
     deps: [Dep { name: "kit" }]
 }

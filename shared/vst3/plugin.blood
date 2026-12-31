@@ -4,7 +4,7 @@
 /// hands them over as `Roots`.
 namespace kit.vst3
 
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.1.1"
 
 // Faces of the component.
 priv const F_COMPONENT: u64 = 0
@@ -81,6 +81,7 @@ pub extern service Own {
     @c_symbol("syn_set_buses") fn set_buses() -> std.ffi.CFn<fn(u64, u64, i32, u64, i32) -> i32>
     @c_symbol("syn_get_bus") fn get_bus() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> i32>
     @c_symbol("syn_sample_size") fn sample_size() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("syn_latency") fn latency() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("syn_tail") fn tail() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("syn_param_count") fn param_count() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("syn_param_info") fn param_info() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
@@ -125,7 +126,7 @@ fn furnish_plugin(o: u64) needs { std.Unsafe, Own } {
     let missing = Own.missing().raw()
     let zero = Own.zero().raw()
     furnish(o, F_COMPONENT, o + TABLES, [q, r, l, fine, fine, missing, fine, Own.bus_count().raw(), Own.bus_info().raw(), missing, Own.activate_bus().raw(), root(o, R_ACTIVATE), Own.set_state().raw(), Own.get_state().raw()])
-    furnish(o, F_PROCESSOR, o + TABLES + 160, [q, r, l, Own.set_buses().raw(), Own.get_bus().raw(), Own.sample_size().raw(), zero, root(o, R_SETUP), fine, root(o, R_PROCESS), Own.tail().raw()])
+    furnish(o, F_PROCESSOR, o + TABLES + 160, [q, r, l, Own.set_buses().raw(), Own.get_bus().raw(), Own.sample_size().raw(), Own.latency().raw(), root(o, R_SETUP), fine, root(o, R_PROCESS), Own.tail().raw()])
     furnish(o, F_CONTROLLER, o + TABLES + 320, [q, r, l, fine, fine, Own.set_state().raw(), fine, fine, Own.param_count().raw(), Own.param_info().raw(), Own.param_text().raw(), Own.param_parse().raw(), Own.to_plain().raw(), Own.to_normal().raw(), Own.get_param().raw(), Own.set_param().raw(), Own.set_handler().raw(), Own.create_view().raw()])
     furnish(o, F_MAPPING, o + TABLES + 480, [q, r, l, Own.midi_map().raw()])
     furnish(o, F_NEEDS, o + TABLES + 520, [q, r, l, zero])
@@ -187,6 +188,8 @@ fn destroy(o: u64) needs { std.Unsafe, Mem, Call } {
     OK
 }
 @c_fn("syn_sample_size") pub fn on_sample_size(face: u64, size: i32) -> i32 { if size == 0 { OK } else { NO } }
+/// How late the sound comes, so that the host can move the other tracks along.
+@c_fn("syn_latency") pub fn on_latency(face: u64) -> u32 { kit.LATENCY.to_u32() }
 /// The room can ring for a long time: "infinite" keeps the host from cutting it.
 @c_fn("syn_tail") pub fn on_tail(face: u64) -> u32 { 0xFFFFFFFF }
 
