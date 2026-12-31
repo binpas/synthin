@@ -2,7 +2,7 @@
 
 <img src="synth-80/app/icon/128.png" width="80" alt="synth-80"> <img src="juniper/app/icon/128.png" width="80" alt="juniper"> <img src="dexter/app/icon/128.png" width="80" alt="dexter"> <img src="minnow/app/icon/128.png" width="80" alt="minnow"> <img src="sibyl/app/icon/128.png" width="80" alt="sibyl"> <img src="junebug/app/icon/128.png" width="80" alt="junebug">
 
-A collection of polyphonic synthesizers, each one a program and a VST3 plugin:
+A collection of polyphonic synthesizers, each one a program and a VST3 plugin, and on the Mac also an Audio Unit:
 
 - **synth-80**, in the tradition of the Deckard's Dream and the Yamaha CS-80: eight keys, two complete voices for each key, and pressure for every finger.
 - **Juniper**, after the Roland Jupiter-8: eight keys, two sounds that play together or share the keyboard, an arpeggiator, and buttons in every colour.
@@ -27,8 +27,8 @@ On a Mac with Apple silicon and macOS 15 or newer: the command line tools of Xco
 
 ```sh
 tools/libs.sh macos   # once: SDL3 and libusb
-./build.sh            # .app and .vst3 bundles into build/, and a disk image with an installer
-./build.sh install    # also to ~/Applications and ~/Library/Audio/Plug-Ins/VST3
+./build.sh            # .app, .component and .vst3 bundles into build/, and a disk image with an installer
+./build.sh install    # also to ~/Applications and ~/Library/Audio/Plug-Ins
 ```
 
 For Windows, from Linux: LLVM (`clang`, `lld-link`, `llvm-lib`, `llvm-ar`) and the libraries that `cargo-xwin` downloads. `XWIN` names their folder if it is not `~/.cache/cargo-xwin/xwin`.
@@ -43,10 +43,10 @@ tools/libs.sh windows # once
 | System | File in `build/` | Programs | Plugins |
 |---|---|---|---|
 | Windows | `synthin-VERSION-windows.exe` | `C:\Program Files\synthin`, and the start menu | `C:\Program Files\Common Files\VST3` |
-| macOS | `synthin-VERSION-macos.dmg` | `/Applications` | `/Library/Audio/Plug-Ins/VST3` |
+| macOS | `synthin-VERSION-macos.dmg` | `/Applications` | `/Library/Audio/Plug-Ins`: Audio Units in `Components`, VST3 in `VST3` |
 | Linux | `./build.sh install` | `~/.local/bin`, and the desktop menu | `~/.vst3` |
 
-These are the folders where music software looks for plugins by itself. In both installers you can leave out single programs and plugins. On a Mac you can also install only for yourself; then both folders are in your home folder. On Windows, remove everything in Settings under Installed apps. Your own sounds stay.
+These are the folders where music software looks for plugins by itself. In both installers you can leave out single programs and plugins. On a Mac you can also install only for yourself; then these folders are in your home folder. On Windows, remove everything in Settings under Installed apps. Your own sounds stay.
 
 Nobody has signed the installers, so Windows and macOS warn before they open them. On Windows, choose *More info* and *Run anyway*. On a Mac, try to open the package once, and then choose *Open Anyway* in System Settings under Privacy & Security.
 
@@ -228,8 +228,8 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/kit`: all that the synths have in common, without devices. `model.blood` describes a synth as a table of controls; `keys.blood` and `engine.blood` give notes to voices and run the audio; `dsp.blood` and `effects.blood` are the building blocks of sound; `board.blood` is what the threads share, all in atomic words; `panel.blood`, `print.blood`, `keybed.blood` and `screen.blood` draw and read the mouse; `wood.blood`, `annex.blood` and `figures.blood` hold the walnut, the knobs, the small plate, the red figures and the lamps that several synths share; `push.blood` is the mind of the Push.
 - `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
 - `shared/app`: the program, on SDL3.
-- `shared/vst3`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
-- `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `vst3/` only connect it to the shared parts.
+- `shared/plugin`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect, and `au.blood` makes an Audio Unit of the same object; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
+- `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `plugin/` only connect it to the shared parts.
 - `packaging/`: the scripts of the two installers, their pictures, and the licenses of the parts by others.
 - `tools/icons.py`: writes the icon files in `<synth>/app/icon/` from the drawings in `<synth>/core/icon.blood`. Only needed to change an icon: build, run it, and build again.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.

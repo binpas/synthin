@@ -1,6 +1,6 @@
 /// Memory and calls as C++ sees them. A COM object starts with the address of a table of functions.
 /// Ours have one 16-byte face for each interface: the table, then the address of the whole object.
-namespace kit.vst3
+namespace kit.plugin
 
 // On Windows, the answers are those of COM.
 pub const OK: i32 = 0
@@ -31,6 +31,11 @@ pub extern service Call {
     @indirect fn perform(f: u64, o: u64, id: u32, value: f64) -> i32
     @indirect fn close(f: u64, h: u64)
     @indirect fn tick(f: u64, o: u64)
+    @indirect fn setup(f: u64, o: u64, at: u64) -> i32
+    @indirect fn activate(f: u64, o: u64, on: u8) -> i32
+    /// The host of an Audio Unit: a property has a new value, or a block begins or ends.
+    @indirect fn tell(f: u64, user: u64, unit: u64, id: u32, scope: u32, part: u32)
+    @indirect fn notify(f: u64, user: u64, flags: u64, stamp: u64, bus: u32, frames: u32, list: u64) -> i32
     @indirect fn attach(f: u64, o: u64, parent: u64, kind: u64) -> i32
     @indirect fn add_timer(f: u64, o: u64, handler: u64, ms: u64) -> i32
     @indirect fn drop_timer(f: u64, o: u64, handler: u64) -> i32

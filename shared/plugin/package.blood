@@ -1,17 +1,18 @@
-/// A synth as a VST3 plugin: COM objects, tables of functions and a window, all from Blood.
+/// A synth as a VST3 plugin and, on the Mac, as an Audio Unit too: COM objects, tables of functions and a
+/// window, all from Blood.
 Package {
-    name: "kit.vst3"
-    version: "0.1.1"
+    name: "kit.plugin"
+    version: "0.2.0"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
-            "@indirect", "calloc", "free", "memcpy", "syn_*", "X*", "dladdr", "dlopen"
+            "@indirect", "calloc", "free", "memcpy", "syn_*", "X*", "dladdr", "dlopen", "own_au_*"
             "GetModuleHandleExW", "RegisterClassExW", "UnregisterClassW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "SetWindowLongPtrW", "GetWindowLongPtrW", "SetTimer", "KillTimer"
             "SetWindowPos", "SetFocus", "SetCapture", "ReleaseCapture", "ScreenToClient", "LoadCursorW", "GetStockObject", "GetDC", "ReleaseDC", "StretchDIBits"
-            "objc_*", "sel_registerName", "class_*", "object_*", "CF*", "CG*",
+            "objc_*", "sel_registerName", "class_*", "object_*", "CF*", "CG*", "AU*", "AudioUnit*",
         ]
         linux: Link { libs: ["X11"] }
-        macos: Link { frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation"] }
+        macos: Link { frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation", "AudioToolbox"] }
         windows: Link { libs: ["user32", "gdi32"] }
     }
 }

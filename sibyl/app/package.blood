@@ -1,7 +1,7 @@
 /// sibyl as a program.
 Package {
     name: "sibyl.app"
-    version: "0.1.1"
+    version: "0.2.0"
     entry: "sibyl.app.main"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "sibyl" }]
     ffi: Ffi {

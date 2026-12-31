@@ -1,20 +1,20 @@
-/// A synth as a VST3 component. One object is both the processor and the controller, so the two share one
+/// A synth as a VST3 component. The Audio Unit in `au.blood` uses the same object. One object is both the processor and the controller, so the two share one
 /// board and need no messages. Functions that touch the voices or the face have a type for each synth, and
 /// C can only call functions without one: those have their `@c_fn` in the package of the synth, and it
 /// hands them over as `Roots`.
-namespace kit.vst3
+namespace kit.plugin
 
-priv const VERSION: str = "0.1.1"
+priv const VERSION: str = "0.2.0"
 
 // Faces of the component.
-priv const F_COMPONENT: u64 = 0
+const F_COMPONENT: u64 = 0
 priv const F_PROCESSOR: u64 = 1
 priv const F_CONTROLLER: u64 = 2
 priv const F_MAPPING: u64 = 3
 priv const F_NEEDS: u64 = 4
 // After the count of owners: the handles of our two boxes and the component handler of the host.
-priv const SOUND: u64 = 136
-priv const DESK: u64 = 144
+const SOUND: u64 = 136
+const DESK: u64 = 144
 pub const HANDLER: u64 = 152
 /// The functions of the synth, in the order of `Roots`, and the size of its panel.
 pub const ROOTS: u64 = 168
@@ -27,8 +27,8 @@ priv const PLUGIN_SIZE: u64 = 1024
 fn Roots.list(r: Roots) -> [u64; 9] { [r.create, r.close_sound, r.activate, r.setup, r.process, r.close_editor, r.attached, r.resized, r.timer] }
 priv const R_CREATE: u64 = 0
 priv const R_CLOSE_SOUND: u64 = 1
-priv const R_ACTIVATE: u64 = 2
-priv const R_SETUP: u64 = 3
+const R_ACTIVATE: u64 = 2
+const R_SETUP: u64 = 3
 priv const R_PROCESS: u64 = 4
 pub const R_CLOSE_EDITOR: u64 = 5
 pub const R_ATTACHED: u64 = 6
@@ -101,21 +101,29 @@ pub fn on_create<V: kit.Voices + std.Storable + std.Portable>(shop: u64, class: 
     if class == 0 || iid == 0 || out == 0 { return BAD_ARGUMENT }
     poke(out, 0)
     if Iid.at(class) != Iid.at(whole(shop) + SHOP_CLASS) { return NO_INTERFACE }
-    let o = Mem.calloc(1, PLUGIN_SIZE)
+    let list: [u64; 9] = [0; 9]
+    for i in 0..9u64 { list[i] = peek(whole(shop) + SHOP_ROOTS + i * 8) }
+    let o = assemble(list, peek(whole(shop) + SHOP_SIZE), move board, move engine)
     if o == 0 { return NO }
+    let r = query(o, iid, out)
+    // The caller owns it now, or nobody does.
+    release_plugin(o)
+    r
+}
+/// The plugin itself, with one owner. `size` holds the width and the height of its panel.
+fn assemble<V: kit.Voices + std.Storable + std.Portable>(roots: [u64; 9], size: u64, move board: kit.Board, move engine: kit.Engine<V>) -> u64 needs { std.Unsafe, Mem, Own } {
+    let o = Mem.calloc(1, PLUGIN_SIZE)
+    if o == 0 { return 0 }
     let shared = std.sync.Shared.new(move board)
     shared.with { b => kit.load_factory(b, b.model.first); for i in 0..b.count { let _ = b.take_touched(i) } }
     let room = 1024u64
     let sound = Sound { engine, board: shared.share(), left: kit.zeros(room), right: kit.zeros(room), queue: Vec.with_capacity(2048) }
     poke(o + SOUND, match std.hot.try_box_new_shared<Sound<V>>(move sound) { .Ok(h) => h, .Err(back) => { Sound.close(move back); 0 } })
     poke(o + DESK, match std.hot.try_box_new_shared<Desk>(move Desk { board: shared }) { .Ok(h) => h, .Err(back) => { Desk.close(move back); 0 } })
-    for i in 0..9u64 { poke(o + ROOTS + i * 8, peek(whole(shop) + SHOP_ROOTS + i * 8)) }
-    poke(o + PANEL_SIZE, peek(whole(shop) + SHOP_SIZE))
+    for i in 0..9u64 { poke(o + ROOTS + i * 8, roots[i]) }
+    poke(o + PANEL_SIZE, size)
     furnish_plugin(o)
-    let r = query(o, iid, out)
-    // The caller owns it now, or nobody does.
-    release_plugin(o)
-    r
+    o
 }
 fn furnish_plugin(o: u64) needs { std.Unsafe, Own } {
     first_owner(o)
@@ -299,14 +307,22 @@ fn Sound.process<V: kit.Voices>(mut s: Sound<V>, b: kit.Board, data: u64) needs 
     let frames = std.num.max(peek32(data + 8), 0).to_u64()
     let changes = peek(data + 40)
     let events = peek(data + 56)
-    s.queue.clear()
     if changes != 0 { s.changes(b, changes) }
     if events != 0 { s.events(events) }
-    s.queue.sort()
-    s.engine.listen(b)
     let has_out = peek32(data + 16) > 0 && peek(data + 32) != 0 && peek32(data + 4) == 0
     let bus = if has_out { peek(data + 32) } else { 0 }
     let channels = if bus != 0 && peek(bus + 16) != 0 { std.num.min(peek32(bus), 2).to_u64() } else { 0 }
+    let to: [u64; 2] = [0; 2]
+    for c in 0..channels { to[c] = peek(peek(bus + 16) + c * 8) }
+    s.play(b, frames, to)
+    if bus != 0 { poke(bus + 8, 0) }
+    let out = peek(data + 48)
+    if out != 0 { report(b, out) }
+}
+/// Plays one block with everything that waits in the queue. `to` holds the addresses of both channels, or 0.
+fn Sound.play<V: kit.Voices>(mut s: Sound<V>, b: kit.Board, frames: u64, to: [u64; 2]) needs { std.Unsafe } {
+    s.queue.sort()
+    s.engine.listen(b)
     let next: u64 = 0
     let done: u64 = 0
     while done < frames {
@@ -314,19 +330,16 @@ fn Sound.process<V: kit.Voices>(mut s: Sound<V>, b: kit.Board, data: u64) needs 
         let goal = if next < s.queue.len() { std.num.min(s.queue[next] >> 40, frames) } else { frames }
         let n = std.num.min(goal - done, s.left.len())
         s.engine.render(b, mut s.left.items.slice_mut(0, n), mut s.right.items.slice_mut(0, n))
-        for c in 0..channels {
-            let at = peek(peek(bus + 16) + c * 8)
-            if at == 0 { continue }
-            let to = std.ffi.MutPtr.from_raw<f32>(at + done * 4)
-            for i in 0..n { to.write_at(i, if c == 0 { s.left[i] } else { s.right[i] }) }
+        for c in 0..2u64 {
+            if to[c] == 0 { continue }
+            let p = std.ffi.MutPtr.from_raw<f32>(to[c] + done * 4)
+            for i in 0..n { p.write_at(i, if c == 0 { s.left[i] } else { s.right[i] }) }
         }
         done += n
     }
     // A block without frames still carries changes.
     while next < s.queue.len() { s.engine.midi(b, (s.queue[next] & 0xFFFFFF).to_u32()); next += 1 }
-    if bus != 0 { poke(bus + 8, 0) }
-    let out = peek(data + 48)
-    if out != 0 { report(b, out) }
+    s.queue.clear()
 }
 
 @c_fn("syn_set_state") pub fn on_set_state(face: u64, stream: u64) -> i32 {

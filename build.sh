@@ -7,11 +7,12 @@
 set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
-version=0.1.1
-# Each synth: its folder, which is also its name, and its package.
-synths="synth-80:synth80 juniper:juniper dexter:dexter minnow:minnow sibyl:sibyl junebug:junebug"
+version=0.2.0
+# Each synth: its folder, which is also its name, its package, and the four letters that its Audio Unit has for
+# ever, because songs name it by them.
+synths="synth-80:synth80:Sy80 juniper:juniper:Jnpr dexter:dexter:Dxtr minnow:minnow:Mnnw sibyl:sibyl:Sbyl junebug:junebug:Jnbg"
 
-# Writes the description that macOS wants in a bundle: file, name, kind.
+# Writes the description that macOS wants in a bundle: file, name, kind, and lines for the end.
 plist() {
     cat > "$1" <<XML
 <?xml version="1.0" encoding="UTF-8"?>
@@ -20,14 +21,14 @@ plist() {
 <key>CFBundleExecutable</key><string>$2</string>
 <key>CFBundleIdentifier</key><string>io.github.binpas.$2.$3</string>
 <key>CFBundleName</key><string>$2</string>
-<key>CFBundlePackageType</key><string>$3</string>
+<key>CFBundlePackageType</key><string>$(if [ "$3" = APPL ]; then echo APPL; else echo BNDL; fi)</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
-</dict></plist>
+${4:-}</dict></plist>
 XML
 }
 
@@ -35,7 +36,7 @@ on_linux() {
     inside=$name.vst3/Contents/x86_64-linux/$name.so
     mkdir -p "build/${inside%/*}"
     blood build "$package.app.main" -o "build/$name"
-    blood build "$package.vst3" --emit cdylib -o "build/$inside"
+    blood build "$package.plugin" --emit cdylib -o "build/$inside"
     [ "$1" = install ] || return 0
     install -Dm755 "build/$name" "$HOME/.local/bin/$name"
     install -Dm755 "build/$inside" "$HOME/.vst3/$inside"
@@ -55,24 +56,41 @@ on_linux() {
 on_mac() {
     app=build/$name.app/Contents
     plug=build/$name.vst3/Contents
-    rm -rf "build/$name.app" "build/$name.vst3"
+    unit=build/$name.component
+    rm -rf "build/$name.app" "build/$name.vst3" "$unit"
     mkdir -p "$app/MacOS" "$app/Frameworks" "$app/Resources" "$plug/MacOS" "$plug/Resources"
     blood build "$package.app.main" -o "$app/MacOS/$name"
-    blood build "$package.vst3" --emit cdylib -o "$plug/MacOS/$name"
+    blood build "$package.plugin" --emit cdylib -o "$plug/MacOS/$name"
     cp shared/app/lib/macos/libSDL3.dylib "$app/Frameworks/"
     cp "$name/app/icon/icon.icns" "$app/Resources/"
     cp "$name/app/icon/icon.icns" "$plug/Resources/"
     plist "$app/Info.plist" "$name" APPL
     plist "$plug/Info.plist" "$name" BNDL
     printf 'BNDL????' > "$plug/PkgInfo"
+    # The library is a VST3 plugin and an Audio Unit at once. Only the description tells them apart.
+    cp -R "build/$name.vst3" "$unit"
+    plist "$unit/Contents/Info.plist" "$name" component "<key>AudioComponents</key><array><dict>
+<key>type</key><string>aumu</string>
+<key>subtype</key><string>$code</string>
+<key>manufacturer</key><string>Bnps</string>
+<key>name</key><string>binpas: $name</string>
+<key>description</key><string>$name</string>
+<key>version</key><integer>$(echo "$version" | awk -F. '{ print ($1 * 256 + $2) * 256 + $3 }')</integer>
+<key>factoryFunction</key><string>SynthAudioUnit</string>
+<key>tags</key><array><string>Synthesizer</string></array>
+<key>resourceUsage</key><dict><key>temporary-exception.files.all.read-write</key><true/></dict>
+</dict></array>
+"
     # Without a developer account: a signature that names nobody. Apple's processors want at least that.
-    codesign --force --deep -s - "build/$name.app" "build/$name.vst3" 2>/dev/null
+    codesign --force --deep -s - "build/$name.app" "build/$name.vst3" "$unit" 2>/dev/null
     [ "$1" = install ] || return 0
-    mkdir -p "$HOME/Applications" "$HOME/Library/Audio/Plug-Ins/VST3"
-    rm -rf "$HOME/Applications/$name.app" "$HOME/Library/Audio/Plug-Ins/VST3/$name.vst3"
+    plugins=$HOME/Library/Audio/Plug-Ins
+    mkdir -p "$HOME/Applications" "$plugins/VST3" "$plugins/Components"
+    rm -rf "$HOME/Applications/$name.app" "$plugins/VST3/$name.vst3" "$plugins/Components/$name.component"
     cp -R "build/$name.app" "$HOME/Applications/"
-    cp -R "build/$name.vst3" "$HOME/Library/Audio/Plug-Ins/VST3/"
-    echo "installed: ~/Applications/$name.app and ~/Library/Audio/Plug-Ins/VST3/$name.vst3"
+    cp -R "build/$name.vst3" "$plugins/VST3/"
+    cp -R "$unit" "$plugins/Components/"
+    echo "installed: ~/Applications/$name.app, and in ~/Library/Audio/Plug-Ins: VST3/$name.vst3 and Components/$name.component"
 }
 
 for_windows() {
@@ -82,7 +100,7 @@ for_windows() {
     inside=$out/$name.vst3/Contents/x86_64-win
     mkdir -p "$inside"
     blood build "$package.app.main" --target x86_64-pc-windows-msvc -o "$out/$name.exe"
-    blood build "$package.vst3" --target x86_64-pc-windows-msvc --emit cdylib -o "$inside/$name.dll"
+    blood build "$package.plugin" --target x86_64-pc-windows-msvc --emit cdylib -o "$inside/$name.dll"
     mv "$inside/$name.dll" "$inside/$name.vst3"
     rm -f "$inside/$name.lib"
     cp shared/app/lib/windows/SDL3.dll "$out/"
@@ -92,8 +110,10 @@ for_windows() {
 }
 
 for synth in $synths; do
-    name=${synth%:*}
+    name=${synth%%:*}
+    code=${synth##*:}
     package=${synth#*:}
+    package=${package%:*}
     case ${1:-} in
     windows) for_windows ;;
     *) if [ "$(uname)" = Darwin ]; then on_mac "${1:-}"; else on_linux "${1:-}"; fi ;;
@@ -101,7 +121,7 @@ for synth in $synths; do
 done
 
 names=
-for synth in $synths; do names="$names ${synth%:*}"; done
+for synth in $synths; do names="$names ${synth%%:*}"; done
 case ${1:-} in
 windows)
     installer=$PWD/build/synthin-$version-windows.exe

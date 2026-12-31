@@ -1,0 +1,7 @@
+/// dexter as a VST3 plugin.
+Package {
+    name: "dexter.plugin"
+    version: "0.2.0"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.plugin", allow_ffi: true }, Dep { name: "dexter" }]
+    ffi: Ffi { symbols: ["@indirect", "own_*", "GetPluginFactory", "SynthAudioUnit", "ModuleEntry", "ModuleExit", "bundleEntry", "bundleExit", "InitDll", "ExitDll"] }
+}

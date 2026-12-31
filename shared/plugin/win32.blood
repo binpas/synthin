@@ -1,5 +1,5 @@
 /// The window of a plugin on Windows.
-namespace kit.vst3
+namespace kit.plugin
 
 priv const USER_DATA: i32 = -21
 

@@ -1,0 +1,684 @@
+/// A synth as an Audio Unit, for GarageBand and Logic. An Audio Unit is a table of functions that ask for
+/// properties by number. Inside is the same object as in the VST3 plugin: its board, voices and panel.
+namespace kit.plugin
+
+// What a host finds at the start of a unit: open, close, and the search for all other functions.
+priv const A_OPEN: u64 = 0
+priv const A_CLOSE: u64 = 8
+priv const A_LOOKUP: u64 = 16
+/// The plugin object, and the name that the host has for the unit.
+priv const A_PLUGIN: u64 = 32
+priv const A_INSTANCE: u64 = 40
+/// The sample rate, the longest block, whether it runs, and memory for a host that brings none.
+priv const A_RATE: u64 = 64
+priv const A_LONGEST: u64 = 72
+priv const A_RUNS: u64 = 76
+priv const A_ROOM: u64 = 80
+priv const A_ERROR: u64 = 88
+/// Who made the unit: its type, its own code and that of the maker.
+priv const A_CODES: u64 = 92
+/// The number of the sound that the host chose, and the list of all sounds of the synth.
+priv const A_NUMBER: u64 = 104
+priv const A_SOUNDS: u64 = 120
+/// It takes the place of a VST3 host for the panel, which tells it what the player moves.
+priv const A_HANDLER: u64 = 128
+priv const A_TABLE: u64 = 136
+priv const A_SCRATCH: u64 = 200
+priv const A_HOST: u64 = 264
+/// Lists with their lengths: who wants to know of properties, and of the start and end of a block.
+priv const A_LISTENERS: u64 = 312
+priv const LISTENERS: u64 = 64
+priv const A_WATCHERS: u64 = 1856
+priv const WATCHERS: u64 = 16
+priv const UNIT_SIZE: u64 = 2176
+
+priv const E_PROPERTY: i32 = -10879
+priv const E_PARAMETER: i32 = -10878
+priv const E_PART: i32 = -10877
+priv const E_TOO_LONG: i32 = -10874
+priv const E_FORMAT: i32 = -10868
+priv const E_NOT_READY: i32 = -10867
+priv const E_SCOPE: i32 = -10866
+priv const E_READ_ONLY: i32 = -10865
+priv const E_BUSY: i32 = -10863
+priv const E_VALUE: i32 = -10851
+priv const E_RUNS: i32 = -10849
+priv const E_ARGUMENT: i32 = -50
+
+priv const P_STATE: u32 = 0
+priv const P_RATE: u32 = 2
+priv const P_CONTROLS: u32 = 3
+priv const P_CONTROL: u32 = 4
+priv const P_FORMAT: u32 = 8
+priv const P_PARTS: u32 = 11
+priv const P_LATENCY: u32 = 12
+priv const P_CHANNELS: u32 = 13
+priv const P_LONGEST: u32 = 14
+priv const P_CHOICES: u32 = 16
+priv const P_TAIL: u32 = 20
+priv const P_ERROR: u32 = 22
+priv const P_SOUNDS: u32 = 24
+priv const P_HOST: u32 = 27
+priv const P_VIEW: u32 = 31
+priv const P_TO_TEXT: u32 = 33
+priv const P_SOUND: u32 = 36
+priv const P_FROM_TEXT: u32 = 38
+priv const P_INSTRUMENTS: u32 = 1000
+/// Our own: the address of the unit, for its view.
+priv const P_SELF: u32 = 64123
+
+pub extern service Units {
+    @target(os: "macos") @c_symbol("syn_au_open") fn open() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_close") fn close() -> std.ffi.CFn<fn(u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_lookup") fn lookup() -> std.ffi.CFn<fn(i16) -> u64>
+    @target(os: "macos") @c_symbol("syn_au_start") fn start() -> std.ffi.CFn<fn(u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_stop") fn stop() -> std.ffi.CFn<fn(u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_about") fn about() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_get") fn get() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_set") fn set() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_listen") fn listen() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_unlisten") fn unlisten() -> std.ffi.CFn<fn(u64, u32, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_unlisten_user") fn unlisten_user() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_watch") fn watch() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_unwatch") fn unwatch() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_control") fn control() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_move") fn move_control() -> std.ffi.CFn<fn(u64, u32, u32, u32, f32, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_schedule") fn schedule() -> std.ffi.CFn<fn(u64, u64, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_reset") fn reset() -> std.ffi.CFn<fn(u64, u32, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_begin") fn begin() -> std.ffi.CFn<fn(u64, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_perform") fn perform() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+    @target(os: "macos") @c_symbol("syn_au_end") fn end() -> std.ffi.CFn<fn(u64, u32) -> i32>
+    /// Each synth has these two for itself, and each library holds one synth.
+    @target(os: "macos") @c_symbol("own_au_render") fn render() -> std.ffi.CFn<fn(u64, u64, u64, u32, u32, u64) -> i32>
+    @target(os: "macos") @c_symbol("own_au_midi") fn midi() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32) -> i32>
+    @target(os: "macos") @c_symbol("syn_fine") fn fine() -> std.ffi.CFn<fn(u64) -> i32>
+    @target(os: "macos") @c_symbol("syn_ui_version") fn ui_version() -> std.ffi.CFn<fn(u64, u64) -> u32>
+    @target(os: "macos") @c_symbol("syn_ui_view") fn ui_view() -> std.ffi.CFn<fn(u64, u64, u64, f64, f64) -> u64>
+    @target(os: "macos") @c_symbol("syn_box_gone") fn box_gone() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("syn_box_size") fn box_size() -> std.ffi.CFn<fn(u64, u64, f64, f64) -> ()>
+    @target(os: "macos") @c_symbol("syn_view_yes") fn yes() -> std.ffi.CFn<fn(u64, u64) -> u8>
+}
+
+/// Makes a unit. `about` is the description that the host looked for: five numbers with the type first.
+pub fn open_unit<V: kit.Voices + std.Storable + std.Portable>(about: u64, size: (f32, f32), roots: Roots, move board: kit.Board, move engine: kit.Engine<V>) -> u64 needs { std.Unsafe, Mem, Own, Units, Loader } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let a = Mem.calloc(1, UNIT_SIZE)
+    if a == 0 { return 0 }
+    stay(roots.create)
+    let o = assemble(roots.list(), size.0.to_u64() | (size.1.to_u64() << 32), move board, move engine)
+    if o == 0 { Mem.free(a); return 0 }
+    poke(a + A_OPEN, Units.open().raw())
+    poke(a + A_CLOSE, Units.close().raw())
+    poke(a + A_LOOKUP, Units.lookup().raw())
+    poke(a + A_PLUGIN, o)
+    poke_f64(a + A_RATE, 44100.0)
+    poke32(a + A_LONGEST, 1156)
+    if about != 0 { for i in 0..3u64 { poke32(a + A_CODES + i * 4, peek32(about + i * 4)) } }
+    let fine = Units.fine().raw()
+    let table: [u64; 7] = [fine, fine, fine, Units.begin().raw(), Units.perform().raw(), Units.end().raw(), fine]
+    for i in 0..7u64 { poke(a + A_TABLE + i * 8, table[i]) }
+    poke(a + A_HANDLER, a + A_TABLE)
+    poke(o + HANDLER, a + A_HANDLER)
+    a
+}
+@target(os: "macos") @c_fn("syn_au_open") pub fn on_au_open(a: u64, instance: u64) -> i32 { provide { std.Unsafe } { poke(a + A_INSTANCE, instance) }; 0 }
+@target(os: "macos") @c_fn("syn_au_close") pub fn on_au_close(a: u64) -> i32 {
+    provide { std.Unsafe } { provide { Mem, Call, Screens } {
+        // An open panel keeps the plugin for itself, but has nobody to tell.
+        poke(peek(a + A_PLUGIN) + HANDLER, 0)
+        release_plugin(peek(a + A_PLUGIN))
+        let list = peek(a + A_SOUNDS)
+        if list != 0 { for i in 0..peek(list) { drop_text(peek(list + 16 + i * 16)) }; Mem.free(list) }
+        if peek(a + A_ROOM) != 0 { Mem.free(peek(a + A_ROOM)) }
+        Mem.free(a)
+    } }
+    0
+}
+/// Finds a function by its number.
+@target(os: "macos") @c_fn("syn_au_lookup") pub fn on_au_lookup(what: i16) -> u64 {
+    provide { Units } {
+        match what {
+            1 => Units.start().raw(), 2 => Units.stop().raw(), 3 => Units.about().raw(), 4 => Units.get().raw(), 5 => Units.set().raw(), 6 => Units.control().raw(), 7 => Units.move_control().raw(), 9 => Units.reset().raw()
+            10 => Units.listen().raw(), 11 => Units.unlisten().raw(), 14 => Units.render().raw(), 15 => Units.watch().raw(), 16 => Units.unwatch().raw(), 17 => Units.schedule().raw(), 18 => Units.unlisten_user().raw(), 257 => Units.midi().raw()
+            _ => 0
+        }
+    }
+}
+
+/// Takes the text of ours into the system. The one who gets it lets go of it.
+fn core_words(text: str) -> u64 needs { Screens } { provide { std.mem.Arena } { core_text(std.ffi.CStr.from_str(text) ?? c"") } }
+fn drop_text(o: u64) needs { Screens } {
+    if !(std.os.target() is .MacOs) { return }
+    if o != 0 { Screens.release(o) }
+}
+fn words_of(o: u64) -> str needs { Screens } {
+    if !(std.os.target() is .MacOs) { return "" }
+    if o == 0 { "" } else { Screens.text_of(o, Screens.sel(c"UTF8String")).to_str() ?? "" }
+}
+
+@target(os: "macos") @c_fn("syn_au_start") pub fn on_au_start(a: u64) -> i32 {
+    provide { std.Unsafe } { provide { Mem, Call } {
+        if peek32(a + A_RUNS) != 0 { return 0 }
+        let room = Mem.calloc(peek32(a + A_LONGEST).to_u64() * 2, 4)
+        if room == 0 { return -10875 }
+        if peek(a + A_ROOM) != 0 { Mem.free(peek(a + A_ROOM)) }
+        poke(a + A_ROOM, room)
+        let o = peek(a + A_PLUGIN)
+        // The rate stands where the VST3 plugin looks for it.
+        poke_f64(a + A_SCRATCH + 16, peek_f64(a + A_RATE))
+        let _ = Call.setup(root(o, R_SETUP), o, a + A_SCRATCH)
+        poke32(a + A_RUNS, 1)
+    } }
+    0
+}
+@target(os: "macos") @c_fn("syn_au_stop") pub fn on_au_stop(a: u64) -> i32 { provide { std.Unsafe } { poke32(a + A_RUNS, 0) }; on_au_reset(a, 0, 0) }
+@target(os: "macos") @c_fn("syn_au_reset") pub fn on_au_reset(a: u64, scope: u32, part: u32) -> i32 {
+    provide { std.Unsafe } { provide { Call } { let o = peek(a + A_PLUGIN); let _ = Call.activate(root(o, R_ACTIVATE), o, 0) } }
+    0
+}
+
+// Who listens. Hosts change these lists on their own thread, before they play.
+@target(os: "macos") @c_fn("syn_au_listen") pub fn on_au_listen(a: u64, id: u32, call: u64, user: u64) -> i32 {
+    provide { std.Unsafe } {
+        let n = peek(a + A_LISTENERS)
+        if n == LISTENERS { return -108 }
+        let at = a + A_LISTENERS + 8 + n * 24
+        poke(at, id.to_u64())
+        poke(at + 8, call)
+        poke(at + 16, user)
+        poke(a + A_LISTENERS, n + 1)
+    }
+    0
+}
+fn forget(a: u64, id: u32, call: u64, user: Option<u64>) needs { std.Unsafe } {
+    let kept: u64 = 0
+    for i in 0..peek(a + A_LISTENERS) {
+        let at = a + A_LISTENERS + 8 + i * 24
+        let (x, y, z) = (peek(at), peek(at + 8), peek(at + 16))
+        if x == id.to_u64() && y == call && (user ?? z) == z { continue }
+        let to = a + A_LISTENERS + 8 + kept * 24
+        poke(to, x)
+        poke(to + 8, y)
+        poke(to + 16, z)
+        kept += 1
+    }
+    poke(a + A_LISTENERS, kept)
+}
+@target(os: "macos") @c_fn("syn_au_unlisten") pub fn on_au_unlisten(a: u64, id: u32, call: u64) -> i32 { provide { std.Unsafe } { forget(a, id, call, .None) }; 0 }
+@target(os: "macos") @c_fn("syn_au_unlisten_user") pub fn on_au_unlisten_user(a: u64, id: u32, call: u64, user: u64) -> i32 { provide { std.Unsafe } { forget(a, id, call, .Some(user)) }; 0 }
+fn changed(a: u64, id: u32, scope: u32) needs { std.Unsafe, Call } {
+    for i in 0..peek(a + A_LISTENERS) {
+        let at = a + A_LISTENERS + 8 + i * 24
+        if peek(at) == id.to_u64() { Call.tell(peek(at + 8), peek(at + 16), peek(a + A_INSTANCE), id, scope, 0) }
+    }
+}
+@target(os: "macos") @c_fn("syn_au_watch") pub fn on_au_watch(a: u64, call: u64, user: u64) -> i32 {
+    provide { std.Unsafe } {
+        let n = peek(a + A_WATCHERS)
+        if n == WATCHERS { return -108 }
+        poke(a + A_WATCHERS + 8 + n * 16, call)
+        poke(a + A_WATCHERS + 16 + n * 16, user)
+        poke(a + A_WATCHERS, n + 1)
+    }
+    0
+}
+@target(os: "macos") @c_fn("syn_au_unwatch") pub fn on_au_unwatch(a: u64, call: u64, user: u64) -> i32 {
+    provide { std.Unsafe } {
+        let kept: u64 = 0
+        for i in 0..peek(a + A_WATCHERS) {
+            let at = a + A_WATCHERS + 8 + i * 16
+            let (x, y) = (peek(at), peek(at + 8))
+            if x == call && y == user { continue }
+            poke(a + A_WATCHERS + 8 + kept * 16, x)
+            poke(a + A_WATCHERS + 16 + kept * 16, y)
+            kept += 1
+        }
+        poke(a + A_WATCHERS, kept)
+    }
+    0
+}
+
+// Controls. One with steps goes from 0 to the number of its last step, any other from 0 to 1.
+@inline fn steps_of(b: kit.Board, id: u64) -> f32 { std.f32.max(b.spec(id).steps.to_f32(), 1.0) }
+fn known(a: u64, id: u32, scope: u32, part: u32) -> i32 needs { std.Unsafe } { if scope != 0 { E_SCOPE } else if part != 0 { E_PART } else if id.to_u64() >= count_of(peek(a + A_PLUGIN)) { E_PARAMETER } else { 0 } }
+@target(os: "macos") @c_fn("syn_au_control") pub fn on_au_control(a: u64, id: u32, scope: u32, part: u32, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        if out == 0 { return E_ARGUMENT }
+        let wrong = known(a, id, scope, part)
+        if wrong != 0 { return wrong }
+        poke_f32(out, with_board(peek(a + A_PLUGIN), 0.0f32) { b => b.param(id.to_u64()) * steps_of(b, id.to_u64()) })
+    }
+    0
+}
+fn put_control(a: u64, id: u32, value: f32) needs { std.Unsafe } { with_board(peek(a + A_PLUGIN), ()) { b => b.set_param(id.to_u64(), value / steps_of(b, id.to_u64())) } }
+@target(os: "macos") @c_fn("syn_au_move") pub fn on_au_move(a: u64, id: u32, scope: u32, part: u32, value: f32, offset: u32) -> i32 {
+    provide { std.Unsafe } {
+        let wrong = known(a, id, scope, part)
+        if wrong != 0 { return wrong }
+        if value.is_finite() { put_control(a, id, value) }
+    }
+    0
+}
+@target(os: "macos") @c_fn("syn_au_schedule") pub fn on_au_schedule(a: u64, events: u64, n: u32) -> i32 {
+    provide { std.Unsafe } {
+        for i in 0..n.to_u64() {
+            let e = events + i * 32
+            let id = peek32(e + 8).to_u32()
+            let wrong = known(a, id, peek32(e).to_u32(), peek32(e + 4).to_u32())
+            if wrong != 0 { return wrong }
+            // The engine glides to a new value by itself, so of a ramp only the end counts.
+            let value = peek_f32(e + (if peek32(e + 12) == 2 { 28 } else { 20 }))
+            if value.is_finite() { put_control(a, id, value) }
+        }
+    }
+    0
+}
+/// Tells the host what the player does with a control: 0 a new value, 1 the hand takes it, 2 the hand lets go.
+fn announce(a: u64, kind: u64, id: u64) needs { std.Unsafe, Screens } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Screens.announce(0, 0, [kind, peek(a + A_INSTANCE), id, 0])
+}
+@target(os: "macos") @c_fn("syn_au_begin") pub fn on_au_begin(h: u64, id: u32) -> i32 { provide { std.Unsafe } { provide { Screens } { announce(h - A_HANDLER, 1, id.to_u64()) } }; 0 }
+@target(os: "macos") @c_fn("syn_au_perform") pub fn on_au_perform(h: u64, id: u32, value: f64) -> i32 { provide { std.Unsafe } { provide { Screens } { announce(h - A_HANDLER, 0, id.to_u64()) } }; 0 }
+@target(os: "macos") @c_fn("syn_au_end") pub fn on_au_end(h: u64, id: u32) -> i32 { provide { std.Unsafe } { provide { Screens } { announce(h - A_HANDLER, 2, id.to_u64()) } }; 0 }
+
+/// How large a property is, and whether the host may set it. Below zero when there is none.
+fn shape(a: u64, id: u32, scope: u32, part: u32) -> (i32, bool) needs { std.Unsafe } {
+    let count = count_of(peek(a + A_PLUGIN))
+    let (size, set, place): (i32, bool, u32) = match id {
+        P_STATE => (8, true, 0), P_RATE => (8, true, 2), P_CONTROLS => (if scope == 0 { count.to_i32() * 4 } else { 0 }, false, 9), P_CONTROL => (104, false, 0), P_FORMAT => (40, true, 2), P_PARTS => (4, false, 9)
+        P_LATENCY => (8, false, 0), P_CHANNELS => (4, false, 0), P_LONGEST => (4, true, 0), P_CHOICES => (8, false, 0), P_TAIL => (8, false, 0), P_ERROR => (4, false, 0), P_SOUNDS => (8, false, 0), P_HOST => (40, true, 0)
+        P_VIEW => (16, false, 0), P_TO_TEXT => (24, false, 0), P_SOUND => (16, true, 0), P_FROM_TEXT => (24, false, 0), P_INSTRUMENTS => (4, false, 0), P_SELF => (8, false, 0)
+        _ => return (E_PROPERTY, false)
+    }
+    if place == 9 { return if scope > 2 { (E_SCOPE, false) } else { (size, set) } }
+    // What belongs to the output may also be asked of the whole.
+    if scope != place && !(place == 2 && scope == 0) { return (E_SCOPE, false) }
+    if id == P_CONTROL || id == P_CHOICES {
+        if part.to_u64() >= count { return (E_PARAMETER, false) }
+        if id == P_CHOICES && (with_board(peek(a + A_PLUGIN), 0u32) { b => b.spec(part.to_u64()).steps }) == 0 { return (E_PROPERTY, false) }
+    } else if part != 0 { return (E_PART, false) }
+    (size, set)
+}
+@target(os: "macos") @c_fn("syn_au_about") pub fn on_au_about(a: u64, id: u32, scope: u32, part: u32, size: u64, set: u64) -> i32 {
+    provide { std.Unsafe } {
+        let (n, may) = shape(a, id, scope, part)
+        if n < 0 { return n }
+        if size != 0 { poke32(size, n) }
+        if set != 0 { std.ffi.MutPtr.from_raw<u8>(set).write(if may { 1 } else { 0 }) }
+    }
+    0
+}
+@target(os: "macos") @c_fn("syn_au_get") pub fn on_au_get(a: u64, id: u32, scope: u32, part: u32, out: u64, size: u64) -> i32 {
+    provide { std.Unsafe } { provide { Mem, Call, Screens, Units } {
+        if size == 0 { return E_ARGUMENT }
+        let (n, _) = shape(a, id, scope, part)
+        if n < 0 { return n }
+        // Without a place for it, the host asks only for the size.
+        if out == 0 { poke32(size, n); return 0 }
+        if peek32(size) < n { return if id == P_CONTROLS { give_controls(peek32(size), out, size) } else { E_ARGUMENT } }
+        poke32(size, n)
+        let o = peek(a + A_PLUGIN)
+        match id {
+            P_STATE => { let state = save_state(a); if state == 0 { return E_BUSY }; poke(out, state) }
+            P_RATE => poke_f64(out, peek_f64(a + A_RATE))
+            P_CONTROLS => { let _ = give_controls(n, out, size) }
+            P_CONTROL => describe_control(o, part.to_u64(), out)
+            P_FORMAT => {
+                // Two channels of 32-bit numbers, each in memory of its own.
+                poke_f64(out, peek_f64(a + A_RATE))
+                let words: [i32; 8] = [0x6C70636D, 0x29, 4, 1, 4, 2, 32, 0]
+                for i in 0..8u64 { poke32(out + 8 + i * 4, words[i]) }
+            }
+            P_PARTS => poke32(out, if scope == 1 { 0 } else { 1 })
+            P_LATENCY => poke_f64(out, kit.LATENCY.to_f64() / peek_f64(a + A_RATE))
+            P_CHANNELS => poke32(out, 2 << 16)
+            P_LONGEST => poke32(out, peek32(a + A_LONGEST))
+            P_CHOICES => poke(out, choices(o, part.to_u64()))
+            // The room and the echo, for as long as both can ring.
+            P_TAIL => poke_f64(out, 30.0)
+            P_ERROR => { poke32(out, peek32(a + A_ERROR)); poke32(a + A_ERROR, 0) }
+            P_SOUNDS => poke(out, list_sounds(a))
+            P_HOST => for i in 0..5u64 { poke(out + i * 8, peek(a + A_HOST + i * 8)) }
+            P_VIEW => {
+                let class = ui_class()
+                let place = if class == 0 { 0 } else { class_place(class) }
+                if place == 0 { return E_PROPERTY }
+                poke(out, place)
+                poke(out + 8, core_words(class_name()))
+            }
+            P_TO_TEXT => {
+                let i = peek32(out).to_u32().to_u64()
+                if i >= count_of(o) { return E_PARAMETER }
+                let at = peek(out + 8)
+                let value: Option<f32> = if at == 0 { .None } else { .Some(peek_f32(at)) }
+                poke(out + 16, core_words(with_board(o, "") { b => b.spec(i).reading(if value is .Some(v) { v / steps_of(b, i) } else { b.param(i) }) }))
+            }
+            P_FROM_TEXT => {
+                let i = peek32(out).to_u32().to_u64()
+                if i >= count_of(o) { return E_PARAMETER }
+                let text = words_of(peek(out + 8))
+                let at = with_board(o, -1.0f32) { b => (b.spec(i).understand(text) ?? -1.0) * steps_of(b, i) }
+                if at < 0.0 { return E_VALUE }
+                poke_f32(out + 16, at)
+            }
+            P_SOUND => {
+                // The player may have chosen another one on the panel since then.
+                let n = peek32(a + A_NUMBER)
+                poke32(out, with_board(o, -1i32) { b => if n >= 0 && b.model.factory[n.to_u64()].name == b.name() { n } else { -1 } })
+                poke(out + 8, core_words(with_board(o, "") { b => b.name() }))
+            }
+            P_INSTRUMENTS => poke32(out, 0)
+            P_SELF => poke(out, a)
+            _ => {}
+        }
+        0
+    } }
+}
+fn give_controls(room: i32, out: u64, size: u64) -> i32 needs { std.Unsafe } {
+    let n = room / 4
+    for i in 0..n { poke32(out + i.to_u64() * 4, i) }
+    poke32(size, n * 4)
+    0
+}
+@target(os: "macos") @c_fn("syn_au_set") pub fn on_au_set(a: u64, id: u32, scope: u32, part: u32, from: u64, size: u32) -> i32 {
+    provide { std.Unsafe } { provide { Call, Screens } {
+        let (n, may) = shape(a, id, scope, part)
+        if n < 0 { return n }
+        if !may { return E_READ_ONLY }
+        // Older hosts know fewer functions of their own.
+        if from == 0 || (size.to_i32() < n && id != P_HOST) { return E_ARGUMENT }
+        let o = peek(a + A_PLUGIN)
+        match id {
+            P_RATE => return set_rate(a, peek_f64(from))
+            P_FORMAT => {
+                if peek32(from + 8) != 0x6C70636D || peek32(from + 12) & 0x29 != 0x29 || peek32(from + 28) != 2 || peek32(from + 32) != 32 { return E_FORMAT }
+                return set_rate(a, peek_f64(from))
+            }
+            P_LONGEST => {
+                if peek32(a + A_RUNS) != 0 { return E_RUNS }
+                if peek32(from) < 1 || peek32(from) > 1048576 { return E_VALUE }
+                poke32(a + A_LONGEST, peek32(from))
+                changed(a, id, 0)
+            }
+            P_HOST => for i in 0..5u64 { poke(a + A_HOST + i * 8, if (i + 1) * 8 <= size.to_u64() { peek(from + i * 8) } else { 0 }) }
+            P_SOUND => {
+                let number = peek32(from)
+                let name = peek(from + 8)
+                if number >= 0 {
+                    if number.to_u64() >= (with_board(o, 0u64) { b => b.model.factory.len() }) { return E_VALUE }
+                    with_board(o, ()) { b => kit.load_factory(b, number.to_u64()) }
+                } else if name != 0 { let words = words_of(name); with_board(o, ()) { b => b.set_name(words) } }
+                poke32(a + A_NUMBER, std.num.max(number, -1))
+                changed(a, P_SOUND, 0)
+            }
+            P_STATE => { if !load_state(a, peek(from)) { return E_VALUE } }
+            _ => {}
+        }
+        0
+    } }
+}
+fn set_rate(a: u64, rate: f64) -> i32 needs { std.Unsafe, Call } {
+    if rate == peek_f64(a + A_RATE) { return 0 }
+    if peek32(a + A_RUNS) != 0 { return E_RUNS }
+    if !(rate >= 8000.0 && rate <= 768000.0) { return E_FORMAT }
+    poke_f64(a + A_RATE, rate)
+    changed(a, P_RATE, 2)
+    changed(a, P_FORMAT, 2)
+    changed(a, P_LATENCY, 0)
+    0
+}
+
+fn describe_control(o: u64, i: u64, out: u64) needs { std.Unsafe, Screens } {
+    let (name, steps, first) = with_board(o, ("", 0u32, 0.0f32)) { b => (b.model.long_name(i), b.spec(i).steps, b.spec(i).initial()) }
+    for k in 0..13u64 { poke(out + k * 8, 0) }
+    put_text(out, name, 52)
+    poke(out + 72, core_words(name))
+    // A switch, a list, or a plain number; the host asks for the words to a value.
+    poke32(out + 80, if steps == 1 { 2 } else if steps > 1 { 1 } else { 0 })
+    let top = std.f32.max(steps.to_f32(), 1.0)
+    poke_f32(out + 84, 0.0)
+    poke_f32(out + 88, top)
+    poke_f32(out + 92, first * top)
+    let flags = 0xC8200010u32 | (if steps == 0 { 0x800000u32 } else { 0 })
+    std.ffi.MutPtr.from_raw<u32>(out + 96).write(flags)
+}
+/// An array of texts, made from addresses that lie in C memory.
+fn choices(o: u64, i: u64) -> u64 needs { std.Unsafe, Mem, Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let words = with_board(o, []) { b => [b.spec(i).reading(k.to_f32() / b.spec(i).steps.to_f32()) for k in 0..b.spec(i).steps + 1] }
+    let array = Screens.send(Screens.send(Screens.class(c"NSMutableArray"), Screens.sel(c"alloc")), Screens.sel(c"init"))
+    for w in words { let t = core_words(w); let _ = Screens.send1(array, Screens.sel(c"addObject:"), t); Screens.release(t) }
+    array
+}
+/// All sounds of the synth, each as a number and a name. The list belongs to the unit, the array to the host.
+fn list_sounds(a: u64) -> u64 needs { std.Unsafe, Mem, Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    if peek(a + A_SOUNDS) == 0 {
+        let names = with_board(peek(a + A_PLUGIN), []) { b => [f.name.clone() for f in b.model.factory] }
+        let list = Mem.calloc(names.len() + 1, 24)
+        if list == 0 { return 0 }
+        poke(list, names.len())
+        for i in 0..names.len() {
+            poke32(list + 8 + i * 16, i.to_i32())
+            poke(list + 16 + i * 16, core_words(names[i]))
+            // After the sounds, where each of them is.
+            poke(list + 8 + names.len() * 16 + i * 8, list + 8 + i * 16)
+        }
+        poke(a + A_SOUNDS, list)
+    }
+    let list = peek(a + A_SOUNDS)
+    Screens.list(0, list + 8 + peek(list) * 16, peek(list).to_i64(), 0)
+}
+
+fn put_number(d: u64, key: std.ffi.CStr, n: i32) needs { Screens } {
+    if !(std.os.target() is .MacOs) { return }
+    let v = Screens.send1(Screens.send(Screens.class(c"NSNumber"), Screens.sel(c"alloc")), Screens.sel(c"initWithInt:"), n.to_u32().to_u64())
+    let k = core_text(key)
+    let _ = Screens.send2(d, Screens.sel(c"setObject:forKey:"), v, k)
+    Screens.release(k)
+    Screens.release(v)
+}
+fn put_words(d: u64, key: std.ffi.CStr, text: str) needs { Screens } {
+    if !(std.os.target() is .MacOs) { return }
+    let v = core_words(text)
+    let k = core_text(key)
+    let _ = Screens.send2(d, Screens.sel(c"setObject:forKey:"), v, k)
+    Screens.release(k)
+    Screens.release(v)
+}
+/// Everything about the sound as a dictionary. The same text as in the VST3 plugin is in it.
+fn save_state(a: u64) -> u64 needs { std.Unsafe, Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let (text, name) = with_board(peek(a + A_PLUGIN), ("", "")) { b => (kit.save_text(b, true), b.name()) }
+    if text.is_empty() { return 0 }
+    let d = Screens.send(Screens.send(Screens.class(c"NSMutableDictionary"), Screens.sel(c"alloc")), Screens.sel(c"init"))
+    put_number(d, c"version", 0)
+    put_number(d, c"type", peek32(a + A_CODES))
+    put_number(d, c"subtype", peek32(a + A_CODES + 4))
+    put_number(d, c"manufacturer", peek32(a + A_CODES + 8))
+    put_words(d, c"name", name)
+    put_words(d, c"synthin", text)
+    d
+}
+fn load_state(a: u64, d: u64) -> bool needs { std.Unsafe, Call, Screens } {
+    if !(std.os.target() is .MacOs) { return false }
+    if d == 0 || Screens.send1(d, Screens.sel(c"isKindOfClass:"), Screens.class(c"NSDictionary")) & 255 == 0 { return false }
+    let find = fetch(d, c"synthin")
+    if find == 0 || Screens.send1(find, Screens.sel(c"isKindOfClass:"), Screens.class(c"NSString")) & 255 == 0 { return false }
+    let text = words_of(find)
+    let o = peek(a + A_PLUGIN)
+    let ours = with_board(o, false) { b => if text.starts_with("${b.model.name} ") { kit.load_text(b, text, false); true } else { false } }
+    if ours { poke32(a + A_NUMBER, -1); changed(a, P_SOUND, 0) }
+    ours
+}
+fn fetch(d: u64, key: std.ffi.CStr) -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let k = core_text(key)
+    let v = Screens.send1(d, Screens.sel(c"objectForKey:"), k)
+    Screens.release(k)
+    v
+}
+
+// The sound.
+
+/// Holds the voices. A note and a block can come from two threads at the same moment, so it tries for a while.
+pub fn au_midi<V: kit.Voices + std.Storable + std.Portable>(a: u64, key: std.hot.BoxKey<Sound<V>>, status: u32, one: u32, two: u32, offset: u32) -> i32 needs { std.Unsafe } {
+    if peek32(a + A_RUNS) == 0 { return E_NOT_READY }
+    if status & 0xF0 < 0x80 || status & 0xF0 == 0xF0 { return 0 }
+    for _ in 0..200000u64 {
+        match std.hot.try_box_lease<Sound<V>>(peek(peek(a + A_PLUGIN) + SOUND), key) {
+            .Claimed { value: pair } => {
+                let (lease, s) = move pair
+                s.note(std.num.min(offset, 1048576).to_i32(), kit.midi(status, one, two))
+                std.hot.box_restore(move lease, move s)
+                return 0
+            }
+            .Busy => {}
+            .Invalid => return E_NOT_READY
+        }
+    }
+    E_BUSY
+}
+fn tell_watchers(a: u64, flag: i32, flags: u64, stamp: u64, bus: u32, frames: u32, list: u64) needs { std.Unsafe, Call } {
+    for i in 0..peek(a + A_WATCHERS) {
+        poke32(flags, peek32(flags) | flag)
+        let _ = Call.notify(peek(a + A_WATCHERS + 8 + i * 16), peek(a + A_WATCHERS + 16 + i * 16), flags, stamp, bus, frames, list)
+        poke32(flags, peek32(flags) & (flag ^ -1))
+    }
+}
+pub fn au_render<V: kit.Voices + std.Storable + std.Portable>(a: u64, key: std.hot.BoxKey<Sound<V>>, asked: u64, stamp: u64, bus: u32, frames: u32, list: u64) -> i32 needs { std.Unsafe, Call, Screens } {
+    let wrong = if peek32(a + A_RUNS) == 0 { E_NOT_READY } else if bus != 0 { E_PART } else if frames.to_i32() < 0 || frames.to_i32() > peek32(a + A_LONGEST) { E_TOO_LONG } else if list == 0 { E_ARGUMENT } else { 0 }
+    if wrong != 0 { poke32(a + A_ERROR, wrong); return wrong }
+    let flags = if asked == 0 { a + A_SCRATCH + 56 } else { asked }
+    if asked == 0 { poke32(flags, 0) }
+    tell_watchers(a, 4, flags, stamp, bus, frames, list)
+    let to: [u64; 2] = [0; 2]
+    let bytes = frames.to_i32() * 4
+    for c in 0..std.num.min(peek32(list), 2).to_u64() {
+        let at = list + 8 + c * 16
+        // A host may let us choose the memory.
+        if peek(at + 8) == 0 { poke(at + 8, peek(a + A_ROOM) + c * peek32(a + A_LONGEST).to_u64() * 4) }
+        poke32(at, 1)
+        poke32(at + 4, bytes)
+        to[c] = peek(at + 8)
+    }
+    let answer = E_BUSY
+    for _ in 0..200000u64 {
+        match std.hot.try_box_lease<Sound<V>>(peek(peek(a + A_PLUGIN) + SOUND), key) {
+            .Claimed { value: pair } => {
+                let (lease, s) = move pair
+                let board = s.board.share()
+                board.with { b =>
+                    s.play(b, frames.to_u64(), to)
+                    // What a controller, a sound or the Push moved.
+                    for i in 0..b.count { if b.take_touched(i) { announce(a, 0, i) } }
+                }
+                std.sync.Shared.release(move board)
+                std.hot.box_restore(move lease, move s)
+                answer = 0
+                break
+            }
+            .Busy => {}
+            .Invalid => { answer = E_NOT_READY; break }
+        }
+    }
+    if answer != 0 { poke32(a + A_ERROR, answer) }
+    tell_watchers(a, 8, flags, stamp, bus, frames, list)
+    answer
+}
+
+// The panel. The host asks for the name of a class, makes one of it, and asks that for a view.
+
+/// A class of our own, named after the address of its code, as each synth has the same code elsewhere.
+fn own_class(head: str, above: std.ffi.CStr, call: u64) -> (u64, bool) needs { Screens } {
+    if !(std.os.target() is .MacOs) { return (0, false) }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str("$head$call") ?? c"KitClass"
+        let old = Screens.class(name)
+        if old != 0 { (old, false) } else { (Screens.new_class(Screens.class(above), name, 0), true) }
+    }
+}
+/// The class that makes the view, and its name.
+fn class_name() -> str needs { Units } { if !(std.os.target() is .MacOs) { return "" }; "KitUnitView${Units.ui_view().raw()}" }
+fn ui_class() -> u64 needs { Screens, Units } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let call = Units.ui_view().raw()
+    let (c, fresh) = own_class("KitUnitView", c"NSObject", call)
+    if c == 0 { return 0 }
+    if fresh {
+        let _ = Screens.add_method(c, Screens.sel(c"interfaceVersion"), Units.ui_version().raw(), c"I@:")
+        let _ = Screens.add_method(c, Screens.sel(c"uiViewForAudioUnit:withSize:"), call, c"@@:^v{CGSize=dd}")
+        let kind = Screens.protocol(c"AUCocoaUIBase")
+        if kind != 0 { let _ = Screens.add_protocol(c, kind) }
+        Screens.finish_class(c)
+    }
+    c
+}
+/// The place of the bundle in which the host finds the class, as a URL that the host lets go of. For the system, a
+/// class made while the program runs belongs to the bundle of the program, so `classNamed:` finds it only there.
+fn class_place(class: u64) -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let place = Screens.send(Screens.send1(Screens.class(c"NSBundle"), Screens.sel(c"bundleForClass:"), class), Screens.sel(c"bundleURL"))
+    if place == 0 { 0 } else { Screens.retain(place) }
+}
+@target(os: "macos") @c_fn("syn_ui_version") pub fn on_ui_version(o: u64, sel: u64) -> u32 { 0 }
+@target(os: "macos") @c_fn("syn_ui_view") pub fn on_ui_view(maker: u64, sel: u64, unit: u64, w: f64, h: f64) -> u64 {
+    provide { std.Unsafe } { provide { Mem, Views, Call, Screens, Units } {
+        let a: u64 = 0
+        let size: u32 = 8
+        if Screens.unit_property(unit, P_SELF, 0, 0, mut a, mut size) != 0 || a == 0 { return 0 }
+        let v = open_view(peek(a + A_PLUGIN))
+        if v == 0 { return 0 }
+        let area = Frame { x: 0.0, y: 0.0, w: peek32(v + WIDTH).to_f64(), h: peek32(v + HEIGHT).to_f64() }
+        let box = Screens.send_frame(Screens.send(box_class(), Screens.sel(c"alloc")), Screens.sel(c"initWithFrame:"), area)
+        put_text(a + A_SCRATCH, PARENT_KIND, 32)
+        if box == 0 || Call.attach(root(peek(a + A_PLUGIN), R_ATTACHED), v, box, a + A_SCRATCH) != 0 {
+            let _ = on_view_release(v)
+            if box != 0 { Screens.release(box) }
+            return 0
+        }
+        // The box owns the view of ours, and ends it.
+        let _ = Screens.set_field(box, c"view", v)
+        Screens.send(box, Screens.sel(c"autorelease"))
+    } }
+}
+/// A view of the system around ours. It says when the host changes its size or throws it away.
+fn box_class() -> u64 needs { Screens, Units } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let call = Units.box_gone().raw()
+    let (c, fresh) = own_class("KitBox", c"NSView", call)
+    if c != 0 && fresh {
+        let _ = Screens.add_field(c, c"view", 8, 3, c"^v")
+        let _ = Screens.add_method(c, Screens.sel(c"isFlipped"), Units.yes().raw(), c"B@:")
+        let _ = Screens.add_method(c, Screens.sel(c"dealloc"), call, c"v@:")
+        let _ = Screens.add_method(c, Screens.sel(c"setFrameSize:"), Units.box_size().raw(), c"v@:{CGSize=dd}")
+        Screens.finish_class(c)
+    }
+    c
+}
+fn view_in(box: u64) -> u64 needs { Screens } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let v: u64 = 0; let _ = Screens.get_field(box, c"view", mut v); v
+}
+@target(os: "macos") @c_fn("syn_box_gone") pub fn on_box_gone(box: u64, sel: u64) {
+    provide { Screens } {
+        let v = view_in(box)
+        let _ = Screens.set_field(box, c"view", 0)
+        if v != 0 { let _ = on_view_release(v) }
+        let _ = Screens.above([box, Screens.class(c"NSView")], sel)
+    }
+}
+@target(os: "macos") @c_fn("syn_box_size") pub fn on_box_size(box: u64, sel: u64, w: f64, h: f64) {
+    provide { std.Unsafe } { provide { Screens, Call } {
+        let _ = Screens.above_size([box, Screens.class(c"NSView")], sel, Pair { x: w, y: h })
+        let v = view_in(box)
+        if v == 0 { return }
+        // The four sides of the view, in memory after its tables.
+        let rect = v + 448
+        poke(rect, 0)
+        poke32(rect + 8, w.to_i32())
+        poke32(rect + 12, h.to_i32())
+        let _ = Call.setup(root(peek(v + PLUGIN), R_RESIZED), v, rect)
+    } }
+}

@@ -45,7 +45,9 @@ pub fn save_text(b: Board, whole: bool) -> str {
 
 /// Where programs keep their data.
 pub fn data_root() -> str needs { std.sys.Env } {
-    let home = std.os.env("HOME") ?? "."
+    let own = std.os.env("HOME") ?? "."
+    // On a Mac, a host in a sandbox such as GarageBand has a home of its own. The sounds are in the real one.
+    let home = own[0..own.find("/Library/Containers/") ?? own.len()].clone()
     match std.os.target() {
         .MacOs => std.path.join(home, "Library/Application Support")
         .Windows => std.os.env("APPDATA") ?? "."

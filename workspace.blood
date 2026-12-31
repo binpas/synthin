@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.20"
-    members: ["shared/kit", "shared/io", "shared/app", "shared/vst3", "synth-80/core", "synth-80/app", "synth-80/vst3", "juniper/core", "juniper/app", "juniper/vst3", "dexter/core", "dexter/app", "dexter/vst3", "minnow/core", "minnow/app", "minnow/vst3", "sibyl/core", "sibyl/app", "sibyl/vst3", "junebug/core", "junebug/app", "junebug/vst3"]
+    members: ["shared/kit", "shared/io", "shared/app", "shared/plugin", "synth-80/core", "synth-80/app", "synth-80/plugin", "juniper/core", "juniper/app", "juniper/plugin", "dexter/core", "dexter/app", "dexter/plugin", "minnow/core", "minnow/app", "minnow/plugin", "sibyl/core", "sibyl/app", "sibyl/plugin", "junebug/core", "junebug/app", "junebug/plugin"]
 }

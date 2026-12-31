@@ -1,5 +1,5 @@
 /// The window of a plugin on Linux: X11.
-namespace kit.vst3
+namespace kit.plugin
 
 fn x_open(parent: u64, w: u32, h: u32) -> Option<Window> needs { Screens } {
     if !(std.os.target() is .Linux) { return .None }

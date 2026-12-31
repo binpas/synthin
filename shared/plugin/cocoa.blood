@@ -1,5 +1,5 @@
 /// The window of a plugin on the Mac: a view of our own class, made at run time.
-namespace kit.vst3
+namespace kit.plugin
 
 fn core_text(text: std.ffi.CStr) -> u64 needs { Screens } {
     if !(std.os.target() is .MacOs) { return 0 }

@@ -1,6 +1,6 @@
 /// A window inside the window of a host. It knows nothing of plugins: it takes pictures and gives back
 /// what the mouse and the keyboard did. Each system has its own file.
-namespace kit.vst3
+namespace kit.plugin
 
 /// The kind of parent window that a host offers.
 pub const PARENT_KIND: str = match std.os.target() { .Windows => "HWND", .MacOs => "NSView", _ => "X11EmbedWindowID" }
@@ -88,6 +88,16 @@ pub extern service Screens {
     @target(os: "macos") fn provider(data: u64) -> u64 = "CGDataProviderCreateWithCFData"
     @target(os: "macos") fn colours(name: u64) -> u64 = "CGColorSpaceCreateWithName"
     @target(os: "macos") fn image(w: u64, h: u64, bits: u64, each: u64, stride: u64, colours: u64, info: u32, from: u64, decode: u64, smooth: u8, intent: u32) -> u64 = "CGImageCreate"
+    // For the Audio Unit.
+    @target(os: "macos") fn retain(o: u64) -> u64 = "CFRetain"
+    @target(os: "macos") fn list(allocator: u64, values: u64, n: i64, calls: u64) -> u64 = "CFArrayCreate"
+    @target(os: "macos") fn text_of(o: u64, sel: u64) -> std.ffi.CStr = "objc_msgSend"
+    @target(os: "macos") fn protocol(name: std.ffi.CStr) -> u64 = "objc_getProtocol"
+    @target(os: "macos") fn add_protocol(class: u64, protocol: u64) -> u8 = "class_addProtocol"
+    @target(os: "macos") fn above(@ptr who: [u64], sel: u64) -> u64 = "objc_msgSendSuper"
+    @target(os: "macos") fn above_size(@ptr who: [u64], sel: u64, move s: Pair) -> u64 = "objc_msgSendSuper"
+    @target(os: "macos") fn announce(from: u64, object: u64, @ptr event: [u64]) -> i32 = "AUEventListenerNotify"
+    @target(os: "macos") fn unit_property(unit: u64, id: u32, scope: u32, part: u32, mut out: u64, mut size: u32) -> i32 = "AudioUnitGetProperty"
     @target(os: "macos") @c_symbol("syn_view_yes") fn yes() -> std.ffi.CFn<fn(u64, u64) -> u8>
     @target(os: "macos") @c_symbol("syn_view_event") fn event() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("syn_view_tick") fn tick() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>

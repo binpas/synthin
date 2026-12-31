@@ -1,6 +1,6 @@
 /// The panel inside the window of a host. The host calls a timer sixty times a second; everything
 /// happens there, on the thread of the host's interface.
-namespace kit.vst3
+namespace kit.plugin
 
 priv const V_VIEW: u64 = 0
 priv const V_TIMER: u64 = 1

@@ -112,7 +112,7 @@ fn keep(b: kit.Board) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 fn window<V: kit.Voices + std.Storable + std.Portable, F: kit.Face>(o: Options, move engine: kit.Engine<V>, move panel: kit.Panel<F>, move board: kit.Board, call: std.ffi.CFn<fn(u64, u64, i32, i32) -> ()>) -> u8 needs { Sdl, kit.io.Os, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let name = board.model.name.clone()
     let places = panel.places
-    provide { std.mem.Arena } { let _ = Sdl.app_info(std.ffi.CStr.from_str(name) ?? c"", c"0.1.1", std.ffi.CStr.from_str("io.github.binpas.$name") ?? c"") }
+    provide { std.mem.Arena } { let _ = Sdl.app_info(std.ffi.CStr.from_str(name) ?? c"", c"0.2.0", std.ffi.CStr.from_str("io.github.binpas.$name") ?? c"") }
     // Desktops look for the icon by this name, which is that of the desktop file.
     provide { std.mem.Arena } { let _ = Sdl.set_hint(c"SDL_APP_ID", std.ffi.CStr.from_str(name) ?? c"") }
     // A small device buffer: about three milliseconds from key to sound.

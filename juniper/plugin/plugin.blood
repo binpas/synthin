@@ -1,0 +1,63 @@
+/// The entry points of the plugin that need to know which synth it is. `kit.plugin` does the rest.
+namespace juniper.plugin
+
+priv const SOUND: std.hot.BoxKey<kit.plugin.Sound<juniper.Voices>> = std.hot.box_key<kit.plugin.Sound<juniper.Voices>>()
+priv const EDITOR: std.hot.BoxKey<kit.plugin.Editor<juniper.Face>> = std.hot.box_key<kit.plugin.Editor<juniper.Face>>()
+
+extern service Entry {
+    @c_symbol("own_create") fn create() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("own_close_sound") fn close_sound() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("own_activate") fn activate() -> std.ffi.CFn<fn(u64, u8) -> i32>
+    @c_symbol("own_setup") fn setup() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("own_process") fn process() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("own_close_editor") fn close_editor() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("own_attached") fn attached() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("own_resized") fn resized() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("own_timer") fn timer() -> std.ffi.CFn<fn(u64) -> ()>
+}
+@c_fn("own_create") pub fn on_create(shop: u64, class: u64, iid: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { kit.plugin.Mem, kit.plugin.Own, kit.plugin.Call } { kit.plugin.on_create(shop, class, iid, out, kit.Board.new(juniper.model()), juniper.engine(48000.0)) } }
+}
+@c_fn("own_close_sound") pub fn on_close_sound(h: u64) { kit.plugin.close_sound<juniper.Voices>(h) }
+@c_fn("own_activate") pub fn on_activate(face: u64, on: u8) -> i32 { provide { std.Unsafe } { kit.plugin.on_set_active<juniper.Voices>(face, SOUND, on) } }
+@c_fn("own_setup") pub fn on_setup(face: u64, setup: u64) -> i32 { provide { std.Unsafe } { kit.plugin.on_setup<juniper.Voices>(face, SOUND, setup) } }
+@c_fn("own_process") pub fn on_process(face: u64, data: u64) -> i32 { provide { std.Unsafe } { provide { kit.plugin.Call } { kit.plugin.on_process<juniper.Voices>(face, SOUND, data) } } }
+@c_fn("own_close_editor") pub fn on_close_editor(h: u64) { provide { std.Unsafe } { provide { kit.plugin.Mem, kit.plugin.Screens, kit.io.Os } { kit.plugin.close_editor<juniper.Face>(h) } } }
+@c_fn("own_attached") pub fn on_attached(face: u64, parent: u64, kind: u64) -> i32 {
+    provide { std.Unsafe } { provide { kit.plugin.Mem, kit.plugin.Call, kit.plugin.Screens, kit.io.Os } { kit.plugin.on_attached(face, parent, kind, juniper.Face.new(kit.Board.new(juniper.model()))) } }
+}
+@c_fn("own_resized") pub fn on_resized(face: u64, rect: u64) -> i32 { provide { std.Unsafe } { provide { kit.plugin.Screens } { kit.plugin.on_resized<juniper.Face>(face, EDITOR, rect) } } }
+@c_fn("own_timer") pub fn on_timer(face: u64) { provide { std.Unsafe } { provide { kit.plugin.Mem, kit.plugin.Call, kit.plugin.Screens, kit.io.Os, std.sys.Host } { kit.plugin.on_timer<juniper.Face>(face, EDITOR) } } }
+
+fn roots() -> kit.plugin.Roots needs { Entry } {
+    kit.plugin.Roots {
+        create: Entry.create().raw(), close_sound: Entry.close_sound().raw(), activate: Entry.activate().raw(), setup: Entry.setup().raw(), process: Entry.process().raw()
+        close_editor: Entry.close_editor().raw(), attached: Entry.attached().raw(), resized: Entry.resized().raw(), timer: Entry.timer().raw()
+    }
+}
+
+// The Audio Unit, for hosts on the Mac.
+@target(os: "macos") @c_fn("own_au_render") pub fn on_au_render(unit: u64, flags: u64, stamp: u64, bus: u32, frames: u32, list: u64) -> i32 {
+    provide { std.Unsafe } { provide { kit.plugin.Call, kit.plugin.Screens } { kit.plugin.au_render<juniper.Voices>(unit, SOUND, flags, stamp, bus, frames, list) } }
+}
+@target(os: "macos") @c_fn("own_au_midi") pub fn on_au_midi(unit: u64, status: u32, one: u32, two: u32, offset: u32) -> i32 { provide { std.Unsafe } { kit.plugin.au_midi<juniper.Voices>(unit, SOUND, status, one, two, offset) } }
+@target(os: "macos") @export("SynthAudioUnit") pub fn audio_unit(about: u64) -> u64 {
+    provide { std.Unsafe } { provide { Entry, kit.plugin.Mem, kit.plugin.Own, kit.plugin.Units, kit.plugin.Loader } {
+        kit.plugin.open_unit(about, juniper.SIZE, roots(), kit.Board.new(juniper.model()), juniper.engine(48000.0))
+    } }
+}
+
+// Hosts on Linux, on the Mac and on Windows each call their own pair.
+@export("ModuleEntry") pub fn module_entry(library: u64) -> bool { true }
+@export("ModuleExit") pub fn module_exit() -> bool { true }
+@export("bundleEntry") pub fn bundle_entry(bundle: u64) -> bool { true }
+@export("bundleExit") pub fn bundle_exit() -> bool { true }
+@export("InitDll") pub fn dll_entry() -> bool { true }
+@export("ExitDll") pub fn dll_exit() -> bool { true }
+@export("GetPluginFactory") pub fn plugin_factory() -> u64 {
+    provide { std.Unsafe } { provide { Entry, kit.plugin.Mem, kit.plugin.Own, kit.plugin.Shop, kit.plugin.Loader } {
+        let m = juniper.model()
+        let size = juniper.SIZE
+        kit.plugin.open_shop(m.name, m.class, size.0, size.1, roots())
+    } }
+}

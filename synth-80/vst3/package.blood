@@ -1,7 +1,0 @@
-/// synth-80 as a VST3 plugin.
-Package {
-    name: "synth80.vst3"
-    version: "0.1.1"
-    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.vst3", allow_ffi: true }, Dep { name: "synth80" }]
-    ffi: Ffi { symbols: ["@indirect", "own_*", "GetPluginFactory", "ModuleEntry", "ModuleExit", "bundleEntry", "bundleExit", "InitDll", "ExitDll"] }
-}
