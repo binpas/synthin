@@ -5,8 +5,15 @@ Package {
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["SDL_*"]
-        linux: Link { libs: ["SDL3"] }
-        macos: Link { libs: ["SDL3"], lib_dirs: ["lib/macos"], ld_flags: ["-Wl,-rpath,@executable_path/../Frameworks"] }
-        windows: Link { libs: ["SDL3"], lib_dirs: ["lib/windows"] }
+        links: [
+            Link {
+                target: "macos"
+                libs: ["SDL3"]
+                lib_dirs: ["lib/macos"]
+                ld_flags: ["-Wl,-rpath,@executable_path/../Frameworks"]
+            }
+            Link { target: "linux", libs: ["SDL3"] }
+            Link { target: "windows", libs: ["SDL3"], lib_dirs: ["lib/windows"] }
+        ]
     }
 }

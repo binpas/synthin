@@ -1,4 +1,4 @@
 Workspace {
-    toolchain: "0.0.20"
+    toolchain: "0.0.29"
     members: ["shared/kit", "shared/io", "shared/app", "shared/plugin", "synth-80/core", "synth-80/app", "synth-80/plugin", "juniper/core", "juniper/app", "juniper/plugin", "dexter/core", "dexter/app", "dexter/plugin", "minnow/core", "minnow/app", "minnow/plugin", "sibyl/core", "sibyl/app", "sibyl/plugin", "junebug/core", "junebug/app", "junebug/plugin"]
 }

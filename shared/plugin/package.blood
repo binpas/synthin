@@ -11,8 +11,13 @@ Package {
             "SetWindowPos", "SetFocus", "SetCapture", "ReleaseCapture", "ScreenToClient", "LoadCursorW", "GetStockObject", "GetDC", "ReleaseDC", "StretchDIBits"
             "objc_*", "sel_registerName", "class_*", "object_*", "CF*", "CG*", "AU*", "AudioUnit*",
         ]
-        linux: Link { libs: ["X11"] }
-        macos: Link { frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation", "AudioToolbox"] }
-        windows: Link { libs: ["user32", "gdi32"] }
+        links: [
+            Link {
+                target: "macos"
+                frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "CoreFoundation", "AudioToolbox"]
+            }
+            Link { target: "linux", libs: ["X11"] }
+            Link { target: "windows", libs: ["user32", "gdi32"] }
+        ]
     }
 }

@@ -122,17 +122,17 @@ test "a tablet changes its own voice only, and is lit while that voice stays as 
             p.press(b, s.x + 20.0, s.y + 20.0, .Left, false)
             for i in 0..CONTROL_COUNT { if i >= MIX || i / LAYER_COUNT != layer { assert b.param(i) == before[i] } }
             p.draw(b, mut c, 0.016)
-            for other in 0..TONE_COUNT { assert p.face.plays_tone(p.seen, layer, other) == (other == tone) }
+            for other in 0..TONE_COUNT { assert p.face.plays_tone(p.shown(), layer, other) == (other == tone) }
         }
     }
-    assert b.name() == "FUNKY" && p.face.plays_tone(p.seen, 0, 11) && p.face.plays_tone(p.seen, 1, 11)
+    assert b.name() == "FUNKY" && p.face.plays_tone(p.shown(), 0, 11) && p.face.plays_tone(p.shown(), 1, 11)
     // Text rounds, and the tablets stay lit; a moved slider puts one out.
     kit.load_text(b, kit.save_text(b, true), false)
     p.draw(b, mut c, 0.016)
-    assert p.face.plays_tone(p.seen, 0, 11) && p.face.plays_tone(p.seen, 1, 11)
+    assert p.face.plays_tone(p.shown(), 0, 11) && p.face.plays_tone(p.shown(), 1, 11)
     b.set_param(LAYER_COUNT + LPF, 0.9)
     p.draw(b, mut c, 0.016)
-    assert p.face.plays_tone(p.seen, 0, 11) && !p.face.plays_tone(p.seen, 1, 11)
+    assert p.face.plays_tone(p.shown(), 0, 11) && !p.face.plays_tone(p.shown(), 1, 11)
 }
 
 test "the name of a sound tells where each voice came from" {

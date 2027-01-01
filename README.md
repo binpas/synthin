@@ -11,7 +11,7 @@ A collection of polyphonic synthesizers, each one a program and a VST3 plugin, a
 - **Sibyl**, after the Sequential Circuits Prophet-5: eight voices that are not quite alike, poly-mod, sync, and two filters.
 - **Junebug**, after the Roland Juno-106: one oscillator with a sub oscillator, sliders for everything, and the chorus.
 
-It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.20, because every release can break the syntax.
+It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.29, because every release can break the syntax.
 
 ## Build and run
 

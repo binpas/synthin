@@ -330,6 +330,8 @@ fn Panel.draw_controls<F: Face>(mut p: Panel<F>, b: Board, c: Canvas) -> bool {
     for i in 0..p.controls.len() { p.face.draw_control(mut p.still, b, p.controls[i], p.seen[p.controls[i].id], hot == .Some(i)) }
     false
 }
+/// The controls as positions, as the last picture shows them.
+pub fn Panel.shown<F: Face>(p: Panel<F>) -> [f32] { p.seen }
 /// The lamp in the button of the Push: lit when it works, blinking while the synth looks for it.
 pub fn push_lamp(b: Board, time: f32) -> bool {
     match b.word(.PushState) {
