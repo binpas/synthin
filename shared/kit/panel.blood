@@ -3,8 +3,9 @@
 namespace kit
 
 /// How a control is built: a long slider, a short lever, a switch with its positions printed beside it, a
-/// row of buttons, or a round knob.
-@derive(Copy, Eq) pub enum Look { Slider, Lever, Choice, Row, Knob }
+/// row of buttons, or a round knob. A pin goes to its next position with each press. A pad or a joystick
+/// moves two controls at once: its own one upward, and the one after that to the right.
+@derive(Copy, Eq) pub enum Look { Slider, Lever, Choice, Row, Knob, Pin, Pad }
 @derive(Copy) pub struct Control {
     id: u64, look: Look, x: f32, y: f32, w: f32, h: f32
     /// For sliders: from the upper edge to the top of the slot, and how far the cap goes. For a switch
@@ -65,7 +66,7 @@ pub trait Face {
 @derive(Copy, Eq) pub enum Stroke { Begin, Move, End }
 /// A control that the player moves. A host records these.
 @derive(Copy) pub struct Edit { stroke: Stroke, id: u64 }
-@derive(Copy) enum Grab { Nothing, Knob { index: u64, y: f32, at: f32 }, Key { note: u32 }, Ribbon, Wheel }
+@derive(Copy) enum Grab { Nothing, Knob { index: u64, y: f32, at: f32 }, Pad { index: u64 }, Key { note: u32 }, Ribbon, Wheel }
 @derive(Copy, Eq) enum Page { Main, Bank, Naming }
 
 pub struct Panel<F> {
@@ -131,22 +132,33 @@ pub fn Panel.press<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, button: B
             else { b.set_word(.Learn, if b.word(.Learn).to_u64() == id + 1 { 0 } else { id.to_u32() + 1 }) }
             return
         }
-        if p.clicked == .Some(i) && p.time - p.clicked_at < 0.35 && p.controls[i].look != .Choice && p.controls[i].look != .Row {
-            p.edits.push(Edit { stroke: .Begin, id })
-            b.set_param(id, b.spec(id).initial())
-            p.edits.push(Edit { stroke: .Move, id })
-            p.edits.push(Edit { stroke: .End, id })
+        let look = p.controls[i].look
+        let steps = b.spec(id).steps
+        if look == .Pin {
+            // With Shift it goes back.
+            let now = std.f32.round(b.param(id) * steps.to_f32()).to_u32()
+            p.put(b, id, ((now + (if fine { steps } else { 1 })) % (steps + 1)).to_f32() / steps.to_f32())
+            return
+        }
+        if p.clicked == .Some(i) && p.time - p.clicked_at < 0.35 && look != .Choice && look != .Row {
+            p.put(b, id, b.spec(id).initial())
+            if look == .Pad { p.put(b, id + 1, b.spec(id + 1).initial()) }
             p.clicked = .None
             return
         }
         p.clicked = .Some(i)
         p.clicked_at = p.time
-        let steps = b.spec(id).steps
+        if look == .Pad {
+            for n in id..id + 2 { p.edits.push(Edit { stroke: .Begin, id: n }) }
+            p.grab = .Pad { index: i }
+            p.drag(b, x, y, fine)
+            return
+        }
         p.edits.push(Edit { stroke: .Begin, id })
         if steps == 1 { b.set_param(id, 1.0 - std.f32.round(b.param(id))); p.edits.push(Edit { stroke: .Move, id }) }
         p.grab = .Knob { index: i, y, at: b.param(id) }
         // A switch goes to the position under the mouse.
-        if p.controls[i].look == .Choice || p.controls[i].look == .Row { p.drag(b, x, y, fine) }
+        if look == .Choice || look == .Row { p.drag(b, x, y, fine) }
         return
     }
     if p.places.ribbon.has(x, y) { p.grab = .Ribbon; p.drag(b, x, y, fine); return }
@@ -155,6 +167,13 @@ pub fn Panel.press<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, button: B
         p.grab = .Key { note: n }
         let _ = b.send(.Hand, midi(0x90, n, p.places.keys.force(n, y)))
     }
+}
+/// Moves a control in one stroke.
+fn Panel.put<F: Face>(mut p: Panel<F>, b: Board, id: u64, at: f32) {
+    p.edits.push(Edit { stroke: .Begin, id })
+    b.set_param(id, at)
+    p.edits.push(Edit { stroke: .Move, id })
+    p.edits.push(Edit { stroke: .End, id })
 }
 pub fn Panel.drag<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, fine: bool) {
     p.wake()
@@ -176,6 +195,13 @@ pub fn Panel.drag<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, fine: bool
             // Start again from here, so that Shift can change in the middle of a move.
             p.grab = .Knob { index, y, at: goal }
         }
+        .Pad { index } => {
+            let c = p.controls[index]
+            for (id, to) in [(c.id, 1.0 - (y - c.y) / c.h), (c.id + 1, (x - c.x) / c.w)] {
+                let goal = std.f32.clamp(to, 0.0, 1.0)
+                if goal != b.param(id) { b.set_param(id, goal); p.edits.push(Edit { stroke: .Move, id }) }
+            }
+        }
         .Key { note } => if p.places.keys.at(x, y) is .Some(n) && n != note {
             let _ = b.send(.Hand, midi(0x90, n, p.places.keys.force(n, y)))
             let _ = b.send(.Hand, midi(0x80, note, 0))
@@ -193,6 +219,7 @@ pub fn Panel.release<F: Face>(mut p: Panel<F>, b: Board) {
     p.wake()
     match p.grab {
         .Knob { index, .. } => p.edits.push(Edit { stroke: .End, id: p.controls[index].id })
+        .Pad { index } => { let id = p.controls[index].id; for n in id..id + 2 { p.edits.push(Edit { stroke: .End, id: n }) } }
         .Key { note } => { let _ = b.send(.Hand, midi(0x80, note, 0)) }
         .Ribbon => { let _ = b.send(.Hand, midi(0xE0, 0, 64)) }
         .Wheel | .Nothing => {}
@@ -212,10 +239,7 @@ pub fn Panel.wheel<F: Face>(mut p: Panel<F>, b: Board, x: f32, y: f32, turn: f32
         let id = p.controls[i].id
         let steps = b.spec(id).steps
         let by = if steps > 0 { std.f32.copysign(1.0 / steps.to_f32(), if p.controls[i].look == .Choice { 0.0 - turn } else { turn }) } else { turn * (if fine { 0.004 } else { 0.03 }) }
-        p.edits.push(Edit { stroke: .Begin, id })
-        b.set_param(id, b.param(id) + by)
-        p.edits.push(Edit { stroke: .Move, id })
-        p.edits.push(Edit { stroke: .End, id })
+        p.put(b, id, b.param(id) + by)
     }
 }
 /// Opens the list with the sound that plays near the middle.
@@ -320,7 +344,7 @@ fn Panel.draw_controls<F: Face>(mut p: Panel<F>, b: Board, c: Canvas) -> bool {
         p.face.draw_base(mut p.base, b, p.controls)
         same = false
     }
-    let hot: Option<u64> = match p.grab { .Knob { index, .. } => .Some(index), .Nothing => p.hover, _ => .None }
+    let hot: Option<u64> = match p.grab { .Knob { index, .. } | .Pad { index } => .Some(index), .Nothing => p.hover, _ => .None }
     if hot != p.seen_hot { p.seen_hot = hot; same = false }
     for i in 0..b.count { let v = b.param(i); if v != p.seen[i] { p.seen[i] = v; same = false } }
     if same { return true }
@@ -371,7 +395,7 @@ fn Panel.draw_screen<F: Face>(mut p: Panel<F>, b: Board, dt: f32) {
     p.screen.write(if known { dots_wide(number) + 5 } else { 0 }, 1, b.name(), 1.0)
 
     let waiting = b.word(.Learn).to_u64()
-    let at: Option<u64> = match p.grab { .Knob { index: i, .. } => .Some(p.controls[i].id), .Nothing => if p.hover is .Some(i) { .Some(p.controls[i].id) } else { .None }, _ => .None }
+    let at: Option<u64> = match p.grab { .Knob { index: i, .. } | .Pad { index: i } => .Some(p.controls[i].id), .Nothing => if p.hover is .Some(i) { .Some(p.controls[i].id) } else { .None }, _ => .None }
     let drawn = if at is .Some(id) { p.face.plot(mut p.screen, b, id) } else { false }
     if !drawn { p.draw_scope(b) }
     if waiting > 0 {

@@ -1,6 +1,6 @@
 # synthin
 
-<img src="synth-80/app/icon/128.png" width="80" alt="synth-80"> <img src="juniper/app/icon/128.png" width="80" alt="juniper"> <img src="dexter/app/icon/128.png" width="80" alt="dexter"> <img src="minnow/app/icon/128.png" width="80" alt="minnow"> <img src="sibyl/app/icon/128.png" width="80" alt="sibyl"> <img src="junebug/app/icon/128.png" width="80" alt="junebug">
+<img src="synth-80/app/icon/128.png" width="80" alt="synth-80"> <img src="juniper/app/icon/128.png" width="80" alt="juniper"> <img src="dexter/app/icon/128.png" width="80" alt="dexter"> <img src="minnow/app/icon/128.png" width="80" alt="minnow"> <img src="sibyl/app/icon/128.png" width="80" alt="sibyl"> <img src="junebug/app/icon/128.png" width="80" alt="junebug"> <img src="weasel/app/icon/128.png" width="80" alt="weasel"> <img src="syrinx/app/icon/128.png" width="80" alt="syrinx"> <img src="hecate/app/icon/128.png" width="80" alt="hecate"> <img src="terrapin/app/icon/128.png" width="80" alt="terrapin">
 
 A collection of polyphonic synthesizers, each one a program and a VST3 plugin, and on the Mac also an Audio Unit:
 
@@ -10,6 +10,10 @@ A collection of polyphonic synthesizers, each one a program and a VST3 plugin, a
 - **Minnow**, after the Minimoog Model D: three oscillators, a ladder of transistors, one key at a time or eight.
 - **Sibyl**, after the Sequential Circuits Prophet-5: eight voices that are not quite alike, poly-mod, sync, and two filters.
 - **Junebug**, after the Roland Juno-106: one oscillator with a sub oscillator, sliders for everything, and the chorus.
+- **Weasel**, after the Buchla Music Easel: a folded sine, two low-pass gates that pluck, a five-step sequencer, and patch cables.
+- **Syrinx**, after the Erica Synths Syntrx II: three oscillators, and a matrix of 256 pins that connects everything to everything.
+- **Hecate**, after the Make Noise Strega: one oscillator, and a worn delay that disturbs it in return.
+- **Terrapin**, after the SOMA Terra: 32 engines, four touch sensors, and a tuning of your own for each of the twelve notes.
 
 It is written in [Blood](https://github.com/anomalyco/blood), a pre-alpha language, without any C. `workspace.blood` pins the compiler to 0.0.29, because every release can break the syntax.
 
@@ -178,6 +182,61 @@ The three levers at the bender say how far it moves the pitch and the filter, an
 
 The black plate holds what the original never had: an arpeggiator, velocity, pressure, differences between the voices, drive, echo and reverb.
 
+## Weasel
+
+### The sound
+
+- **The complex oscillator** is a sine. `TIMBRE` folds it over and over, which gives the overtones; `WAVESHAPE` mixes in a spike, a square or a triangle.
+- **The modulation oscillator** moves the other one: `BALANCED` multiplies them, `AMPLITUDE` and `FREQUENCY` are what they say. In the range `LOW` it is an LFO. It can also be heard through the second gate.
+- **The low-pass gates** have a lamp and a light cell inside. The cell wakes quickly and falls asleep slowly, and it closes the loudness and the filter together. That is the sound of a struck piece of wood.
+- **The envelope** has a time for `SUSTAIN`, not a level. In `SELF` it starts again when it ends.
+- **The pulser, the sequencer and the random voltage** run once for all keys, and each can start the others.
+
+### The panel
+
+Each of the seven jacks under the sliders takes one source: press it, and the cable goes to the next one. The short slider over it says how much comes through. At full depth, a step of the sequencer on `PITCH` moves the note by what the slider says, in semitones.
+
+## Syrinx
+
+### The sound
+
+Everything goes through the matrix. Without a pin, there is silence. The rows are the sources, and the columns are where they go; each press on a pin makes it weak, medium, strong, and takes it out. Music software can move every pin too. In your own sounds, a pin is called `pin.ROW.COLUMN`.
+
+- **Oscillator 3** goes from one swing in half a minute to 5 kHz.
+- **The filter** is a high-pass and a low-pass in a row. With much resonance it whistles, and `KEYS` on the plate lets the keys play that whistle.
+- **The trapezoid** rises, stays, falls and waits. With `OFF` at its end it waits for a key; below that it starts again by itself. `SIGNAL` is the amplifier that it opens.
+- **The delay** has an input and an output in the matrix, so it can feed back through the filter or the ring modulator.
+- **The sequencer** of 16 steps plays while a key is down, from that key on.
+
+The original has inputs for other instruments. In their rows, Syrinx has velocity, pressure and the modulation wheel.
+
+## Hecate
+
+### The sound
+
+The oscillator is silent until something activates it: the keys, a constant, the agitation, or the delay itself. What it says goes into the experiment: a delay with six heads that gets darker and noisier the longer it is, with a filter in its feedback. `INTERFERENCE` sends the result back to the oscillator.
+
+- **`TONES`** goes from a triangle over folds and a saw to a pulse with the octaves below it.
+- **`DECAY`** is how long the experiment remembers. At its end it does not forget while a key is down. Without a key it always fades.
+- **`AGITATION`** rises and falls by itself, from once in a minute to the speed of sound, or once for each key.
+- **The bridges:** each of the six square plates takes one of the five round ones. `PRESS` is how hard the fingers touch them; the modulation wheel and pressure add to it.
+
+What drones on the original drones here with `HOLD`. `ALL OFF` ends it within twenty seconds.
+
+## Terrapin
+
+### The sound
+
+`ENGINE` chooses one of 32 instruments: eight for chords, eight experiments, eight basses and eight solo voices. Each gives its own jobs to the four brass sensors `A` to `D`, to `SEA` and `SUN`, and to the six lamps of the triangle. The panel prints these jobs beside them, and the glass says more when the mouse is there.
+
+- **The sensors** stay where you put them. `TOUCH TO` adds pressure and the modulation wheel to one of them, and `SENSORS` is how slowly it falls back.
+- **The twelve domes** tune the notes from C to B by up to a semitone. `TUNING` has eight scales to start from, such as just intonation, slendro and seven equal steps.
+- **The ball** is the motion sensor of the original: to the side it bends the pitch, and upward it moves the echo. `SWAY` moves it like a restless hand.
+- **`LOW RATE`** halves the clock: an octave lower, slower and darker.
+- Some experiments split the keyboard at C3 and C4 into three instruments.
+
+The original makes some sounds with its microphone and by feeding its effects back. Terrapin uses the movement of the ball and a short copy of its own sound for these.
+
 ## Your own sounds
 
 They are text files, in a folder for each synth:
@@ -205,6 +264,18 @@ Poly and channel pressure, pitch bend, pedal (64), expression (11) and wheel (1)
 | 94 | Detune | | | | | |
 | 65, 75 | | | | Glide on and off, decay | | 65: Glide on and off |
 
+| Number | Weasel | Syrinx | Hecate | Terrapin |
+|---|---|---|---|---|
+| 5, 7 | Portamento, volume | The same | The same | The same |
+| 71, 74 | Timbre, level 1 | Resonance, low-pass | Decay, filter | Sea, sun |
+| 72, 73 | Decay, attack | Decay, attack | Release, attack | Release, attack |
+| 75, 76 | Pulser, modulation oscillator | High-pass, random speed | Tones, agitation | 76: release of the sensors |
+| 77, 78, 79 | | Delay feedback and time, sequencer | 77, 78: time, absorb | |
+| 91, 93 | Reverb, echo | 91: reverb | Reverb, blend | 91: effect |
+| 16 to 19 | | | | Sensors A to D |
+| 65 | | | Glide on and off | |
+| 102, 103, 106, 107 | | | | Sway, sensitivity, effect time, drive |
+
 ## Push 2
 
 A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it works while the editor is open. The first synth that finds the Push has it. When that one ends, the next one takes over within a second.
@@ -214,7 +285,7 @@ A program finds a Push 2 by itself. In a plugin, press `PUSH 2` on the panel; it
 | Pads | Play in a scale, each with its own pressure |
 | Buttons over the screen | The eight pages of controls |
 | Eight encoders | The controls on the screen. Hold Shift for fine steps |
-| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off. Minnow, Sibyl and Junebug use only the last four |
+| Buttons under the screen | Voice I, voice II (upper and lower on Juniper), link both, scale, root, preset back and on. On the first three pages of Dexter: the six operators; with Shift, on and off. The synths with one voice use only the last four |
 | Octave, Scale, arrows | Octave, next scale, presets |
 | Tempo, swing and master encoders | Preset, brilliance, volume |
 | Touch strip, pedal | Pitch bend, sustain |
@@ -229,7 +300,7 @@ On Linux, if the display says `PUSH: NO USB`, the pads work but USB access is mi
 - `shared/io`: MIDI and USB for each system: `alsa.blood`, `core.blood` (macOS) and `mm.blood` (Windows).
 - `shared/app`: the program, on SDL3.
 - `shared/plugin`: the plugin. `com.blood` builds the tables of functions that C++ hosts expect, and `au.blood` makes an Audio Unit of the same object; `x11.blood`, `cocoa.blood` and `win32.blood` are its windows.
-- `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/` and `junebug/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `plugin/` only connect it to the shared parts.
+- `synth-80/`, `juniper/`, `dexter/`, `minnow/`, `sibyl/`, `junebug/`, `weasel/`, `syrinx/`, `hecate/` and `terrapin/`: what makes each synth itself. In `core/`, `params.blood` lists its controls, `voice.blood` computes eight keys side by side in one vector, `sound.blood` joins that to the engine, `factory.blood` has its sounds, and `panel.blood` and `panel_view.blood` its panel. `app/` and `plugin/` only connect it to the shared parts.
 - `packaging/`: the scripts of the two installers, their pictures, and the licenses of the parts by others.
 - `tools/icons.py`: writes the icon files in `<synth>/app/icon/` from the drawings in `<synth>/core/icon.blood`. Only needed to change an icon: build, run it, and build again.
 - `tools/letters.py`: writes the outlines of the lettering into `shared/kit/letters.blood`. Only needed to change the typeface.

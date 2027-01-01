@@ -1,0 +1,558 @@
+/// How weasel looks: cream metal with thin grey lines and small bold lettering, bat switches, sliders with
+/// coloured caps, banana jacks and cables, a strip of blue and copper, and walnut at the ends.
+namespace weasel
+
+priv const INK: u32 = 0x33363D
+priv const DIM: u32 = 0x85868A
+priv const LINE: u32 = 0x9C9B93
+priv const BLUE: u32 = 0x2B5FA5
+priv const COPPER: u32 = 0xB8703A
+priv const BRIGHT_COPPER: u32 = 0xE9AE78
+
+fn label(size: f32) -> kit.Type { kit.Type { size, ink: INK, align: .Middle, bold: true, track: 0.07 } }
+fn note(size: f32, ink: u32) -> kit.Type { kit.Type { size, ink, align: .Left, bold: true, track: 0.05 } }
+fn shade(ink: u32, by: f32) -> u32 { kit.between(ink, 0x000000, by) }
+fn tint(ink: u32, by: f32) -> u32 { kit.between(ink, 0xFFFFFF, by) }
+
+/// The sections: where each ends, and its title.
+priv const SECTIONS: [(f32, f32, str); 8] = [
+    (40.0, 352.0, "SEQUENTIAL VOLTAGE"), (356.0, 458.0, "RANDOM VOLTAGE"), (462.0, 636.0, "ENVELOPE GENERATOR"), (640.0, 764.0, "PULSER")
+    (768.0, 1016.0, "MODULATION OSCILLATOR"), (1020.0, 1278.0, "COMPLEX OSCILLATOR"), (1282.0, 1466.0, "DUAL LOW PASS GATE"), (1470.0, 1568.0, "OUTPUT"),
+]
+/// The titles above the switches.
+fn toggle_title(id: u64) -> str {
+    match id {
+        STAGES => "STAGES"
+        SEQ_TRIGGER | RANDOM_TRIGGER | ENV_TRIGGER | PULSE_TRIGGER => "TRIGGER"
+        QUANTIZE => "QUANTIZE"
+        ENV_MODE | PULSE_MODE => "MODE"
+        M_RANGE => "RANGE"
+        M_KEYS | C_KEYS => "KEYBOARD"
+        M_WAVE => "WAVE"
+        M_KIND => "MODULATION"
+        SHAPE => "SECOND WAVE"
+        GATE_1 => "GATE 1"
+        GATE_2 => "GATE 2"
+        SOURCE_2 => "GATE 2 SOURCE"
+        ASSIGN => "VOICES"
+        HOLD => "HOLD"
+        ARP_MODE => "MODE"
+        ARP_RANGE => "OCTAVES"
+        _ => ""
+    }
+}
+/// The lines of the sliders with their numbers: the place from 0 to 1 and the text.
+priv const TIMES: [(f32, str); 6] = [(0.0, ".002"), (0.2965, ".025"), (0.5407, ".2"), (0.7297, "1"), (0.8763, "3.5"), (1.0, "10")]
+priv const TENS: [(f32, str); 6] = [(0.0, "0"), (0.2, "2"), (0.4, "4"), (0.6, "6"), (0.8, "8"), (1.0, "10")]
+priv const LOW_HZ: [(f32, str); 6] = [(0.0, ".4"), (0.2076, "1.0"), (0.3863, "2.2"), (0.5724, "5.0"), (0.7697, "12"), (1.0, "33")]
+priv const HIGH_HZ: [(f32, str); 6] = [(0.0, "33"), (0.2175, "88"), (0.3996, "200"), (0.5743, "440"), (0.7564, "1000"), (1.0, "3000")]
+priv const OCTAVES: [(f32, str); 5] = [(0.0, "-24"), (0.25, "-12"), (0.5, "0"), (0.75, "+12"), (1.0, "+24")]
+priv const SEMITONES: [(f32, str); 3] = [(0.0, "0"), (0.5, "12"), (1.0, "24")]
+
+/// Whether a switch is on the blue strip.
+fn on_strip(id: u64) -> bool { id == ASSIGN || id == HOLD || id == ARP_MODE || id == ARP_RANGE }
+/// The colour of a cap, and of a lever.
+fn cap_ink(id: u64) -> u32 { for s in SLIDERS { if s.id == id { return s.ink } }; 0x808080 }
+
+/// A cap of plastic in a colour, with a white line across it.
+fn draw_cap(mut c: kit.Canvas, x: f32, y: f32, half: f32, ink: u32, line: u32, hot: bool) {
+    let p = kit.Plate { x: x - half, y: y - 7.0, w: half * 2.0, h: 14.0, r: 2.6 }
+    c.shadow(kit.Plate { y: p.y + 4.0, ..p }, 5.0, 0.55)
+    c.plate(kit.Plate { x: p.x - 0.6, y: p.y - 0.6, w: p.w + 1.2, h: p.h + 1.2, r: 3.0 }, 0x111113, 0x050506, 1.0)
+    c.plate(p, tint(ink, if hot { 0.55 } else { 0.32 }), shade(ink, 0.38), 1.0)
+    c.plate(kit.Plate { x: p.x + 1.4, y: p.y + 1.2, w: p.w - 2.8, h: 3.6, r: 1.4 }, 0xFFFFFF, 0xFFFFFF, 0.26)
+    c.rect(p.x + 0.8, y - 0.9, p.w - 1.6, 1.8, line, 0.96)
+    c.rect(p.x + 0.8, y + 0.9, p.w - 1.6, 1.0, 0x000000, 0.22)
+}
+/// The slot of a slider.
+fn slot(mut c: kit.Canvas, x: f32, y: f32, long: f32) {
+    c.plate(kit.Plate { x: x - 3.0, y: y - 6.0, w: 6.0, h: long + 12.0, r: 2.0 }, 0x1A1A1C, 0x060607, 1.0)
+    c.rect(x - 0.5, y - 3.0, 1.0, long + 6.0, 0x000000, 0.7)
+    c.rect(x - 3.4, y + long + 6.0, 6.8, 0.8, 0xFFFFFF, 0.35)
+}
+/// A banana jack: nickel ring, a dark well, and a collar in colour.
+fn jack(mut c: kit.Canvas, x: f32, y: f32, collar: u32) {
+    c.shadow(kit.Plate { x: x - 10.0, y: y - 8.0, w: 20.0, h: 20.0, r: 10.0 }, 4.0, 0.5)
+    c.plate(kit.Plate { x: x - 10.4, y: y - 10.4, w: 20.8, h: 20.8, r: 10.4 }, 0xF4F4F2, 0x8E8E92, 1.0)
+    c.plate(kit.Plate { x: x - 9.0, y: y - 9.0, w: 18.0, h: 18.0, r: 9.0 }, 0x8A8A8E, 0xE6E6E8, 1.0)
+    c.arc(x, y, 7.6, 1.9, 0.0, 1.0, collar, 1.0)
+    c.disc(x, y, 5.6, 0x16161A, 1.0)
+    c.disc(x, y, 3.6, 0x000000, 1.0)
+    c.arc(x, y, 4.6, 0.8, 0.5, 0.9, 0xFFFFFF, 0.35)
+}
+/// The plug of a cable, seen from the front.
+fn plug(mut c: kit.Canvas, x: f32, y: f32, ink: u32, hot: bool) {
+    c.shadow(kit.Plate { x: x - 9.0, y: y - 6.0, w: 18.0, h: 18.0, r: 9.0 }, 4.0, 0.6)
+    c.disc(x, y, 9.6, 0x0A0A0B, 1.0)
+    c.plate(kit.Plate { x: x - 8.6, y: y - 8.6, w: 17.2, h: 17.2, r: 8.6 }, tint(ink, if hot { 0.6 } else { 0.4 }), shade(ink, 0.35), 1.0)
+    c.disc(x, y, 5.2, shade(ink, 0.5), 1.0)
+    c.plate(kit.Plate { x: x - 4.6, y: y - 4.6, w: 9.2, h: 9.2, r: 4.6 }, 0xF2F2F4, 0x8C8C92, 1.0)
+    c.disc(x, y, 1.7, 0x202024, 1.0)
+    c.arc(x, y, 7.0, 1.4, 0.55, 0.92, 0xFFFFFF, 0.5)
+}
+/// A bat handle: a nut in a collar, and a lever of steel that leans toward `tip`.
+fn draw_bat(mut c: kit.Canvas, x: f32, y: f32, tip: f32, hot: bool) {
+    c.shadow(kit.Plate { x: x - 8.0, y: y - 6.0, w: 16.0, h: 16.0, r: 8.0 }, 3.5, 0.5)
+    c.plate(kit.Plate { x: x - 9.4, y: y - 9.4, w: 18.8, h: 18.8, r: 9.4 }, 0xF2F2F0, 0x86868A, 1.0)
+    c.plate(kit.Plate { x: x - 7.8, y: y - 7.8, w: 15.6, h: 15.6, r: 7.8 }, 0x8E8E92, 0xDCDCDE, 1.0)
+    c.disc(x, y, 5.6, 0x121214, 1.0)
+    let reach = tip - y
+    if reach.abs() < 1.0 {
+        // Straight at the viewer: only the round end shows.
+        c.disc(x, y, 4.6, 0x4E5056, 1.0)
+        c.plate(kit.Plate { x: x - 3.8, y: y - 3.8, w: 7.6, h: 7.6, r: 3.8 }, tint(0xB4B7BC, if hot { 0.4 } else { 0.0 }), 0x6A6D73, 1.0)
+        c.disc(x - 1.1, y - 1.3, 1.3, 0xFFFFFF, 0.85)
+        return
+    }
+    c.line(x + 1.6, y + 1.6, x + 1.6, tip + 2.4, 4.6, 0x000000, 0.32)
+    for i in 0..6u64 {
+        let (t0, t1) = (i.to_f32() / 6.0, (i.to_f32() + 1.0) / 6.0)
+        c.line(x, y + reach * t0, x, y + reach * t1, 5.2 - 1.8 * t1, if hot { 0xC8CBD0 } else { 0xA4A8AE }, 1.0)
+    }
+    c.line(x - 1.0, y + reach * 0.1, x - 1.0, y + reach * 0.85, 1.1, 0xFFFFFF, 0.8)
+    c.line(x + 1.2, y + reach * 0.1, x + 1.2, y + reach * 0.85, 1.0, 0x50535A, 0.6)
+    c.disc(x, tip, 3.3, 0x60636A, 1.0)
+    c.disc(x, tip, 2.7, if hot { 0xF4F5F7 } else { 0xD6D8DC }, 1.0)
+    c.disc(x - 0.8, tip - 0.9, 1.0, 0xFFFFFF, 0.9)
+}
+
+/// Points along a bend from `a` to `d`, pulled by `b` and `c`.
+fn bend(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = Vec.with_capacity(25)
+    for i in 0..25u64 {
+        let t = i.to_f32() / 24.0
+        let u = 1.0 - t
+        let (p, q, r, s) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        out.push((a.0 * p + b.0 * q + c.0 * r + d.0 * s, a.1 * p + b.1 * q + c.1 * r + d.1 * s))
+    }
+    out
+}
+/// The shape of something that follows `line`, `half` wide on each side of it, moved to one side by `aside` of
+/// its width, and only from `from` to `to` of its length.
+fn limb(line: [(f32, f32)], half: [f32], aside: f32, from: u64, to: u64, x: f32, y: f32, k: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = Vec.with_capacity(60)
+    for side in 0..2u64 {
+        for n in from..to + 1 {
+            let i = if side == 0 { n } else { from + to - n }
+            let (p, q) = (line[std.num.max(i, 1) - 1], line[std.num.min(i + 1, 24)])
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+            let len = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+            let (nx, ny) = (dy / len, 0.0 - dx / len)
+            let w = half[i] * (if side == 0 { 1.0 } else { -1.0 }) * (if aside == 0.0 { 1.0 } else { 0.45 }) + half[i] * aside
+            out.push((x + (line[i].0 + nx * w) * k, y + (line[i].1 + ny * w) * k))
+        }
+    }
+    out
+}
+/// The widths along a bend: a bell that goes from `head` up to `mid` and down to `tail`.
+fn widths(head: f32, mid: f32, tail: f32, peak: f32) -> [f32; 25] {
+    let out: [f32; 25] = [0.0; 25]
+    for i in 0..25u64 {
+        let t = i.to_f32() / 24.0
+        let up = std.f32.clamp(t / peak, 0.0, 1.0)
+        let down = std.f32.clamp((t - peak) / (1.0 - peak), 0.0, 1.0)
+        out[i] = if t < peak { head + (mid - head) * up * (2.0 - up) } else { mid + (tail - mid) * down * down * (3.0 - 2.0 * down) }
+    }
+    out
+}
+/// The weasel on its hind legs, as drawn in local points from the top left: a bushy tail with a dark tip on the
+/// ground, an arched back, bent legs with paws, a raised neck and a pricked ear. (x, y) is its origin, k its size.
+fn pin(x: f32, y: f32, k: f32, p: (f32, f32)) -> (f32, f32) { (x + p.0 * k, y + p.1 * k) }
+fn paint_weasel(mut c: kit.Canvas, x: f32, y: f32, k: f32) {
+    let body = bend((132.0, 84.0), (170.0, 86.0), (140.0, 36.0), (181.0, 20.0))
+    let tail = bend((138.0, 80.0), (104.0, 106.0), (40.0, 102.0), (-34.0, 58.0))
+    let flesh = widths(13.0, 14.0, 8.0, 0.35)
+    let fur = widths(9.0, 14.0, 1.5, 0.78)
+    // The far legs, darker, then the near ones.
+    for (p, q, r, w, paw, near) in [((144.0f32, 76.0f32), (156.0f32, 92.0f32), (142.0f32, 101.0f32), 11.0f32, (136.0f32, 103.0f32), false), ((170.0, 38.0), (180.0, 54.0), (192.0, 46.0), 6.0, (190.0, 44.0), false), ((134.0, 74.0), (148.0, 91.0), (130.0, 101.0), 13.0, (122.0, 103.0), true), ((164.0, 34.0), (172.0, 54.0), (184.0, 50.0), 7.0, (183.0, 49.0), true)] {
+        let ink = if near { 0xA8682F } else { 0x6C3B19 }
+        let (pp, qq, rr) = (pin(x, y, k, p), pin(x, y, k, q), pin(x, y, k, r))
+        c.line(pp.0, pp.1, qq.0, qq.1, w * k, ink, 1.0)
+        c.line(qq.0, qq.1, rr.0, rr.1, w * 0.62 * k, ink, 1.0)
+        let pw = pin(x, y, k, paw)
+        if paw.1 > 100.0 { c.plate(kit.Plate { x: pw.0 - 1.0 * k, y: pw.1 - 4.0 * k, w: 24.0 * k, h: 7.0 * k, r: 3.5 * k }, if near { 0x4A2C18 } else { 0x2B1A10 }, 0x1A100A, 1.0) }
+        else { c.disc(pw.0, pw.1, 4.2 * k, if near { 0x4A2C18 } else { 0x2B1A10 }, 1.0) }
+    }
+    c.shape(limb(tail, fur, 0.0, 0, 24, x, y, k), 0xC98243, 0x7C4720, 1.0)
+    c.shape(limb(tail, fur, 0.0, 17, 24, x, y, k), 0x3A2416, 0x140C08, 1.0)
+    c.shape(limb(body, flesh, 0.0, 0, 24, x, y, k), 0xCB8845, 0x7C4720, 1.0)
+    // The pale chest and throat on the side that faces front.
+    c.shape(limb(body, flesh, -0.55, 3, 24, x, y, k), 0xFFF3D8, 0xE0CBA0, 1.0)
+    // The head, raised: skull, snout with a pale chin, ear, nose and eye.
+    let h = pin(x, y, k, (192.0, 9.0))
+    c.plate(kit.Plate { x: h.0 - 13.0 * k, y: h.1 - 12.0 * k, w: 26.0 * k, h: 26.0 * k, r: 13.0 * k }, 0xC27B3C, 0x8A4F24, 1.0)
+    c.shape([pin(x, y, k, (196.0, -1.0)), pin(x, y, k, (223.0, 7.0)), pin(x, y, k, (223.0, 13.0)), pin(x, y, k, (198.0, 21.0))], 0xC98243, 0x9A5A2A, 1.0)
+    c.shape([pin(x, y, k, (197.0, 13.0)), pin(x, y, k, (221.0, 12.0)), pin(x, y, k, (217.0, 18.0)), pin(x, y, k, (198.0, 23.0))], 0xFFF3D8, 0xE0CBA0, 1.0)
+    c.disc(h.0 + 31.0 * k, h.1 + 2.5 * k, 3.6 * k, 0x1A1210, 1.0)
+    c.disc(h.0 - 6.0 * k, h.1 - 11.0 * k, 6.4 * k, 0x7C4720, 1.0)
+    c.disc(h.0 - 6.0 * k, h.1 - 10.0 * k, 3.6 * k, 0xE9B98C, 1.0)
+    c.disc(h.0 + 9.0 * k, h.1 - 3.0 * k, 2.8 * k, 0x140C08, 1.0)
+    c.disc(h.0 + 9.8 * k, h.1 - 4.0 * k, 1.0 * k, 0xFFFFFF, 1.0)
+}
+/// The weasel with soft edges. The shapes have hard ones, so it is drawn four times as large, once on black and
+/// once on white: what differs says how much of each pixel it covers.
+fn draw_weasel(mut c: kit.Canvas, x: f32, y: f32, k: f32) {
+    c.shadow(kit.Plate { x: x + 10.0 * k, y: y + 103.0 * k, w: 160.0 * k, h: 6.0 * k, r: 3.0 * k }, 7.0 * k, 0.5)
+    let (left, top) = (x - 60.0 * k, y - 16.0 * k)
+    let (px0, py0) = (std.f32.floor(left * c.scale), std.f32.floor(top * c.scale))
+    let (w, h) = (std.f32.ceil(300.0 * k * c.scale).to_u64() + 2, std.f32.ceil(130.0 * k * c.scale).to_u64() + 2)
+    let on_white = kit.Canvas.new(w * 4, h * 4, c.scale * 4.0)
+    let (ox, oy) = (px0 / c.scale, py0 / c.scale)
+    let on_black = kit.Canvas.new(w * 4, h * 4, c.scale * 4.0)
+    on_black.fill(0x000000)
+    paint_weasel(mut on_black, x - ox, y - oy, k)
+    on_white.fill(0xFFFFFF)
+    paint_weasel(mut on_white, x - ox, y - oy, k)
+    for j in 0..h {
+        for i in 0..w {
+            let (tx, ty) = (px0.to_u64() + i, py0.to_u64() + j)
+            if tx >= c.w || ty >= c.h { continue }
+            let sum: [u32; 6] = [0; 6]
+            for n in 0..4u64 { for m in 0..4u64 {
+                let (a, d) = (on_black.px[(j * 4 + n) * w * 4 + i * 4 + m], on_white.px[(j * 4 + n) * w * 4 + i * 4 + m])
+                sum[0] += (a >> 16) & 255
+                sum[1] += (a >> 8) & 255
+                sum[2] += a & 255
+                sum[3] += (d >> 8) & 255
+            } }
+            // Each sum is of sixteen samples. Black where white shows through: that much is not covered.
+            let cover = 1.0 - (sum[3].to_f32() - sum[1].to_f32()) / 4080.0
+            if cover < 0.004 { continue }
+            let at = ty * c.w + tx
+            let under = c.px[at]
+            let mixed: u32 = 0
+            for s in 0..3u64 {
+                let ink = std.f32.clamp(sum[s].to_f32() / 16.0 / cover, 0.0, 255.0)
+                let old = ((under >> (16 - s.to_u32() * 8)) & 255).to_f32()
+                mixed |= ((old + (ink - old) * std.f32.min(cover, 1.0)).to_u32()) << (16 - s.to_u32() * 8)
+            }
+            c.px[at] = mixed
+        }
+    }
+}
+
+/// A flat button in a frame.
+fn draw_button(mut c: kit.Canvas, s: kit.Spot, ink: u32) {
+    c.shadow(kit.Plate { x: s.x, y: s.y + 1.0, w: s.w, h: s.h, r: 2.0 }, 3.0, 0.4)
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 2.0 }, 0x2A2B30, 0x141417, 1.0)
+    c.plate(kit.Plate { x: s.x + 1.5, y: s.y + 1.5, w: s.w - 3.0, h: s.h - 3.0, r: 1.4 }, tint(ink, 0.22), shade(ink, 0.18), 1.0)
+    c.rect(s.x + 2.6, s.y + s.h - 5.2, s.w - 5.2, 2.6, 0x000000, 0.14)
+}
+/// The title of a section: centred between two lines.
+fn section(mut c: kit.Canvas, from: f32, to: f32, title: str) {
+    c.rect(from, 129.0, to - from, 1.2, LINE, 0.9)
+    c.rect(from, 148.0, to - from, 1.2, LINE, 0.9)
+    c.print((from + to) * 0.5, TITLE_Y, title, label(8.4))
+    c.rect(to + 2.0, 131.0, 1.2, 355.0, LINE, 0.7)
+}
+fn rules(mut c: kit.Canvas, from: f32, to: f32, ticks: [(f32, str)]) { for t in ticks { c.rect(from, SLOT_Y + THROW * (1.0 - t.0) - 0.4, to - from, 0.9, 0x6E6F72, 0.8) } }
+fn numbers(mut c: kit.Canvas, x: f32, right: bool, ticks: [(f32, str)]) {
+    for t in ticks { c.print(x, SLOT_Y + THROW * (1.0 - t.0) + 2.6, t.1, kit.Type { align: if right { .Right } else { .Left }, ..note(6.8, 0x55575B) }) }
+}
+/// A knob's ring of marks, with numbers when it is large enough.
+fn dial_marks(mut c: kit.Canvas, x: f32, y: f32, r: f32, ink: u32, count: u64) {
+    for i in 0..11u64 {
+        let (s, o) = kit.aim(i.to_f32() / 10.0)
+        let long = i % 2 == 0
+        c.line(x + s * (r + 3.5), y - o * (r + 3.5), x + s * (r + if long { 7.5 } else { 6.0 }), y - o * (r + if long { 7.5 } else { 6.0 }), 0.9, ink, 0.9)
+        if count > 0 && i % 2 == 0 { c.print(x + s * (r + 13.0), y - o * (r + 13.0) + 2.4, "${i}", kit.Type { align: .Middle, ..note(6.4, ink) }) }
+    }
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    c.fill(0x1A1714)
+    // The panel: cream metal, brushed.
+    c.plate(kit.Plate { x: 24.0, y: 0.0, w: 1552.0, h: 540.0, r: 0.0 }, 0xF3EFE2, 0xE2DDC9, 1.0)
+    let grain: u32 = 17
+    for i in 0..270u64 {
+        grain = kit.random(grain)
+        c.rect(24.0, i.to_f32() * 2.0, 1552.0, 1.0, if grain >> 31 == 0 { 0xFFFFFF } else { 0x6B6650 }, 0.03 + (grain >> 24).to_f32() / 256.0 * 0.05)
+    }
+    c.sheen(640.0, 70.0, 700.0, 150.0, 0xFFFFFF, 0.5)
+    c.fade(24.0, 520.0, 1552.0, 20.0, 0x000000, 0.0, 0.16)
+    for (x, y) in [(38.0f32, 14.0f32), (1562.0, 14.0), (38.0, 526.0), (1562.0, 526.0)] {
+        c.disc(x, y, 5.2, 0x7A7A74, 1.0)
+        c.disc(x, y, 4.4, 0xD2D1C8, 1.0)
+        c.line(x - 2.6, y - 1.6, x + 2.6, y + 1.6, 1.1, 0x55554F, 1.0)
+        c.line(x - 1.6, y + 2.6, x + 1.6, y - 2.6, 1.1, 0x55554F, 1.0)
+    }
+
+    // Walnut at both ends.
+    for x in [0.0f32, 1576.0] {
+        c.wood(x, 0.0, 24.0, 800.0, if x == 0.0 { 5 } else { 9 }, 0.0)
+        c.fade(x, 0.0, 24.0, 800.0, 0x000000, 0.1, 0.5)
+        c.fade(x, 0.0, 24.0, 90.0, 0xFFFFFF, 0.12, 0.0)
+        c.rect(if x == 0.0 { 23.0 } else { 1576.0 }, 0.0, 1.0, 800.0, 0x000000, 0.6)
+        c.rect(if x == 0.0 { 22.0 } else { 1577.0 }, 0.0, 1.0, 800.0, 0xFFFFFF, 0.14)
+    }
+    c.fade(24.0, 0.0, 10.0, 540.0, 0x000000, 0.22, 0.0)
+    c.fade(1566.0, 0.0, 10.0, 540.0, 0x000000, 0.0, 0.22)
+
+    // The header.
+    c.print(44.0, 78.0, "WEASEL", kit.Type { size: 56.0, ink: 0x2A2C31, bold: true, track: 0.06 })
+    c.rect(46.0, 88.0, 284.0, 4.0, COPPER, 1.0)
+    c.rect(46.0, 92.0, 284.0, 1.0, 0x000000, 0.2)
+    c.print(46.0, 110.0, "PLUCKED PATCH SYNTHESIZER", note(8.6, 0x54565C))
+    let g = PLACES.glass
+    c.plate(kit.Plate { x: g.x - 6.0, y: g.y - 6.0, w: g.w + 12.0, h: g.h + 12.0, r: 4.0 }, 0x1A1A1E, 0x6E6D74, 1.0)
+    c.plate(kit.Plate { x: g.x, y: g.y, w: g.w, h: g.h, r: 2.5 }, 0x07101A, 0x0B1724, 1.0)
+    for (s, word, ink) in [(PREVIOUS, "PREV", 0xEDE9DCu32), (NEXT, "NEXT", 0xEDE9DC), (PLACES.memory, "MEMORY", 0xEDE9DC), (PLACES.store, "WRITE", COPPER), (PLACES.push, "PUSH 2", BLUE), (PLACES.off, "ALL OFF", COPPER)] {
+        draw_button(mut c, s, ink)
+        c.print(s.x + s.w * 0.5, s.y - 6.0, word, label(6.8))
+    }
+    draw_weasel(mut c, 1304.0, 16.0, 1.0)
+
+    // Sections with their lines.
+    for s in SECTIONS { section(mut c, s.0, s.1, s.2) }
+    c.print(164.0, 226.0, "PULSE SEQUENCE", label(6.8))
+    c.print(60.0, 190.0, "OFF", kit.Type { align: .Right, ..note(6.6, 0x55575B) })
+    c.print(60.0, 203.0, "ON", kit.Type { align: .Right, ..note(6.6, 0x55575B) })
+    for t in TOGGLES {
+        if on_strip(t.id) || (t.id >= PULSE_1 && t.id < PULSE_1 + 5) { continue }
+        c.print(t.x - 8.0, t.y - 6.0, toggle_title(t.id), note(6.4, DIM))
+    }
+
+    // Sliders: slots, names, and the lines with numbers on the side where there is room.
+    for i in 0..25u64 {
+        let p = i.to_f32() / 24.0
+        let y = SLOT_Y + THROW * (1.0 - p)
+        c.rect(64.0, y - 0.4, if i % 12 == 0 { 200.0 } else if i % 6 == 0 { 9.0 } else { 5.0 }, 0.9, 0x6E6F72, if i % 12 == 0 { 0.8 } else { 0.55 })
+    }
+    numbers(mut c, 60.0, true, SEMITONES)
+    rules(mut c, 490.0, 614.0, TIMES)
+    numbers(mut c, 486.0, true, TIMES)
+    rules(mut c, 706.0, 742.0, TIMES)
+    numbers(mut c, 702.0, true, TIMES)
+    rules(mut c, 806.0, 846.0, LOW_HZ)
+    numbers(mut c, 802.0, true, LOW_HZ)
+    numbers(mut c, 850.0, false, HIGH_HZ)
+    c.print(802.0, SLOT_Y - 12.0, "LOW", kit.Type { align: .Right, ..note(6.6, BLUE) })
+    c.print(850.0, SLOT_Y - 12.0, "HIGH", note(6.6, COPPER))
+    rules(mut c, 912.0, 948.0, TENS)
+    numbers(mut c, 956.0, false, TENS)
+    rules(mut c, 1054.0, 1094.0, OCTAVES)
+    numbers(mut c, 1050.0, true, OCTAVES)
+    rules(mut c, 1172.0, 1208.0, TENS)
+    numbers(mut c, 1216.0, false, TENS)
+    rules(mut c, 1320.0, 1358.0, TENS)
+    numbers(mut c, 1316.0, true, TENS)
+    rules(mut c, 1402.0, 1438.0, TENS)
+    numbers(mut c, 1446.0, false, TENS)
+    for s in SLIDERS { slot(mut c, s.x, SLOT_Y, THROW) }
+    for (id, word) in [(ATTACK, "ATTACK"), (SUSTAIN, "SUSTAIN"), (DECAY, "DECAY"), (PERIOD, "PERIOD"), (M_FREQ, "FREQUENCY"), (M_DEPTH, "MODULATION"), (C_PITCH, "PITCH"), (TIMBRE, "TIMBRE"), (LEVEL_1, "LEVEL 1"), (LEVEL_2, "LEVEL 2")] {
+        for s in SLIDERS { if s.id == id { c.print(s.x, NAME_Y, word, label(7.4)) } }
+    }
+    for i in 0..5u64 { c.print(84.0 + i.to_f32() * 40.0, NAME_Y, "${i + 1}", label(7.6)) }
+    c.print(164.0, 420.0, "SEQUENCE LEVELS IN SEMITONES", label(6.6))
+
+    // The jacks: sources on the left, and the ends of the cables under the sliders.
+    c.print(184.0, 444.0, "PATCH SOURCES", label(6.6))
+    c.rect(48.0, 441.0, 86.0, 1.0, LINE, 0.9)
+    c.rect(234.0, 441.0, 86.0, 1.0, LINE, 0.9)
+    for i in 0..7u64 {
+        jack(mut c, SOURCE_X[i], JACK_Y, CABLE_INK[i + 1])
+        c.print(SOURCE_X[i], JACK_Y - 14.0, ["ENV", "PULSER", "SEQ", "RANDOM", "MOD", "PRESS", "VEL"][i], label(6.6))
+    }
+    for col in COLUMNS {
+        jack(mut c, col.1, JACK_Y, cap_ink(slider_of(col.0)))
+        slot(mut c, col.1, LEVER_SLOT, LEVER_THROW)
+        c.print(col.1, LEVER_Y + 7.0, "DEPTH", kit.Type { align: .Middle, ..note(5.6, DIM) })
+    }
+
+    // The round controls: the marks of the knobs, and what they are for.
+    for d in DIALS {
+        let small = d.r < 15.0
+        dial_marks(mut c, d.x, d.y, d.r, 0x4A4C51, if small || d.id == PORTAMENTO || d.id == ARP_RATE { 0 } else { 1 })
+    }
+    for (id, word) in [(WAVESHAPE, "WAVESHAPE"), (C_FINE, "FINE"), (M_FINE, "FINE"), (A_MIX, "CHANNEL A"), (B_MIX, "CHANNEL B"), (REVERB_MIX, "REVERB"), (VOLUME, "MASTER VOLUME")] {
+        for d in DIALS { if d.id == id { c.print(d.x, d.y + d.r + (if d.r < 15.0 { 20.0 } else { 15.0 }), word, label(if id == VOLUME { 7.4 } else { 7.0 })) } }
+    }
+
+    strip(mut c, b, controls)
+    let _ = kit.draw_annex(mut c, b, controls, groups(), SMALL)
+    left_block(mut c)
+    PLACES.keys.draw(mut c)
+}
+fn slider_of(to: u64) -> u64 { match to { TO_PERIOD => PERIOD, TO_FREQ => M_FREQ, TO_MODULATION => M_DEPTH, TO_PITCH => C_PITCH, TO_TIMBRE => TIMBRE, TO_LEVEL_1 => LEVEL_1, _ => LEVEL_2 } }
+
+/// The head of the weasel in profile, facing right: skull, ear, a pointed snout with a pale chin, and a black nose
+/// and eye. (x, y) is the middle of the skull, `k` the size.
+fn head(mut c: kit.Canvas, x: f32, y: f32, k: f32) {
+    // The neck, with a pale throat.
+    c.plate(kit.Plate { x: x - 96.0 * k, y: y - 6.0 * k, w: 126.0 * k, h: 86.0 * k, r: 43.0 * k }, 0xB8743A, 0x7E4720, 1.0)
+    c.plate(kit.Plate { x: x - 40.0 * k, y: y + 24.0 * k, w: 80.0 * k, h: 56.0 * k, r: 28.0 * k }, 0xFFF3D8, 0xE0CBA0, 1.0)
+    c.shadow(kit.Plate { x: x - 54.0 * k, y: y - 44.0 * k, w: 108.0 * k, h: 92.0 * k, r: 46.0 * k }, 9.0 * k, 0.45)
+    c.disc(x - 2.0 * k, y - 54.0 * k, 22.0 * k, 0x5E3414, 1.0)
+    c.disc(x, y - 52.0 * k, 12.5 * k, 0xE9B98C, 1.0)
+    c.plate(kit.Plate { x: x - 56.0 * k, y: y - 46.0 * k, w: 104.0 * k, h: 94.0 * k, r: 47.0 * k }, 0xD08A47, 0x8A4F24, 1.0)
+    c.shape([(x + 14.0 * k, y - 34.0 * k), (x + 100.0 * k, y + 6.0 * k), (x + 104.0 * k, y + 20.0 * k), (x + 30.0 * k, y + 44.0 * k)], 0xD08A47, 0x9A5A2A, 1.0)
+    c.shape([(x + 16.0 * k, y + 12.0 * k), (x + 102.0 * k, y + 14.0 * k), (x + 96.0 * k, y + 28.0 * k), (x + 30.0 * k, y + 48.0 * k)], 0xFFF6E0, 0xE4D2AA, 1.0)
+    c.disc(x + 101.0 * k, y + 11.0 * k, 8.5 * k, 0x1A1210, 1.0)
+    c.disc(x + 98.0 * k, y + 8.0 * k, 2.6 * k, 0xFFFFFF, 0.6)
+    c.disc(x + 30.0 * k, y - 8.0 * k, 9.0 * k, 0x0E0806, 1.0)
+    c.disc(x + 27.0 * k, y - 11.5 * k, 3.2 * k, 0xFFFFFF, 0.95)
+}
+
+/// The strip of blue and copper over the keys: the habits of the hands.
+fn strip(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    c.rect(24.0, STRIP_Y - 8.0, 1552.0, 120.0, 0x1A1714, 1.0)
+    c.shadow(kit.Plate { x: 30.0, y: STRIP_Y, w: 1540.0, h: 112.0, r: 6.0 }, 8.0, 0.6)
+    c.plate(kit.Plate { x: 30.0, y: STRIP_Y, w: 1540.0, h: 112.0, r: 6.0 }, 0x30538C, 0x172D56, 1.0)
+    c.rect(30.0, STRIP_Y + 3.0, 1540.0, 2.6, COPPER, 1.0)
+    c.rect(30.0, STRIP_Y + 3.0, 1540.0, 1.0, BRIGHT_COPPER, 0.8)
+    c.rect(30.0, STRIP_Y + 104.0, 1540.0, 2.6, COPPER, 1.0)
+    c.rect(30.0, STRIP_Y + 104.0, 1540.0, 1.0, BRIGHT_COPPER, 0.8)
+    c.fade(30.0, STRIP_Y, 1540.0, 30.0, 0xFFFFFF, 0.1, 0.0)
+    let print = kit.Type { ink: 0xE8DCC4, ..label(7.0) }
+    for t in TOGGLES {
+        if !on_strip(t.id) { continue }
+        c.print(t.x - 8.0, t.y - 6.0, toggle_title(t.id), note(6.6, 0xD2DDF2))
+    }
+    for (id, word) in [(PORTAMENTO, "PORTAMENTO"), (ARP_RATE, "RATE")] { for d in DIALS { if d.id == id { c.print(d.x, d.y + d.r + 13.0, word, print) } } }
+    for x in [290.0f32, 490.0] { c.rect(x, STRIP_Y + 18.0, 1.0, 76.0, COPPER, 0.6) }
+    for (x, word) in [(160.0f32, "KEYS"), (390.0, "GLIDE"), (725.0, "ARPEGGIO")] { c.print(x, STRIP_Y + 20.0, word, kit.Type { ink: BRIGHT_COPPER, ..label(8.4) }) }
+}
+/// The block by the keys: walnut, with the bender and its wheel.
+fn left_block(mut c: kit.Canvas) {
+    c.wood(26.0, 660.0, 174.0, 140.0, 31, 0.02)
+    c.fade(26.0, 660.0, 174.0, 14.0, 0x000000, 0.5, 0.0)
+    c.plate(kit.Plate { x: 24.0, y: 658.0, w: 178.0, h: 3.0, r: 0.0 }, 0x000000, 0x000000, 0.7)
+    let r = PLACES.ribbon
+    c.shadow(kit.Plate { x: r.x, y: r.y, w: r.w, h: r.h, r: 5.0 }, 5.0, 0.7)
+    c.plate(kit.Plate { x: r.x, y: r.y, w: r.w, h: r.h, r: 5.0 }, 0x050506, 0x1A1A1D, 1.0)
+    c.print(r.x + r.w * 0.5, r.y - 8.0, "BENDER", kit.Type { ink: 0xF0E2C8, ..label(7.6) })
+    if PLACES.wheel is .Some(w) {
+        c.plate(kit.Plate { x: w.x + 3.0, y: w.y - 2.0, w: w.w - 6.0, h: w.h + 4.0, r: 3.0 }, 0x050506, 0x1A1A1D, 1.0)
+        c.print(w.x + w.w * 0.5, w.y + w.h + 16.0, "MOD", kit.Type { ink: 0xF0E2C8, ..label(7.4) })
+    }
+    c.print(96.0, 786.0, "WEASEL", kit.Type { ink: 0xC9A06C, ..label(7.0) })
+}
+
+/// The cables of the patch, as hanging from the jack of the source to that of the destination, and the
+/// plugs at the source.
+fn draw_cables(mut c: kit.Canvas, b: kit.Board, seen: [f32]) {
+    // The longest hang behind.
+    let order: [u64; 7] = [0, 1, 2, 3, 4, 5, 6]
+    for i in 0..7u64 { for j in i + 1..7u64 { if cable_reach(seen, order[j]) > cable_reach(seen, order[i]) { let t = order[i]; order[i] = order[j]; order[j] = t } } }
+    let used: [bool; 8] = [false; 8]
+    for n in order {
+        let kind = std.f32.round(seen[SOURCE_1 + n] * 7.0).to_u64()
+        if kind == 0 { continue }
+        used[kind] = true
+        let (x0, x1) = (SOURCE_X[kind - 1], COLUMNS[n].1)
+        let dx = (x1 - x0).abs()
+        let sag = std.f32.min(14.0 + 0.026 * dx, 34.0) + n.to_f32() * 1.2
+        hang(mut c, x0, x1, JACK_Y + 8.0, sag, CABLE_INK[kind])
+    }
+    for kind in 1..8u64 { if used[kind] { plug(mut c, SOURCE_X[kind - 1], JACK_Y, CABLE_INK[kind], false) } }
+}
+fn cable_reach(seen: [f32], n: u64) -> f32 {
+    let kind = std.f32.round(seen[SOURCE_1 + n] * 7.0).to_u64()
+    if kind == 0 { -1.0 } else { (SOURCE_X[kind - 1] - COLUMNS[n].1).abs() }
+}
+/// The points of a strip along the hanging cable, `wide` points across, moved by (dx, dy).
+fn ribbon(x0: f32, x1: f32, y: f32, sag: f32, wide: f32, dx: f32, dy: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = Vec.with_capacity(84)
+    for side in 0..2u64 {
+        for i in 0..41u64 {
+            let t = if side == 0 { i.to_f32() / 40.0 } else { 1.0 - i.to_f32() / 40.0 }
+            // The slope of the parabola gives the way across.
+            let slope = sag * 4.0 * (1.0 - 2.0 * t) / (x1 - x0)
+            let len = std.f32.sqrt(1.0 + slope * slope)
+            let half = wide * 0.5 * (if side == 0 { -1.0 } else { 1.0 })
+            out.push((x0 + (x1 - x0) * t - slope / len * half + dx, y + sag * 4.0 * t * (1.0 - t) + 1.0 / len * half + dy))
+        }
+    }
+    out
+}
+/// A cable that hangs in a soft bend between two points on the same height, with its shadow on the panel.
+fn hang(mut c: kit.Canvas, x0: f32, x1: f32, y: f32, sag: f32, ink: u32) {
+    // The shadow as shapes, so that it has no beads where the pieces of a line meet.
+    c.shape(ribbon(x0, x1, y, sag, 9.0, 2.6, 5.4), 0x000000, 0x000000, 0.07)
+    c.shape(ribbon(x0, x1, y, sag, 6.0, 2.0, 4.2), 0x000000, 0x000000, 0.13)
+    let steps: u64 = 48
+    for pass in 0..2u64 {
+        let (px, py) = (x0, y)
+        for i in 1..steps + 1 {
+            let t = i.to_f32() / steps.to_f32()
+            let (qx, qy) = (x0 + (x1 - x0) * t, y + sag * 4.0 * t * (1.0 - t))
+            if pass == 0 { c.line(px, py, qx, qy, 4.8, shade(ink, 0.42), 1.0) }
+            else { c.line(px, py, qx, qy, 3.4, ink, 1.0) }
+            px = qx
+            py = qy
+        }
+    }
+    let (px, py) = (x0, y)
+    for i in 1..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let (qx, qy) = (x0 + (x1 - x0) * t, y + sag * 4.0 * t * (1.0 - t))
+        c.line(px, py - 0.8, qx, qy - 0.8, 1.1, tint(ink, 0.6), 0.55)
+        px = qx
+        py = qy
+    }
+}
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    if k.id == TUNE || k.id == BEND || k.id == SPREAD || k.id == MPE || k.id == VELOCITY || k.id == TOUCH || (k.id >= DELAY_TIME && k.id <= DRIVE) { kit.draw_small(mut c, b, k, at, hot, SMALL); return }
+    let x = k.x + k.w * 0.5
+    match k.look {
+        .Slider => draw_cap(mut c, x, k.cap(at), 13.0, cap_ink(k.id), 0xFFFFFF, hot)
+        .Lever => {
+            let kind = b.param(SOURCE_1 + (k.id - DEPTH_1))
+            draw_cap(mut c, x, k.cap(at), 10.0, 0x3A3B40, if kind == 0.0 { 0xFFFFFF } else { CABLE_INK[std.f32.round(kind * 7.0).to_u64()] }, hot)
+        }
+        .Knob => {
+            for d in DIALS { if d.id == k.id { c.knob(d.x, d.y, d.r, at, true, if d.r > 26.0 { 0.55 } else { 0.0 }, hot) } }
+        }
+        .Choice => draw_toggle(mut c, b, k, at, hot)
+        .Pin => {
+            let kind = std.f32.round(at * 7.0).to_u64()
+            let words = b.spec(k.id)
+            if kind > 0 {
+                c.print(x, JACK_Y - 14.0, words.choice(kind), kit.Type { ink: shade(CABLE_INK[kind], 0.3), ..label(6.6) })
+                plug(mut c, x, JACK_Y, CABLE_INK[kind], hot)
+            } else {
+                c.print(x, JACK_Y - 14.0, "OFF", kit.Type { ink: if hot { INK } else { DIM }, ..label(6.6) })
+                if hot { c.arc(x, JACK_Y, 13.0, 1.4, 0.0, 1.0, BLUE, 0.9) }
+            }
+        }
+        .Row | .Pad => {}
+    }
+}
+/// A bat switch with the names of its places beside it; the name of the place it is at shows darker.
+fn draw_toggle(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    let steps = b.spec(k.id).steps
+    let n = steps.to_f32() + 1.0
+    let now = std.f32.round(at * steps.to_f32()).to_u64()
+    let strip = on_strip(k.id)
+    let x = k.x + 10.0
+    let top = k.y + 4.0
+    let row = now
+    let pivot = top + n * ROW * 0.5
+    draw_bat(mut c, x, pivot, top + (row.to_f32() + 0.5) * ROW, hot)
+    if k.w < 24.0 { return }
+    for r in 0..steps.to_u64() + 1 {
+        let place = r
+        let (dark, soft) = if strip { (0xF4EEDCu32, 0xA9BAD8u32) } else { (INK, 0x8E8F92u32) }
+        c.print(x + 14.0, top + (r.to_f32() + 0.5) * ROW + 2.5, b.spec(k.id).choice(place), note(7.0, if place == now { dark } else { soft }))
+    }
+}
+
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32) {
+    let word = b.word(.Sub)
+    let stage = (word & 7).to_u64()
+    let running = (word >> 3) & 1 == 1
+    let ramp = ((word >> 8) & 255).to_f32() / 255.0
+    c.lamp(880.0, 64.0, kit.push_lamp(b, time))
+    for i in 0..5u64 { c.lamp(84.0 + i.to_f32() * 40.0, 162.0, stage == i) }
+    c.lamp(702.0, 162.0, running && ramp > 0.6)
+    // The bender leans the way that the pitch goes.
+    let r = PLACES.ribbon
+    let x = r.x + r.w * 0.5
+    let to = x + b.level(.Bend) * r.w * 0.34
+    c.shadow(kit.Plate { x: to - 16.0, y: r.y + 9.0, w: 32.0, h: 20.0, r: 4.0 }, 6.0, 0.9)
+    c.plate(kit.Plate { x: to - 16.0, y: r.y + 6.0, w: 32.0, h: 22.0, r: 4.0 }, 0x5A5A62, 0x121214, 1.0)
+    c.plate(kit.Plate { x: to - 13.0, y: r.y + 8.0, w: 26.0, h: 6.0, r: 3.0 }, 0x8A8A92, 0x45454B, 1.0)
+    if PLACES.wheel is .Some(w) { draw_cap(mut c, w.x + w.w * 0.5, w.y + w.h - 10.0 - b.level(.Wheel) * (w.h - 20.0), 10.0, 0x3A3B40, 0xE9AE78, false) }
+}

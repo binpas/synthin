@@ -75,6 +75,7 @@ fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: b
             c.line(x + s * 4.0, y - o * 4.0, x + s * 13.5, y - o * 13.5, 2.2, 0xFF4A2A, 1.0)
             c.print(x, y + 44.0, spec.short_reading(at), live)
         }
+        .Pin | .Pad => {}
     }
 }
 /// A black cap with a cream edge on top.
@@ -308,6 +309,7 @@ fn control_base(mut c: kit.Canvas, b: kit.Board, k: kit.Control) {
             }
             return
         }
+        .Pin | .Pad => {}
     }
     // The names of a sound stand over its controls, the others below.
     if own {

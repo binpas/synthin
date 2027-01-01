@@ -1,0 +1,109 @@
+/// Where everything is on the panel of terrapin: a slab of wood with an uneven edge on dark felt. The upper part holds the glass,
+/// the engine, the triangle of lamps with the knobs round it and the gyroscope; the lower part the brass domes of the four sensors
+/// and the twelve notes. The keys are at the foot.
+namespace terrapin
+
+pub const SIZE: (f32, f32) = (1600.0, 800.0)
+
+/// The slab: its middle, its half-width and half-height, and the boxiness of its outline.
+priv const SLAB: (f32, f32, f32, f32) = (800.0, 312.0, 772.0, 294.0)
+priv const HORIZON: f32 = 356.0
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 800.0, keys: kit.Keybed { x: 206.0, y: 640.0, w: 1364.0, foot: 792.0, black: 96.0, rear: 0xE4DCC6, front: 0xFCF8EC }
+    glass: kit.Spot { x: 100.0, y: 120.0, w: 246.0, h: 98.0 }, dot: 1.42, light: 0xFFB45A
+    ribbon: kit.Spot { x: 42.0, y: 700.0, w: 104.0, h: 34.0 }, wheel: .Some(kit.Spot { x: 160.0, y: 680.0, w: 22.0, h: 52.0 })
+    lamps: [kit.Spot { x: 1170.0, y: 55.0, w: 140.0, h: 140.0 }, kit.Spot { x: 34.0, y: 672.0, w: 158.0, h: 70.0 }, kit.Spot { x: 556.0, y: 122.0, w: 32.0, h: 36.0 }]
+    store: kit.Spot { x: 742.0, y: 290.0, w: 32.0, h: 26.0 }, memory: kit.Spot { x: 698.0, y: 290.0, w: 32.0, h: 26.0 }, push: kit.Spot { x: 826.0, y: 290.0, w: 32.0, h: 26.0 }, off: kit.Spot { x: 870.0, y: 290.0, w: 32.0, h: 26.0 }
+    mark: 0xFFC070
+}
+
+/// The seven knobs in an arc round the triangle, counted from the left: the control and its name.
+priv const KNOBS: [(u64, str); 7] = [(SENSOR_RELEASE, "SENSORS"), (NOTE_RELEASE, "NOTES"), (SEA, "SEA"), (SUN, "SUN"), (VOLUME, "VOLUME"), (FX_TIME, "TIME"), (FX_MIX, "MIX")]
+priv const KNOB_CENTRE: (f32, f32, f32) = (800.0, 240.0, 172.0)
+fn knob_at(i: u64) -> (f32, f32) {
+    let a = (i.to_f32() - 3.0) * 32.0 * std.f32.PI / 180.0
+    (KNOB_CENTRE.0 + KNOB_CENTRE.2 * a.sin(), KNOB_CENTRE.1 - KNOB_CENTRE.2 * a.cos())
+}
+priv const KNOB_R: f32 = 21.0
+
+/// The lamps of the triangle, by number, and where their middle is.
+fn lamp_at(i: u64) -> (f32, f32) {
+    match i { 0 => (800.0, 150.0), 1 => (774.0, 198.0), 2 => (826.0, 198.0), 3 => (748.0, 246.0), 4 => (800.0, 246.0), _ => (852.0, 246.0) }
+}
+priv const LAMP_R: f32 = 12.0
+
+priv const ENGINE_AT: (f32, f32) = (170.0, 292.0)
+priv const ENGINE_R: f32 = 36.0
+priv const NAME_PLATE: kit.Spot = kit.Spot { x: 238.0, y: 252.0, w: 150.0, h: 52.0 }
+fn group_button(i: u64) -> kit.Spot { kit.Spot { x: 238.0 + i.to_f32() * 38.0, y: 312.0, w: 34.0, h: 22.0 } }
+
+/// The four sensors in a curve to the left, and the twelve notes to the right, by the middle of each dome.
+fn sensor_at(i: u64) -> (f32, f32) { [(176.0f32, 418.0f32), (268.0, 462.0), (362.0, 497.0), (458.0, 520.0)][i] }
+fn note_at(i: u64) -> (f32, f32) {
+    let t = i.to_f32() / 11.0
+    (776.0 + 64.0 * i.to_f32(), 546.0 - 150.0 * (1.0 - std.f32.pow(1.0 - t, 1.8)))
+}
+priv const SENSOR_R: f32 = 30.0
+priv const NOTE_R: f32 = 23.0
+
+/// Small controls in the middle of the lower part: the run of buttons that says where the fingers act, the pins that turn on a press, the
+/// switches.
+priv const TOUCH_ROW: (f32, f32) = (517.0, 396.0)
+priv const TOUCH_BUTTON: f32 = 42.0
+/// The dark inlay that holds the steel domes of the middle.
+priv const INLAY: kit.Spot = kit.Spot { x: 506.0, y: 372.0, w: 232.0, h: 214.0 }
+/// The pins: the control, the middle of the dome, and the name.
+priv const PINS: [(u64, f32, f32, str); 4] = [(TUNING, 546.0, 490.0, "TUNING"), (ARP_MODE, 546.0, 556.0, "ARPEGGIO"), (ARP_RANGE, 622.0, 556.0, "OCTAVES"), (ARP_RATE, 698.0, 556.0, "STEP")]
+priv const SWITCHES: [(u64, f32, f32, str); 2] = [(HOLD, 622.0, 490.0, "HOLD"), (MPE, 698.0, 490.0, "MPE")]
+priv const PIN_R: f32 = 16.0
+
+priv const PAD_AT: (f32, f32, f32) = (1240.0, 125.0, 58.0)
+priv const TURNS: [(u64, f32, f32, str); 2] = [(SENSITIVITY, 1350.0, 92.0, "SENSITIVITY"), (SWAY, 1350.0, 158.0, "SWAY")]
+
+/// The small controls on the plate that the original never had.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "PLAYING", parts: [(PORTAMENTO, "GLIDE"), (TUNE, "TUNE"), (BEND, "BEND"), (SPREAD, "SPREAD")] }
+    kit.Group { title: "HANDS", parts: [(ATTACK, "ATTACK"), (VELOCITY, "VELOCITY")] }
+    kit.Group { title: "CLOCK", parts: [(TEMPO, "TEMPO"), (DRIVE, "DRIVE")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 1030.0, y: 198.0, light: 0xFFB45A, ink: 0xFFE2B0 }
+
+pub struct Face {}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+
+fn knob_control(id: u64, x: f32, y: f32, r: f32) -> kit.Control { kit.Control { id, look: .Knob, x: x - r - 4.0, y: y - r - 4.0, w: r * 2.0 + 8.0, h: r * 2.0 + 8.0, slot: r + 4.0 } }
+fn round_control(id: u64, look: kit.Look, x: f32, y: f32, r: f32) -> kit.Control { kit.Control { id, look, x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, slot: r, long: r * 2.0 } }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        out.push(knob_control(ENGINE, ENGINE_AT.0, ENGINE_AT.1, ENGINE_R + 4.0))
+        for i in 0..4u64 { let (x, y) = sensor_at(i); out.push(knob_control(A + i, x, y, SENSOR_R)) }
+        for i in 0..12u64 { let (x, y) = note_at(i); out.push(knob_control(NOTE + i, x, y, NOTE_R)) }
+        for i in 0..7u64 { let (x, y) = knob_at(i); out.push(knob_control(KNOBS[i].0, x, y, KNOB_R)) }
+        for i in 0..6u64 { let (x, y) = lamp_at(i); out.push(round_control(LAMP + i, .Row, x, y, LAMP_R + 3.0)) }
+        out.push(round_control(LOW, .Row, 600.0, 330.0, 15.0))
+        out.push(round_control(FX, .Row, 1012.0, 330.0, 15.0))
+        out.push(kit.Control { id: TOUCH_TO, look: .Row, x: TOUCH_ROW.0, y: TOUCH_ROW.1, w: TOUCH_BUTTON * 5.0, h: 36.0, slot: 0.0, long: TOUCH_BUTTON })
+        for p in PINS { out.push(round_control(p.0, .Pin, p.1, p.2, PIN_R + 2.0)) }
+        for p in SWITCHES { out.push(round_control(p.0, .Row, p.1, p.2, PIN_R + 2.0)) }
+        out.push(kit.Control { id: TILT_Y, look: .Pad, x: PAD_AT.0 - PAD_AT.2, y: PAD_AT.1 - PAD_AT.2, w: PAD_AT.2 * 2.0, h: PAD_AT.2 * 2.0 })
+        for t in TURNS { out.push(knob_control(t.0, t.1, t.2, 17.0)) }
+        kit.place_small(b, groups(), SMALL, mut out)
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        // The four groups of engines: a press goes to the first of the group.
+        for i in 0..4u64 { if group_button(i).has(x, y) { b.move_param(ENGINE, (i * 8).to_f32() / 31.0); return .Done } }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) {}
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn icon(f: Face, mut c: kit.Canvas, fine: bool) { draw_icon(mut c, fine) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

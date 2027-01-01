@@ -1,0 +1,228 @@
+/// Eight oscillators, one for each key, with their sub harmonics and their activation. Lane `i` of every
+/// vector belongs to key `i`. The clock of an oscillator also makes the two octaves below it, and those
+/// are what the touch bridges and the time take as sub harmonics.
+namespace hecate
+
+/// What the keys and the agitation ask of the lanes during the next tick.
+@derive(Copy) struct Aim {
+    pitch: [f32; 8] = [60.0; 8]
+    velocity: [f32; 8] = [0.0; 8]
+    /// What the player's slide (MPE) adds to the tones.
+    timbre: [f32; 8] = [0.0; 8]
+    gate: [bool; 8] = [false; 8]
+    /// Expression, the agitation from 0 to 1, and the random walk from -1 to 1.
+    gain: f32 = 1.0, agit: f32 = 0.0, chaos: f32 = 0.0
+}
+
+/// What one gateway takes from the five plates. The sub harmonics and the interference are signals at
+/// audio rate; agitation and chaos are slow and arrive already multiplied.
+@derive(Copy) struct Tap { sub1: f32 = 0.0, sub2: f32 = 0.0, int: f32 = 0.0, slow: f32 = 0.0 }
+/// The gateway `id` with its plate pressed by `press`. `k` says how far each plate goes: the sub harmonics,
+/// the interference, the agitation and the chaos.
+fn Tap.of(v: [f32], id: u64, press: f32, agit: f32, chaos: f32, k: [f32; 4]) -> Tap {
+    let from = v[id].to_u64()
+    Tap {
+        sub1: if from == 1 { press * k[0] } else { 0.0 }, sub2: if from == 2 { press * k[0] } else { 0.0 }, int: if from == 3 { press * k[1] } else { 0.0 }
+        slow: if from == 4 { press * k[2] * agit } else if from == 5 { press * k[3] * chaos } else { 0.0 }
+    }
+}
+@derive(Copy) struct Bridges { act: Tap, tonic: Tap, tones: Tap, time: Tap, filter: Tap, absorb: Tap }
+fn Bridges.of(v: [f32], press: f32, agit: f32, chaos: f32) -> Bridges {
+    Bridges {
+        act: Tap.of(v, GATE_ACT, press, agit, chaos, [0.9, 1.5, 1.0, 0.8]), tonic: Tap.of(v, GATE_TONIC, press, agit, chaos, [1.0, 2.0, 12.0, 7.0])
+        tones: Tap.of(v, GATE_TONES, press, agit, chaos, [0.3, 0.5, 0.7, 0.5]), time: Tap.of(v, GATE_TIME, press, agit, chaos, [0.6, 1.0, 2.0, 1.5])
+        filter: Tap.of(v, GATE_FILTER, press, agit, chaos, [2.5, 4.0, 5.0, 3.5]), absorb: Tap.of(v, GATE_ABSORB, press, agit, chaos, [0.35, 4.0, 0.7, 0.6])
+    }
+}
+
+/// How the tones are mixed at one place of the knob.
+@derive(Copy) struct Shape {
+    /// The folded triangle, the saw, the pulse and its width, the two sub octaves, and the ramp of the first one.
+    fold: f32, gain: f32, saw: f32, pulse: f32, width: f32, sub1: f32, sub2: f32, ramp: f32
+    /// Where the triangle turns, and the slopes up and down that this gives.
+    skew: f32, rise: f32, fall: f32
+    /// How hard the sum is pushed into the soft clipper, and how loud it is after it.
+    fat: f32, norm: f32
+}
+@inline fn smooth(x: f32) -> f32 { let t = std.f32.clamp(x, 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+@inline fn Shape.part(s: Shape, k: u64) -> f32 {
+    match k { 0 => s.fold, 1 => s.gain, 2 => s.saw, 3 => s.pulse, 4 => s.width, 5 => s.sub1, 6 => s.sub2, 7 => s.ramp, 8 => s.skew, 9 => s.rise, 10 => s.fall, 11 => s.fat, _ => s.norm }
+}
+/// The same part of the shapes of all lanes.
+fn gather(shapes: [Shape; 8], k: u64) -> simd<f32, 8> {
+    let out: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { out[i] = shapes[i].part(k) }
+    std.simd.f32x8.from_array(out)
+}
+/// How much the tones at each tenth of the knob must be turned up to be equally loud.
+priv const EVEN: [f32; 11] = [1.075, 0.988, 0.972, 1.0, 1.0, 1.06, 1.21, 1.24, 0.846, 0.677, 0.609]
+fn loudness(t: f32) -> f32 {
+    let at = t * 10.0
+    let i = std.f32.min(std.f32.floor(at), 9.0).to_u64()
+    EVEN[i] + (EVEN[i + 1] - EVEN[i]) * (at - i.to_f32())
+}
+/// A triangle that leans and is folded a little more and more until it is a saw; then a pulse that narrows while the octaves below
+/// it come in; and at last all of them pushed together into a fat, jagged square.
+fn shape(tones: f32) -> Shape {
+    let t = std.f32.clamp(tones, 0.0, 1.0)
+    let a = smooth((t - 0.42) / 0.14)
+    let b = smooth((t - 0.56) / 0.24)
+    let c = smooth((t - 0.78) / 0.22)
+    let lean = 0.5 + 0.46 * smooth((t - 0.26) / 0.22)
+    Shape {
+        fold: 1.0 - a, gain: 1.0 + 0.7 * smooth(t / 0.3), saw: a * (1.0 - b), pulse: 0.62 * b, width: 0.5 - 0.37 * b * (1.0 - 0.6 * c), sub1: 0.62 * b, sub2: 0.5 * b * b, ramp: 0.34 * c
+        skew: lean, rise: 2.0 / lean, fall: 2.0 / (1.0 - lean)
+        fat: 1.0 + 1.6 * c, norm: 0.5 * loudness(t)
+    }
+}
+
+@derive(Copy) struct Bank {
+    /// Where each oscillator is in its turn, and two flip-flops that halve its clock: the phases of the
+    /// sub octaves are `(flip + phase) / 2`.
+    priv ph: simd<f32, 8>, priv f1: simd<f32, 8>, priv f2: simd<f32, 8>
+    priv step: kit.Ramp, priv fold: kit.Ramp, priv gain: kit.Ramp, priv saw: kit.Ramp, priv pulse: kit.Ramp, priv width: kit.Ramp, priv sub1: kit.Ramp, priv sub2: kit.Ramp, priv ramp: kit.Ramp
+    priv skew: kit.Ramp, priv rise: kit.Ramp, priv fall: kit.Ramp, priv fat: kit.Ramp, priv norm: kit.Ramp
+    /// Activation: what stands, what the interference opens, and what the sub harmonics open.
+    priv slow: kit.Ramp, priv open: kit.Ramp, priv a1: kit.Ramp, priv a2: kit.Ramp
+    /// Tonic: octaves of frequency modulation by the sub harmonics and by the interference.
+    priv t1: kit.Ramp, priv t2: kit.Ramp, priv t3: kit.Ramp
+    /// How much of each lane goes to the bus of the sub harmonics.
+    priv bus: kit.Ramp
+    /// The key envelope with its own attack and release, and the fast one that only follows the key.
+    env: kit.Env = kit.Env {}, gate: kit.Env = kit.Env {}, loud: [f32; 8] = [0.0; 8]
+    /// Whether any oscillator is bent by the sub harmonics or the interference at all.
+    priv bent: bool = false
+}
+fn Bank.new() -> Bank {
+    let r = kit.Ramp.new(0.0)
+    Bank {
+        ph: std.simd.f32x8.from_array([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), f1: kit.all8(0.0), f2: kit.all8(0.0)
+        step: kit.Ramp.new(0.001), fold: r, gain: kit.Ramp.new(1.0), saw: r, pulse: r, width: kit.Ramp.new(0.5), sub1: r, sub2: r, ramp: r, skew: kit.Ramp.new(0.5), rise: kit.Ramp.new(4.0), fall: kit.Ramp.new(4.0), fat: kit.Ramp.new(1.0), norm: r
+        slow: r, open: r, a1: r, a2: r, t1: r, t2: r, t3: r, bus: r
+    }
+}
+fn Bank.strike(mut y: Bank, lane: u64) { y.env.rising[lane] = true; y.gate.rising[lane] = true }
+fn Bank.alive(y: Bank, lane: u64) -> bool { y.loud[lane] > 0.0001 }
+
+/// Moves the envelopes and aims every ramp. `v` holds all controls in their units, and `mono` is the
+/// interference as it is now.
+fn Bank.aim(mut y: Bank, v: [f32], a: Aim, b: Bridges, press: f32, rate: f32, mono: f32) {
+    let fine = rate * 2.0
+    let dt = kit.TICK.to_f32() / rate
+    let quick: [f32; 8] = [1.0; 8]
+    y.env.step(v[KEY_ATTACK], 1.0, 1.0, v[KEY_RELEASE], quick, false, a.gate, dt)
+    y.gate.step(0.004, 0.01, 1.0, 0.04, quick, false, a.gate, dt)
+    let subs = std.simd.f32x8.to_array(kit.all8(1.0) - kit.all8(2.0) * y.f1)
+    let subs2 = std.simd.f32x8.to_array(kit.all8(1.0) - kit.all8(2.0) * y.f2)
+    let step: [f32; 8] = [0.001; 8]
+    let slow: [f32; 8] = [0.0; 8]
+    let open: [f32; 8] = [0.0; 8]
+    let a1: [f32; 8] = [0.0; 8]
+    let a2: [f32; 8] = [0.0; 8]
+    let t1: [f32; 8] = [0.0; 8]
+    let t2: [f32; 8] = [0.0; 8]
+    let t3: [f32; 8] = [0.0; 8]
+    let bus: [f32; 8] = [0.0; 8]
+    let shapes: [Shape; 8] = [shape(0.0); 8]
+    let total: f32 = 0.0
+    for i in 0..8u64 { y.loud[i] = std.f32.max(y.env.level[i], y.gate.level[i]); total += y.gate.level[i] }
+    for i in 0..8u64 {
+        let on = y.gate.level[i]
+        let env = y.env.level[i]
+        let any = y.loud[i]
+        let force = 1.0 - v[VELOCITY] + v[VELOCITY] * a.velocity[i] * a.velocity[i] * 1.35
+        // The sub harmonics are squares: their sign at this very moment feeds the tones.
+        let tones = v[TONES] + v[TONES_AGIT] * a.agit * 0.7 + b.tones.slow + a.timbre[i] * 0.25 + (subs[i] * b.tones.sub1 + subs2[i] * b.tones.sub2) + mono * b.tones.int
+        shapes[i] = shape(tones)
+        let steady = on * v[ACT_CONST] + env * v[ACT_KEYS] * force + any * (v[ACT_AGIT] * a.agit + b.act.slow)
+        slow[i] = std.f32.max(steady, 0.0) * a.gain
+        open[i] = any * (v[ACT_INT] * 3.0 + b.act.int) * a.gain
+        a1[i] = any * b.act.sub1 * a.gain
+        a2[i] = any * b.act.sub2 * a.gain
+        t1[i] = any * b.tonic.sub1
+        t2[i] = any * b.tonic.sub2
+        t3[i] = v[TONIC_INT] * v[TONIC_INT] * 3.5 + b.tonic.int
+        bus[i] = on / std.f32.max(total, 1.0)
+        step[i] = std.f32.clamp(440.0 * kit.pow2((a.pitch[i] + b.tonic.slow - 69.0) / 12.0) / fine, 1.0e-6, 0.12)
+    }
+    y.step.aim(std.simd.f32x8.from_array(step))
+    y.slow.aim(std.simd.f32x8.from_array(slow))
+    y.open.aim(std.simd.f32x8.from_array(open))
+    y.a1.aim(std.simd.f32x8.from_array(a1))
+    y.a2.aim(std.simd.f32x8.from_array(a2))
+    y.t1.aim(std.simd.f32x8.from_array(t1))
+    y.t2.aim(std.simd.f32x8.from_array(t2))
+    y.t3.aim(std.simd.f32x8.from_array(t3))
+    y.bus.aim(std.simd.f32x8.from_array(bus))
+    y.bent = moves(y.t1) || moves(y.t2) || moves(y.t3)
+    y.fold.aim(gather(shapes, 0))
+    y.gain.aim(gather(shapes, 1))
+    y.saw.aim(gather(shapes, 2))
+    y.pulse.aim(gather(shapes, 3))
+    y.width.aim(gather(shapes, 4))
+    y.sub1.aim(gather(shapes, 5))
+    y.sub2.aim(gather(shapes, 6))
+    y.ramp.aim(gather(shapes, 7))
+    y.skew.aim(gather(shapes, 8))
+    y.rise.aim(gather(shapes, 9))
+    y.fall.aim(gather(shapes, 10))
+    y.fat.aim(gather(shapes, 11))
+    y.norm.aim(gather(shapes, 12))
+}
+
+/// Whether a ramp is anywhere but at rest on zero.
+fn moves(r: kit.Ramp) -> bool { std.simd.f32x8.reduce_max(std.simd.f32x8.abs(r.now) + std.simd.f32x8.abs(r.step)) > 0.0 }
+/// A triangle that reaches past the top and bottom comes back: the fold of a transistor stage.
+@inline fn fold(x: simd<f32, 8>) -> simd<f32, 8> {
+    let one = kit.all8(1.0)
+    let up = kit.pick(x > one, kit.all8(2.0) - x, x)
+    kit.pick(up < kit.all8(-1.0), kit.all8(-2.0) - up, up)
+}
+/// A band-limited square of width one half, from a phase and its step.
+@inline fn square(p: simd<f32, 8>, step: simd<f32, 8>, per: simd<f32, 8>) -> simd<f32, 8> {
+    let half = kit.all8(0.5)
+    kit.pick(p < half, kit.all8(1.0), kit.all8(-1.0)) + kit.edge(p, step, per) - kit.edge(kit.wrap(p + half), step, per)
+}
+
+/// One sample of all lanes: what they give together, and the two sub harmonics of those that are playing.
+/// `mono` is the interference of the experiment, as it was one sample ago.
+@inline fn Bank.sample(mut y: Bank, mono: f32) -> (f32, f32, f32) {
+    let one = kit.all8(1.0)
+    let two = kit.all8(2.0)
+    let half = kit.all8(0.5)
+    let s1 = one - two * y.f1
+    let s2 = one - two * y.f2
+    let step = y.step.next()
+    if y.bent {
+        let bend = std.simd.f32x8.clamp(y.t1.next() * s1 + y.t2.next() * s2 + y.t3.next() * kit.all8(mono), -4.0, 4.0)
+        step = std.simd.f32x8.min(step * kit.lift(bend), kit.all8(0.2))
+    }
+    let raw = y.ph + step
+    let turned = raw >= one
+    let before = y.f1
+    y.ph = kit.pick(turned, raw - one, raw)
+    y.f1 = kit.pick(turned, one - before, before)
+    y.f2 = kit.pick(turned, kit.pick(before > half, one - y.f2, y.f2), y.f2)
+    // One clock drives all waves, so that they stay together.
+    let ph = y.ph
+    let p1 = (y.f1 + ph) * half
+    let p2 = (y.f2 + p1) * half
+    let per = one / step
+    let start = kit.edge(ph, step, per)
+    let saw = ph * two - one - start
+    let width = y.width.next()
+    let pulse = kit.pick(ph < width, one, kit.all8(-1.0)) + start - kit.edge(kit.wrap(ph + one - width), step, per) - (width * two - one)
+    let (step1, per1) = (step * half, per * two)
+    let (step2, per2) = (step * kit.all8(0.25), per * kit.all8(4.0))
+    let sub1 = square(p1, step1, per1)
+    let sub2 = square(p2, step2, per2)
+    let ramp = p1 * two - one - kit.edge(p1, step1, per1)
+    let skew = y.skew.next()
+    let tri = kit.pick(ph < skew, ph * y.rise.next() - one, one - (ph - skew) * y.fall.next())
+    let folded = fold(tri * y.gain.next())
+    let sum = y.fold.next() * folded + y.saw.next() * saw + y.pulse.next() * pulse + y.sub1.next() * sub1 + y.sub2.next() * sub2 + y.ramp.next() * ramp
+    let wave = kit.soften(sum * y.fat.next()) * y.norm.next()
+    let open = std.simd.f32x8.clamp(y.slow.next() + y.open.next() * kit.all8(mono) + y.a1.next() * s1 + y.a2.next() * s2, -1.5, 2.5)
+    let weight = y.bus.next()
+    (std.simd.f32x8.reduce_add(wave * open), std.simd.f32x8.reduce_add(s1 * weight), std.simd.f32x8.reduce_add(s2 * weight))
+}

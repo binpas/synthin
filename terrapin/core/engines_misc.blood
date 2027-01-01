@@ -1,0 +1,89 @@
+/// The engines that have a core of their own: the delay lines, the drums, the throat and the speaking machine.
+namespace terrapin
+
+/// HOLLOW LOG: notes that grow from feedback. The three groups of keys have a delay line each, that is a few periods of the note long
+/// (the sea says how many) and feeds itself through a band-pass at the note. A ducks the sound, B drives the shaper in the
+/// loop (lamp 5 inserts it with a low-pass that C closes; lamp 6 makes B follow the velocity), D adds a saw to the seed. The sun is the
+/// feedback, lamp 2 makes it longer, lamp 3 sends the effects in, lamp 4 lets the motion of the instrument excite the lines. The tilt
+/// moves the delay time (X) and the pitch of the saw (Y).
+fn hollow(l: Lane, g: Glob) -> DelayP {
+    let hold = 0.9995 - 0.2 * (1.0 - g.sun) * (1.0 - g.sun)
+    if g.lamp[1] { hold = 1.0 - (1.0 - hold) * 0.3 }
+    let periods = std.f32.round(1.0 + g.sea * 7.0)
+    let hz = hertz(l.pitch)
+    // After the key is up, the lines lose their energy in a time that the release sets.
+    let fall = std.f32.exp(0.0 - periods / hz / std.f32.max(g.release * 0.3, 0.02))
+    let p = DelayP { pitch: l.pitch, periods, feed: if l.gate { hold } else { std.f32.min(hold, fall) } }
+    if g.lamp[4] {
+        p.drive = 1.0 + l.b * 12.0 * (if g.lamp[5] { 0.3 + 1.2 * l.vel } else { 1.0 })
+        p.smooth = sweep(1.0 - l.c, 0.02, 1.0)
+    }
+    let live = if l.gate { 1.0 } else { 0.0 }
+    p.noise = live * 3.0
+    p.saw = l.d * live
+    p.saw_pitch = kit.pow2(l.tilt_y)
+    p.fx = lamp(g, 3) * live
+    p.body = lamp(g, 4) * std.f32.min(g.motion * 4.0, 1.0) * live
+    p.burst = if l.gate { 2.0 * l.vel * fade(l.age, 0.008) } else { 0.0 }
+    p.gain = l.level * 0.8 * duck(l, l.a)
+    p
+}
+
+/// STORM KIT: what the keys do to the three drums. The notes of a group retune its drum a little.
+fn drums(lane: [Lane; 16], g: Glob) -> (DrumK, [DrumP; 3]) {
+    let mute = 1.0 - lane[0].a
+    let k = DrumK {
+        kick_octave: 0.0 - lane[0].b, snare_octave: lane[0].c, cymbal_octave: lane[0].d
+        kick_decay: std.f32.min(g.sensor, 3.0), snare_decay: std.f32.min(g.release, 3.0), cymbal_decay: sweep(g.sea, 0.03, 1.5)
+        kick_fall: if g.lamp[1] { 5.0 } else { 1.6 }, click: g.lamp[3], ringing: g.lamp[0], tonal: g.lamp[4]
+        cymbal_ratio: (if g.lamp[2] { 1.35 } else { 1.0 }) * (if g.lamp[5] { 1.7 } else { 1.0 }), drive: 1.0 + g.sun * 8.0
+    }
+    let p: [DrumP; 3] = [DrumP {}; 3]
+    for z in 0..3u64 {
+        let l = lane[z]
+        p[z] = DrumP { hit: l.strike, force: 0.35 + 0.8 * l.vel, tune: (l.pitch - 12.0 * std.f32.floor(l.pitch / 12.0) - 5.5) * 0.5, gain: 1.4 * l.level * mute }
+    }
+    (k, p)
+}
+
+/// FROG CHOIR: a saw through the formants of two vowels. B moves the first vowel through the table and C brings in the second; lamps 2 and 3 choose
+/// the table of each. D makes la-la-la, A is breath, the sea the vibrato and the sun the age and gender of the voice. Lamps 4 to 6 add
+/// a doubling voice each; lamp 1 makes the choir of five voices.
+fn choir(l: Lane, g: Glob) -> VoiceP {
+    let scale = kit.pow2((g.sun - 0.5) * 0.8)
+    let one = vowel(l.b * 4.0, if g.lamp[1] { 1u64 } else { 0 })
+    let two = vowel(l.c * 4.0, if g.lamp[2] { 1u64 } else { 0 })
+    let p = VoiceP { pitch: l.pitch + g.lfo * (if g.lamp[0] { 0.6 } else { 0.3 }), mix: l.c, breath: l.a }
+    for j in 0..3u64 { p.first[j] = one[j] * scale; p.second[j] = two[j] * scale }
+    p.double = [lamp(g, 4) * 0.7, lamp(g, 5) * 0.7, lamp(g, 6) * 0.7]
+    let la = 1.0 - l.d * 0.5 * (1.0 + (g.syllable * std.f32.TAU).cos())
+    p.gain = l.env * l.level * 2.4 * la / (1.0 + lamp(g, 4) * 0.5 + lamp(g, 5) * 0.5 + lamp(g, 6) * 0.5)
+    p
+}
+
+/// MOCKINGBIRD: the speaking machine. The keys open the bands: the second to the eleventh of the twelve keys are ten bands, the first makes a
+/// staccato and the last a trill. The sun is the pitch of the voice, the sea the vibrato, A its depth; B and C bend the pitch down and up, D is hiss.
+/// Lamp 1 changes the source to a voice, 2 makes the pitch wander, 3 and 4 narrow the bands, 5 makes a growl, 6 adds a fifth.
+fn voder(lane: [Lane; 16], g: Glob) -> VoderP {
+    let first = lane[0]
+    let p = VoderP { pitch: 33.0 + g.sun * 36.0 + g.lfo * first.a * 1.6 - 12.0 * first.b + 12.0 * first.c, hiss: first.d * 0.7, growl: lamp(g, 5), fifth: lamp(g, 6) }
+    p.skew = if g.lamp[0] { 0.7 } else { 0.95 }
+    p.jitter = lamp(g, 2)
+    p.damping = 0.34 * (if g.lamp[2] { 0.6 } else { 1.0 }) * (if g.lamp[3] { 0.6 } else { 1.0 })
+    let level: f32 = 0.0
+    for i in 0..16u64 {
+        let l = lane[i]
+        if l.env < 0.0005 { continue }
+        let n = std.f32.round(l.note).to_u64() % 12
+        let loud = l.env * l.level
+        if n == 0 { p.stac = std.f32.max(p.stac, loud * fade(l.age, 0.12)) }
+        else if n == 11 { p.trill = std.f32.max(p.trill, loud) }
+        else { p.bands[n - 1] = std.f32.max(p.bands[n - 1], loud) }
+        level += loud
+    }
+    // The staccato speaks through all bands for a moment.
+    for j in 0..10u64 { p.bands[j] = std.f32.min(p.bands[j] + 0.5 * p.stac, 1.5) }
+    for j in 7..10u64 { p.bands[j] = std.f32.min(p.bands[j] + 0.4 * p.trill, 1.5) }
+    p.gain = 0.5
+    p
+}

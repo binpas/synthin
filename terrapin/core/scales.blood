@@ -1,0 +1,32 @@
+/// The tunings of the keys. Each gives, for the twelve notes from C, how many cents the note lies away from equal
+/// temperament. A scale of fewer notes puts its steps on the keys in order, and the keys between them at the middle.
+namespace terrapin
+
+priv const SCALES: [[f32; 12]; 8] = [
+    [0.0; 12]
+    // Five limit, with the fourth and the fifth pure.
+    [0.0, 11.73, 3.91, 15.64, -13.69, -1.96, -9.78, 1.96, 13.69, -15.64, -3.91, -11.73]
+    [0.0, -9.78, 3.91, -5.87, 7.82, -1.96, 11.73, 1.96, -7.82, 5.87, -3.91, 9.78]
+    // A quarter of the comma.
+    [0.0, -23.95, -6.84, 10.26, -13.69, 3.42, -20.53, -3.42, 13.69, -10.26, 6.84, -17.11]
+    // Five steps of 240 cents on C, D, E, G and A.
+    [0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 60.0, 20.0, 40.0, 60.0, 80.0, 40.0]
+    // Seven unequal steps on the white keys.
+    [0.0, -40.0, -80.0, -105.0, -130.0, 40.0, 5.0, -30.0, -73.0, -115.0, -132.0, -150.0]
+    // Seven equal steps of 171.4 cents on the white keys.
+    [0.0, -14.3, -28.6, -42.9, -57.1, 14.3, 0.0, -14.3, -28.6, -42.9, -57.1, -71.4]
+    // The harmonics from the twelfth to the twenty-third.
+    [0.0, 38.57, 66.87, 86.31, 98.04, 103.0, 101.96, 95.56, 84.36, 68.83, 49.36, 26.32]
+]
+
+/// Cents that tuning `kind` and the offsets of the twelve sensors add at pitch `p`, in semitones. Between two notes
+/// it is smooth, so that a glide does not jump.
+fn offset(kind: u64, value: [f32], p: f32) -> f32 {
+    let f = std.f32.floor(std.f32.max(p, 0.0))
+    let t = std.f32.max(p, 0.0) - f
+    let i = f.to_u64() % 12
+    let j = (i + 1) % 12
+    let a = SCALES[kind][i] + value[NOTE + i]
+    let b = SCALES[kind][j] + value[NOTE + j]
+    a + (b - a) * t
+}

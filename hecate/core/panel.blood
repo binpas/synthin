@@ -1,0 +1,79 @@
+/// Where everything is on the panel of hecate. Four modules stand in a row, as on the Strega they follow:
+/// activation, tonic with tones, time with decay and absorb, filter with blend and level. The agitation
+/// generator has the left column; the touch bridges and a small plate for what the original never had
+/// lie under the modules.
+namespace hecate
+
+pub const SIZE: (f32, f32) = (1600.0, 790.0)
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 790.0, keys: kit.Keybed { x: 206.0, y: 616.0, w: 1364.0, foot: 782.0, black: 102.0, rear: 0xC9C6BC, front: 0xF2EFE4 }
+    glass: kit.Spot { x: 40.0, y: 94.0, w: 246.0, h: 98.0 }, dot: 1.42, light: 0xFFC866
+    ribbon: kit.Spot { x: 44.0, y: 722.0, w: 106.0, h: 30.0 }, wheel: .Some(kit.Spot { x: 166.0, y: 644.0, w: 22.0, h: 106.0 })
+    lamps: [kit.Spot { x: 34.0, y: 194.0, w: 256.0, h: 172.0 }, kit.Spot { x: 1432.0, y: 324.0, w: 124.0, h: 84.0 }, kit.Spot { x: 28.0, y: 636.0, w: 170.0, h: 126.0 }]
+    store: kit.Spot { x: 148.0, y: 206.0, w: 32.0, h: 26.0 }, memory: kit.Spot { x: 110.0, y: 206.0, w: 32.0, h: 26.0 }, push: kit.Spot { x: 224.0, y: 206.0, w: 32.0, h: 26.0 }, off: kit.Spot { x: 186.0, y: 206.0, w: 32.0, h: 26.0 }
+    mark: 0xFFE9A8
+}
+priv const BUTTON_Y: f32 = 206.0
+fn prev_button() -> kit.Spot { kit.Spot { x: 34.0, y: BUTTON_Y, w: 32.0, h: 26.0 } }
+fn next_button() -> kit.Spot { kit.Spot { x: 72.0, y: BUTTON_Y, w: 32.0, h: 26.0 } }
+priv const HOLD_AT: kit.Spot = kit.Spot { x: 262.0, y: BUTTON_Y, w: 32.0, h: 26.0 }
+
+priv const SMALL_R: f32 = 16.0
+priv const MID_R: f32 = 25.0
+priv const BIG_R: f32 = 44.0
+/// The knobs: control, middle, radius and the name printed under it.
+priv const KNOBS: [(u64, f32, f32, f32, str); 27] = [
+    (ACT_CONST, 372.0, 234.0, MID_R, "CONSTANT"), (ACT_INT, 500.0, 234.0, MID_R, "INTERF."), (ACT_KEYS, 436.0, 312.0, MID_R, "KEYS"), (ACT_AGIT, 360.0, 374.0, SMALL_R, "AGIT"), (KEY_ATTACK, 436.0, 386.0, SMALL_R, "ATTACK"), (KEY_RELEASE, 504.0, 374.0, SMALL_R, "RELEASE")
+    (TONIC, 664.0, 282.0, BIG_R, "TONIC"), (FINE, 756.0, 358.0, SMALL_R, "FINE"), (TONIC_INT, 612.0, 364.0, SMALL_R, "INTERF."), (TONES, 808.0, 246.0, MID_R, "TONES"), (TONES_AGIT, 838.0, 326.0, SMALL_R, "AGIT")
+    (TIME, 996.0, 282.0, BIG_R, "TIME"), (TIME_FINE, 1056.0, 364.0, SMALL_R, "FINE"), (TIME_MOD, 936.0, 364.0, SMALL_R, "MOD"), (TIME_AGIT, 996.0, 382.0, SMALL_R, "AGIT"), (DECAY, 1128.0, 220.0, MID_R, "DECAY"), (ABSORB, 1128.0, 332.0, MID_R, "ABSORB")
+    (FILTER, 1318.0, 282.0, BIG_R, "FILTER"), (FILTER_AGIT, 1390.0, 362.0, SMALL_R, "AGIT"), (BLEND, 1456.0, 222.0, MID_R, "BLEND"), (LEVEL, 1528.0, 222.0, MID_R, "LEVEL"), (WIDTH, 1456.0, 294.0, SMALL_R, "WIDTH"), (WEAR, 1528.0, 294.0, SMALL_R, "WEAR")
+    (AGIT_SPEED, 86.0, 422.0, MID_R, "SPEED"), (AGIT_ANGLE, 180.0, 422.0, MID_R, "ANGLE"), (BRIDGE, 372.0, 518.0, MID_R, "PRESS"), (VOLUME, 78.0, 654.0, 27.0, "VOLUME")
+]
+priv const PLATE: f32 = 34.0
+/// The square plates that lead into the parts of the sound: control and upper left corner.
+priv const GATES: [(u64, f32, f32); 6] = [
+    (GATE_ACT, 520.0, 162.0), (GATE_TONIC, 709.0, 162.0), (GATE_TONES, 852.0, 192.0), (GATE_TIME, 1064.0, 162.0), (GATE_ABSORB, 1162.0, 262.0), (GATE_FILTER, 1236.0, 162.0),
+]
+/// The round plates that give: the middle and the radius. Their order is that of the positions of a gateway after OFF.
+priv const ROUNDS: [(f32, f32, f32, str); 5] = [
+    (646.0, 404.0, 14.0, "SUB I"), (690.0, 404.0, 14.0, "SUB II"), (1306.0, 404.0, 15.0, "INTERFERENCE"), (133.0, 528.0, 17.0, "AGITATION"), (436.0, 518.0, 16.0, "CHAOS")
+]
+priv const MODE_AT: (f32, f32) = (234.0, 408.0)
+
+/// The small controls on the plate, by group.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "VOICES", parts: [(VOICES, "VOICES"), (PORTA_ON, "GLIDE"), (PORTAMENTO, "TIME"), (BEND, "BEND"), (MPE, "MPE")] }
+    kit.Group { title: "ARPEGGIO", parts: [(ARP_MODE, "MODE"), (ARP_RANGE, "OCTAVES"), (ARP_RATE, "RATE")] }
+    kit.Group { title: "HANDS", parts: [(VELOCITY, "VELOCITY"), (PRESSURE, "PRESSURE"), (TUNE, "TUNE")] }
+    kit.Group { title: "SPACE", parts: [(DRIVE, "DRIVE"), (REVERB_TIME, "SIZE"), (REVERB_DAMP, "DAMP"), (REVERB_MIX, "REVERB")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 720.0, y: 468.0, light: 0xFFC866, ink: 0xFFE2A0 }
+
+pub struct Face {}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for k in KNOBS { out.push(kit.Control { id: k.0, look: .Knob, x: k.1 - k.3 - 3.0, y: k.2 - k.3 - 3.0, w: k.3 * 2.0 + 6.0, h: k.3 * 2.0 + 6.0, slot: k.3 + 3.0 }) }
+        for g in GATES { out.push(kit.Control { id: g.0, look: .Pin, x: g.1, y: g.2, w: PLATE, h: PLATE }) }
+        out.push(kit.Control { id: AGIT_MODE, look: .Choice, x: MODE_AT.0 - 20.0, y: MODE_AT.1 - 14.0, w: 40.0, h: 58.0, slot: 6.0, long: 24.0 })
+        out.push(kit.Control { id: HOLD, look: .Row, x: HOLD_AT.x, y: HOLD_AT.y - 4.0, w: HOLD_AT.w, h: HOLD_AT.h + 8.0, long: HOLD_AT.w })
+        kit.place_small(b, groups(), SMALL, mut out)
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        if prev_button().has(x, y) { kit.ask_preset(b, -1); return .Done }
+        if next_button().has(x, y) { kit.ask_preset(b, 1); return .Done }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) { draw_extras(mut c, b, seen) }
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn icon(f: Face, mut c: kit.Canvas, fine: bool) { draw_icon(mut c, fine) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

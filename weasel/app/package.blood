@@ -1,0 +1,14 @@
+/// weasel as a program.
+Package {
+    name: "weasel.app"
+    version: "0.3.0"
+    entry: "weasel.app.main"
+    deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "weasel" }]
+    ffi: Ffi {
+        symbols: ["synth_audio"]
+        // The icon in the program: a compiled resource with the name of a library. See tools/icons.py.
+        links: [
+            Link { target: "windows", libs: ["icon"], lib_dirs: ["icon"] }
+        ]
+    }
+}

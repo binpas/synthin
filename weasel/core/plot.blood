@@ -1,0 +1,166 @@
+/// The pictures on the tube that belong to the controls: the fold of the wave, what the modulation does to it,
+/// how a gate opens and closes, the envelope, the pulser, the steps, and what a cable brings.
+namespace weasel
+
+/// A point of the plot from the left (0 to 1) and a height from -1 to 1.
+fn spot(u: f32, v: f32) -> (f32, f32) {
+    let g = kit.PLOT
+    (g.x + g.w * u, g.y + g.h * (0.5 - 0.47 * std.f32.clamp(v, -1.05, 1.05)))
+}
+/// One wave of the complex oscillator, from a phase from 0 to 1: the sine and the second wave, mixed.
+fn second_wave(shape: u64, p: f32) -> f32 {
+    match shape {
+        0 => if ((p + 0.81) % 1.0) < 0.12 { 1.0 } else { -0.14 }
+        1 => if p < 0.5 { 0.8 } else { -0.8 }
+        _ => if p < 0.25 { p * 4.0 } else if p < 0.75 { 2.0 - p * 4.0 } else { p * 4.0 - 4.0 }
+    }
+}
+/// What the folder does to `x` at a setting `k` of the timbre; the same as the sound's.
+fn folded(x: f32, k: f32) -> f32 {
+    let c1 = k * 2.5
+    let y1 = if c1 < 0.0001 { x } else { std.f32.sin(std.f32.TAU * x * c1) / std.f32.sin(std.f32.TAU * std.f32.min(c1, 0.25)) }
+    let c2 = k * k * 0.3
+    if c2 < 0.0001 { y1 } else { std.f32.sin(std.f32.TAU * y1 * c2) / std.f32.sin(std.f32.TAU * std.f32.min(c2, 0.25)) }
+}
+fn graph_wave(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let (ws, k) = (b.param(WAVESHAPE), b.param(TIMBRE))
+    let shape = b.plain(SHAPE).to_u64()
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0
+        let p = (u * 2.0).fract()
+        let x = (1.0 - ws) * std.f32.sin(std.f32.TAU * p) + ws * second_wave(shape, p)
+        let (px, py) = spot(u, folded(x, k))
+        t.to(mut c, px, py)
+    }
+}
+/// The complex oscillator as the modulation oscillator bends, rings or beats it: the carrier a few times faster.
+fn graph_mod(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let kind = b.plain(M_KIND).to_u64()
+    let wave = b.plain(M_WAVE).to_u64()
+    let d = b.param(M_DEPTH)
+    let phase: f32 = 0.0
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0
+        let q = (u * 1.5).fract()
+        let m = match wave { 0 => q * 2.0 - 1.0, 1 => if q < 0.5 { 1.0 } else { -1.0 }, _ => if q < 0.5 { q * 4.0 - 1.0 } else { 3.0 - q * 4.0 } }
+        phase += 11.0 / 159.0 * (if kind == 2 { 1.0 + 0.9 * d * m } else { 1.0 })
+        let gain = match kind { 0 => 1.0 - d + d * m, 1 => 1.0 - d * 0.5 + d * 0.5 * m, _ => 1.0 }
+        let (px, py) = spot(u, std.f32.sin(std.f32.TAU * phase) * gain)
+        t.to(mut c, px, py)
+    }
+}
+/// What the light of a gate does when the lamp is on for a moment and then off: the same cell as in the sound.
+/// The bright line is how loud it lets the tone through, the faint one where the corner of its filter is.
+fn graph_gate(mut c: kit.Canvas, b: kit.Board, mode: u64) {
+    let (bright, faint) = (kit.trace(1.0), kit.trace(0.4))
+    let dt: f32 = 0.0025
+    let (f, s): (f32, f32) = (0.0, 0.0)
+    for i in 0..160u64 {
+        // The lamp is on for the first 40 milliseconds.
+        let goal = if i < 16 { 1.0 } else { 0.0 }
+        for _ in 0..4u64 {
+            let dark = 1.0 - f
+            f += (goal - f) * (if goal > f { kit.pace(0.005, dt) } else { kit.pace(0.022 + 0.22 * dark * dark, dt) })
+            s += (f - s) * (if f > s { kit.pace(0.06, dt) } else { kit.pace(0.35, dt) })
+        }
+        let light = std.f32.min(f + 0.12 * s, 1.0)
+        let u = i.to_f32() / 159.0
+        let (_, gain) = gate_from_light(mode, light)
+        let (px, py) = spot(u, gain * 1.8 - 0.9)
+        bright.to(mut c, px, py)
+        let (qx, qy) = spot(u, (if mode == 2 { 1.0 } else { light }) * 1.8 - 0.9)
+        faint.to(mut c, qx, qy)
+    }
+}
+/// The time of a knob from 2 ms to 10 s, as a width in dots.
+fn width_of(at: f32, most: f32) -> f32 { 5.0 + most * at }
+/// The envelope: up, a while on top, and down; twice when it loops.
+fn graph_contour(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let (up, top, down) = (width_of(b.param(ATTACK), 36.0), width_of(b.param(SUSTAIN), 30.0), width_of(b.param(DECAY), 56.0))
+    let x = g.x
+    let foot = g.y + g.h - 2.0
+    let high = g.y + 2.0
+    t.to(mut c, x, foot)
+    for turn in 0..(if b.plain(ENV_MODE) > 1.5 { 2u64 } else { 1 }) {
+        t.to(mut c, x + up, high)
+        t.to(mut c, x + up + top, high)
+        kit.curve(mut t, mut c, x + up + top, high, down, foot)
+        x += up + top + down
+        if turn == 0 && b.plain(ENV_MODE) < 0.5 { t.to(mut c, x + 6.0, foot) }
+    }
+}
+fn graph_pulser(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    if b.plain(PULSE_MODE) > 1.5 { t.to(mut c, g.x, g.y + g.h - 2.0); t.to(mut c, g.x + g.w, g.y + g.h - 2.0); return }
+    let width = width_of(b.param(PERIOD), 70.0)
+    let x = g.x
+    let runs: f32 = if b.plain(PULSE_MODE) > 0.5 { 1.0 } else { 9.0 }
+    while x < g.x + g.w && runs > 0.0 {
+        t.to(mut c, x, g.y + 2.0)
+        t.to(mut c, std.f32.min(x + width, g.x + g.w), g.y + g.h - 2.0 + 0.0)
+        x += width
+        runs -= 1.0
+    }
+}
+/// The five steps of the sequencer as bars, the stages that do not count dimmer, and a dot for each pulse.
+fn graph_steps(mut s: kit.Screen, b: kit.Board) {
+    let g = kit.PLOT
+    let count = b.plain(STAGES).to_u64() + 3
+    let foot = g.y + g.h - 2.0
+    for i in 0..5u64 {
+        let x = g.x + 8.0 + i.to_f32() * 30.0
+        let h = b.plain(SEQ_1 + i) / 24.0 * (g.h - 10.0)
+        let on = i < count
+        let t = kit.trace(if on { 1.0 } else { 0.3 })
+        t.to(mut s.beam, x, foot)
+        t.to(mut s.beam, x, foot - h)
+        t.to(mut s.beam, x + 18.0, foot - h)
+        t.to(mut s.beam, x + 18.0, foot)
+        if on && b.param(PULSE_1 + i) > 0.5 { for d in 0..3i32 { s.dot((x + 8.0).to_i32() + d, g.y.to_i32() - 1, 1.0) } }
+    }
+}
+/// What comes down a cable, from 0 to 1 of its depth: the source at work, and the part that gets through.
+fn graph_cable(mut s: kit.Screen, b: kit.Board, to: u64) {
+    let t = kit.trace(1.0)
+    let kind = b.plain(SOURCE_1 + to).to_u64()
+    let d = b.param(DEPTH_1 + to)
+    if kind == 0 {
+        for i in 0..20i32 { s.dot(i * 8 + 2, 32, 0.5) }
+        return
+    }
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0
+        let v = match kind {
+            FROM_ENV => if u < 0.08 { u / 0.08 } else { std.f32.exp(-5.0 * (u - 0.08)) }
+            FROM_PULSER => 1.0 - (u * 4.0).fract()
+            FROM_SEQUENCE => [0.2f32, 0.55, 0.35, 0.8, 0.5][std.num.min((u * 5.0).to_u64(), 4)]
+            FROM_RANDOM => [0.7f32, 0.15, 0.45, 0.9, 0.3, 0.6, 0.05, 0.5][std.num.min((u * 8.0).to_u64(), 7)]
+            FROM_MOD => 0.5 + 0.5 * std.f32.sin(std.f32.TAU * u * 5.0)
+            FROM_PRESSURE => std.f32.clamp(u * 1.6 - 0.2, 0.0, 1.0)
+            _ => 0.75
+        }
+        let (px, py) = spot(u, v * d * 1.9 - 0.95)
+        t.to(mut s.beam, px, py)
+    }
+}
+
+/// The picture that belongs to a control. False when the sound itself fits best.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let t = kit.trace(1.0)
+    if id == WAVESHAPE || id == SHAPE || id == TIMBRE || id == DEPTH_1 + TO_TIMBRE || id == SOURCE_1 + TO_TIMBRE { graph_wave(mut s.beam, t, b) }
+    else if (id >= M_RANGE && id <= M_DEPTH) || id == DEPTH_1 + TO_MODULATION || id == SOURCE_1 + TO_MODULATION { graph_mod(mut s.beam, t, b) }
+    else if id == LEVEL_1 || id == GATE_1 { graph_gate(mut s.beam, b, b.plain(GATE_1).to_u64()) }
+    else if id == LEVEL_2 || id == GATE_2 || id == SOURCE_2 { graph_gate(mut s.beam, b, b.plain(GATE_2).to_u64()) }
+    else if id >= ATTACK && id <= ENV_TRIGGER { graph_contour(mut s.beam, t, b) }
+    else if id >= PERIOD && id <= PULSE_MODE { graph_pulser(mut s.beam, t, b) }
+    else if id >= SEQ_1 && id <= RANDOM_TRIGGER { graph_steps(mut s, b) }
+    else if id >= DEPTH_1 && id < DEPTH_1 + CABLES { graph_cable(mut s, b, id - DEPTH_1) }
+    else if id >= SOURCE_1 && id < SOURCE_1 + CABLES { graph_cable(mut s, b, id - SOURCE_1) }
+    else { return false }
+    true
+}

@@ -1,0 +1,13 @@
+/// The face of a weasel on blue, with a band of copper: the colours of the strip over the keys.
+namespace weasel
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x3A6CB4, 0x16305C, 1.0)
+    c.rect(0.0, 0.0, 256.0, 16.0, COPPER, 1.0)
+    c.rect(0.0, 16.0, 256.0, 4.0, BRIGHT_COPPER, 0.9)
+    let (x, y, k): (f32, f32, f32) = if fine { (112.0, 108.0, 1.05) } else { (106.0, 134.0, 1.2) }
+    head(mut c, x, y, k)
+    if fine {
+        c.icon_keys(0xE4DFD0, 0xFAF8F0)
+    }
+}

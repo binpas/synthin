@@ -1,0 +1,456 @@
+/// How terrapin makes its sound: 16 keys in two banks of eight lanes, one core for the engine that is chosen, and the
+/// hands of the player (sensors, tilt, pressure) turned into what the engines are told in `Lane` and `Glob`.
+namespace terrapin
+
+pub struct Voices {
+    priv rate: f32, priv fm: [FmCore; 2], priv sub: [SubCore; 2], priv add: [AddCore; 2], priv fold: [FoldCore; 2], priv voice: [VoiceCore; 2], priv voder: VoderCore, priv delay: DelayCore, priv drum: DrumCore, priv hiss: Vec<f32>
+    /// The sound that the effects send back: a copy of the mix, ten milliseconds late.
+    priv ring: Vec<f32>, priv ring_at: u64 = 0
+    priv g: Glob = Glob {}
+    /// For each lane: envelope, whether it still rises, whether a key struck it since the last tick, seconds since the
+    /// attack, the attack brightness, and the falling pitch.
+    priv env: [f32; 16] = [0.0; 16], priv rising: [bool; 16] = [false; 16], priv struck: [bool; 16] = [false; 16], priv age: [f32; 16] = [0.0; 16]
+    priv bite: [f32; 16] = [0.0; 16], priv fall: [f32; 16] = [0.0; 16]
+    /// The sensors and the tilt as each lane last heard them down, for the engines that hold the timbre of a note.
+    priv latch: [[f32; 6]; 16] = [[0.0; 6]; 16]
+    /// Whether a lane had a key down in the last tick, its pitch as it glides, and the weight of each key in a merged lane.
+    priv was: [bool; 16] = [false; 16], priv glide: [f32; 16] = [60.0; 16], priv weight: [f32; 16] = [0.0; 16]
+    /// The lane of each key, and what still rings in a lane apart from its envelope.
+    priv key_lane: [u64; 16] = [0; 16], priv owner: [u64; 16] = [0; 16], priv tail: [f32; 16] = [0.0; 16]
+    /// The four sensors with what the fingers add to them, and the pressing that adds it.
+    priv hand: [f32; 4] = [0.0; 4], priv press: f32 = 0.0
+    /// Phases of the LFOs: the rhythmic one of each group, and the slow ones.
+    priv phase: [f32; 5] = [0.0; 5]
+    priv sway: [f32; 6] = [0.0; 6], priv tilt_x: f32 = 0.0, priv tilt_y: f32 = 0.0, priv motion: f32 = 0.0
+    /// The chorus that the first sensor makes in one engine, and the low-pass that lamp 5 adds to another.
+    priv swirl_l: Vec<f32>, priv swirl_r: Vec<f32>, priv swirl_at: u64 = 0, priv swirl_phase: f32 = 0.0, priv post: [f32; 4] = [0.0; 4]
+    priv newest: u64 = 0, priv held: bool = false, priv since: f32 = 0.0, priv restart: bool = false, priv duck: f32 = 1.0
+}
+pub fn Voices.new(rate: f32) -> Voices { Voices { rate, fm: [FmCore.new(); 2], sub: [SubCore.new(); 2], add: [AddCore.new(); 2], fold: [FoldCore.new(); 2], voice: [VoiceCore.new(); 2], voder: VoderCore.new(rate * 2.0), delay: DelayCore.new(), drum: DrumCore.new(), hiss: kit.white(65536, 77), ring: kit.zeros(2048), swirl_l: kit.zeros(4096), swirl_r: kit.zeros(4096) } }
+pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT, KEYS) }
+
+fn sin_of(x: f32) -> f32 { x.sin() }
+fn lit(x: f32) -> bool { x > 0.5 }
+@derive(Copy, Eq) enum Route { Poly, Mono, Zones, Duo }
+@derive(Copy, Eq) enum Core { Fm, Sub, Add, Fold, Delay, Drums, Choir, Voder }
+
+/// Which keys make which voices: all of them, the lowest one, three groups, or the lowest and the rest.
+fn route_of(alg: u64, v: [f32]) -> Route {
+    match alg {
+        1 => if lit(v[LAMP + 1]) { .Duo } else { .Poly }
+        6 => if v[A] > 0.03 { .Duo } else { .Poly }
+        8 | 9 | 10 | 11 | 12 => .Zones
+        16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 => .Mono
+        30 => if lit(v[LAMP]) { .Poly } else { .Mono }
+        31 => .Poly
+        _ => .Poly
+    }
+}
+/// The engines whose LFO keeps a rhythm.
+fn alg_has_rhythm(alg: u64) -> bool { alg == 12 || (alg >= 16 && alg < 28 && alg != 18 && alg != 23) }
+/// The engines that hold the timbre of a note with the first lamp, as the manual describes them.
+fn holds(alg: u64) -> bool { alg < 9 || (alg >= 13 && alg < 16) }
+fn core_of(alg: u64) -> Core {
+    match alg {
+        3 | 12 | 15 | 19 | 21 | 22 | 26 => .Sub
+        2 | 4 | 5 | 18 | 24 => .Add
+        6 | 25 => .Fold
+        8 => .Delay
+        9 => .Drums
+        30 => .Choir
+        31 => .Voder
+        _ => .Fm
+    }
+}
+
+/// Steps of the clock in a second: eighth notes at the tempo, moved by the sea over two octaves each way.
+fn clock_of(v: [f32], alg: u64) -> f32 {
+    let base = v[TEMPO] / 60.0 * 2.0
+    let mult = if lit(v[LAMP + 5]) { 2.0f32 } else if lit(v[LAMP + 4]) { 1.5f32 } else { 1.0f32 }
+    base * mult * kit.pow2((v[SEA] - 0.5) * 4.0) * (if lit(v[LOW]) { 0.5f32 } else { 1.0f32 })
+}
+
+impl kit.Voices for Voices {
+    fn at_rate(v: Voices, rate: f32) -> Voices { Voices.new(rate) }
+    fn habits(v: Voices, value: [f32]) -> kit.Habits {
+        let alg = value[ENGINE].to_u64()
+        let mode = route_of(alg, value)
+        let arps = alg >= 24 && alg < 28
+        let climb = value[ARP_MODE].to_u64()
+        let steps: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0]
+        let (rate, octaves, way) = if arps {
+            let pattern = std.num.min((value[SUN] * 13.0).to_u64(), 12)
+            let way = match pattern { 0 => kit.Climb.Random, 1 | 2 | 3 | 4 => kit.Climb.Up, 5 | 6 | 7 | 8 => kit.Climb.Down, _ => kit.Climb.Both }
+            (clock_of(value, alg), if pattern == 3 || pattern == 4 || pattern == 7 || pattern == 8 || pattern >= 11 { 2u64 } else { 1u64 }, way)
+        } else {
+            (if climb == 0 { 0.0f32 } else { value[TEMPO] / 60.0 * steps[value[ARP_RATE].to_u64()] }, value[ARP_RANGE].to_u64() + 1, match climb { 2 => kit.Climb.Down, 3 => kit.Climb.Both, 4 => kit.Climb.Random, _ => kit.Climb.Up })
+        }
+        kit.Habits {
+            assign: if mode == .Mono { .Solo } else { .Poly }, turns: true, again: arps || alg == 9
+            portamento: if alg == 5 && value[SEA] > 0.03 { value[SEA] * value[SEA] * 2.5 } else { value[PORTAMENTO] }, mpe: lit(value[MPE]), bend_range: value[BEND], hold: lit(value[HOLD])
+            arpeggio: rate, octaves, climb: way
+        }
+    }
+    fn settings(v: Voices, value: [f32]) -> kit.Settings {
+        let slow = if lit(value[LOW]) { 2.0f32 } else { 1.0f32 }
+        let time = value[FX_TIME]
+        let echo = lit(value[FX])
+        let sway = kit.pow2(v.g.tilt_y * 0.5)
+        // Three engines have a reverb of their own on a sensor.
+        let alg = value[ENGINE].to_u64()
+        let extra = match alg { 18 => value[D] * 0.7, 26 => value[A] * 0.7, 27 => value[A] * 0.6, _ => 0.0 }
+        kit.Settings {
+            drive: value[DRIVE], chorus: 0
+            delay_time: std.f32.min((0.04 + 1.3 * time * time) * slow * sway, 1.6), delay_feed: 0.42, delay_mix: if echo { value[FX_MIX] } else { 0.0 }
+            reverb_time: std.f32.min(0.4 * std.f32.pow(75.0, time) * slow * sway, 30.0), reverb_damp: 0.4, reverb_mix: std.f32.min((if echo { 0.0 } else { value[FX_MIX] }) + extra, 1.0), volume: value[VOLUME]
+        }
+    }
+    fn level(v: Voices, lane: u64) -> f32 { std.f32.min(std.f32.max(v.env[v.key_lane[lane]], v.tail[v.key_lane[lane]]), 1.0) }
+    fn alive(v: Voices, lane: u64) -> bool { std.f32.max(v.env[v.key_lane[lane]], v.tail[v.key_lane[lane]]) > 0.0002 }
+    fn pressed(mut v: Voices) {}
+    fn strike(mut v: Voices, lane: u64, value: [f32]) { v.struck[lane] = true }
+    fn begin(mut v: Voices, b: kit.Board, value: [f32], mut keys: kit.Keys, dt: f32) {
+        v.look(value, mut keys, dt)
+        // The panel shows the bubble where the tilt is, with the sway in it.
+        b.set_word(.Sub, ((v.tilt_x * 32767.0 + 32768.0).to_u32() & 0xFFFF) | (((v.tilt_y * 32767.0 + 32768.0).to_u32() & 0xFFFF) << 16))
+    }
+    fn play(mut e: Voices, v: [f32], h: kit.Habits, mut keys: kit.Keys, mut left: [f32; 32], mut right: [f32; 32]) { e.sound(v, h, mut keys, mut left, mut right) }
+    fn after(mut v: Voices, value: [f32], mut left: [f32; 16], mut right: [f32; 16]) { v.finish(value, mut left, mut right) }
+}
+
+/// A step of the random walk that moves the gyroscope by itself.
+fn wander(x: f32, seed: u32, dt: f32) -> f32 { x + ((seed >> 8).to_f32() / 8388608.0 - 1.0) * dt * 2.2 - x * dt * 0.9 }
+
+/// What moves in every tick, also in silence: the gyroscope, the fingers, the LFOs. Fills `g`.
+fn Voices.look(mut e: Voices, v: [f32], mut keys: kit.Keys, dt: f32) {
+    let alg = v[ENGINE].to_u64()
+    let slow = if lit(v[LOW]) { 0.5f32 } else { 1.0f32 }
+    // The hand that holds the instrument: the pad, and the sway that moves it by itself, slowly and not evenly.
+    for i in 0..3u64 { e.sway[i] += dt * (0.09 + 0.07 * i.to_f32()) * (1.0 + 0.3 * sin_of(e.sway[i + 3] * 0.7)); e.sway[i] = e.sway[i].fract() }
+    keys.seed = kit.random(keys.seed)
+    e.sway[3] = wander(e.sway[3], keys.seed, dt)
+    keys.seed = kit.random(keys.seed)
+    e.sway[4] = wander(e.sway[4], keys.seed, dt)
+    e.sway[5] += dt
+    let hand = v[SWAY]
+    let sens = v[SENSITIVITY]
+    let sx = hand * (0.55 * sin_of(e.sway[0] * std.f32.TAU) + 0.3 * sin_of(e.sway[1] * std.f32.TAU + 1.3) + 0.6 * e.sway[3])
+    let sy = hand * (0.5 * sin_of(e.sway[1] * std.f32.TAU + 0.4) + 0.3 * sin_of(e.sway[2] * std.f32.TAU + 2.1) + 0.6 * e.sway[4])
+    let before_x = e.tilt_x
+    let before_y = e.tilt_y
+    e.tilt_x = std.f32.clamp((v[TILT_X] + sx) * sens, -1.0, 1.0)
+    e.tilt_y = std.f32.clamp((v[TILT_Y] + sy) * sens, -1.0, 1.0)
+    e.motion += (std.f32.min(((e.tilt_x - before_x).abs() + (e.tilt_y - before_y).abs()) / dt * 0.6, 1.0) - e.motion) * 0.05
+
+    // Fingers and wheel add to the sensor they are sent to, and fall back slowly.
+    let drive: f32 = keys.wheel
+    let any = false
+    let lowest: f32 = 1000.0
+    let highest: f32 = -1000.0
+    let held: u64 = 0
+    for i in 0..16u64 {
+        let k = keys.key[i]
+        if k.gate() {
+            any = true
+            held += 1
+            drive = std.f32.max(drive, k.touch)
+            lowest = std.f32.min(lowest, k.pitch)
+            highest = std.f32.max(highest, k.pitch)
+        }
+    }
+    e.press += if drive > e.press { (drive - e.press) * kit.pace(0.01, dt) } else { (drive - e.press) * kit.pace(v[SENSOR_RELEASE] / slow * 0.3, dt) }
+    let to = v[TOUCH_TO].to_u64()
+    let sensor: [f32; 4] = [0.0; 4]
+    for j in 0..4u64 { sensor[j] = std.f32.min(v[A + j] + (if to == j { e.press } else { 0.0 }), 1.0) }
+
+    // A phrase begins with the first key after silence.
+    e.restart = any && !e.held
+    e.held = any
+    e.since = if any { e.since + dt } else { 0.0 }
+    let rhythm: [f32; 3] = [1.0; 3]
+    let clock = clock_of(v, alg)
+    let l4 = lit(v[LAMP + 3])
+    let l6 = lit(v[LAMP + 5])
+    if alg == 12 { rhythm = if lit(v[LAMP + 4]) { [1.0; 3] } else if l4 { [2.0, 1.0, 0.5] } else if l6 { [0.5, 1.0, 2.0] } else { [1.0; 3] } }
+    let wave = (if lit(v[LAMP + 1]) { 1u64 } else { 0 }) + (if lit(v[LAMP + 2]) { 2u64 } else { 0 })
+    let shape = match wave { 0 => 0u64, 1 => 1, 2 => 2, _ => 3 }
+    // The engines with a rhythm take a tempo; the others a slow LFO from the sea.
+    let slow_hz = 0.08 * std.f32.pow(150.0, v[SEA]) * slow
+    let rhythmic = alg_has_rhythm(alg)
+    let first = if rhythmic { clock } else { slow_hz }
+    if e.restart { for i in 0..5u64 { e.phase[i] = 0.0 } }
+    for i in 0..3u64 { e.phase[i] = (e.phase[i] + first * rhythm[i] * dt).fract() }
+    e.phase[3] = (e.phase[3] + 0.08 * std.f32.pow(150.0, v[SUN]) * slow * dt).fract()
+    e.g = Glob {
+        sea: v[SEA], sun: v[SUN], slow, lowest: if any { lowest } else { 60.0 }, highest: if any { highest } else { 60.0 }
+        lfo: (e.phase[0] * std.f32.TAU).sin(), lfo3: rhythm_wave(e.phase[0], shape, false) * 2.0 - 1.0, lfo2: (e.phase[3] * std.f32.TAU).sin(), phase: e.phase[0], clock
+        tilt_x: e.tilt_x, tilt_y: e.tilt_y, motion: e.motion, syllable: e.phase[4], sensor: v[SENSOR_RELEASE] / slow, tilt_z: std.f32.min(std.f32.sqrt(e.tilt_x * e.tilt_x + e.tilt_y * e.tilt_y), 1.0)
+        held, attack: v[ATTACK] / slow, release: v[NOTE_RELEASE] / slow, a: sensor[0], b: sensor[1], c: sensor[2], d: sensor[3], rhythm, wave: shape, sharp: lit(v[LAMP])
+    }
+    for i in 0..6u64 { e.g.lamp[i] = lit(v[LAMP + i]) }
+}
+
+
+/// The zone of a key: three groups of twelve, as the three mono keyboards of the original.
+fn zone_of(note: u32) -> u64 { if note < 48 { 0 } else if note < 60 { 1 } else { 2 } }
+
+/// A wave of the rhythmic LFO from 0 to 1: a triangle, a falling saw, a rising saw or a square. The sharp form is pointed.
+fn rhythm_wave(phase: f32, shape: u64, sharp: bool) -> f32 {
+    let x = match shape {
+        0 => 1.0 - (phase * 2.0 - 1.0).abs()
+        1 => 1.0 - phase
+        2 => phase
+        _ => if phase < 0.5 { 1.0 } else { 0.0 }
+    }
+    if sharp { x * x * x } else { x }
+}
+
+/// Joins the keys of `member` into one voice that glides between them: the newest key rules, and an older one that
+/// is pressed harder pulls the pitch toward it.
+fn Voices.merge(mut e: Voices, keys: kit.Keys, key: [Lane; 16], member: [bool; 16], slot: u64, again: bool, tau: f32, dt: f32) -> Lane {
+    let newest: u64 = 0
+    let count: u64 = 0
+    for i in 0..16u64 { if member[i] { count += 1; if keys.key[i].age >= newest { newest = keys.key[i].age } } }
+    let sum: f32 = 0.0
+    let weights: f32 = 0.0
+    let touch: f32 = 0.0
+    let struck = false
+    let lead: u64 = 0
+    for i in 0..16u64 {
+        if !member[i] { e.weight[i] = 0.0; continue }
+        let target = if keys.key[i].age == newest { 1.0 } else { 0.9 * keys.key[i].touch * keys.key[i].touch }
+        e.weight[i] += (target - e.weight[i]) * 0.3
+        sum += e.weight[i] * key[i].pitch
+        weights += e.weight[i]
+        touch = std.f32.max(touch, key[i].touch)
+        if e.struck[i] { struck = true }
+        if keys.key[i].age == newest { lead = i }
+    }
+    let l = key[lead]
+    if count == 0 { l = Lane { pitch: e.glide[slot], note: e.glide[slot], index: slot } }
+    else {
+        let goal = sum / std.f32.max(weights, 0.0001)
+        e.glide[slot] = if e.was[slot] { e.glide[slot] + (goal - e.glide[slot]) * kit.pace(tau, dt) } else { goal }
+        l.pitch = e.glide[slot]
+        l.touch = touch
+        l.gate = true
+        l.strike = struck && (again || !e.was[slot])
+        l.index = slot
+        e.owner[slot] = lead
+    }
+    e.was[slot] = count > 0
+    l
+}
+
+/// The voices for this tick: what the keys make of them, and what each one hears of the player's hands.
+fn Voices.lanes(mut e: Voices, alg: u64, v: [f32], h: kit.Habits, keys: kit.Keys, dt: f32) -> [Lane; 16] {
+    let g = e.g
+    let mode = route_of(alg, v)
+    let tuning = v[TUNING].to_u64()
+    let drop = (g.slow - 1.0) * 24.0
+    let amount = v[VELOCITY]
+    let key: [Lane; 16] = [Lane {}; 16]
+    for i in 0..16u64 {
+        let k = keys.key[i]
+        let hit = 0.7 + (k.velocity - 0.7) * amount
+        key[i] = Lane { pitch: k.pitch + (offset(tuning, v, k.pitch) + v[TUNE]) / 100.0 + keys.bent(i, h) + drop + g.tilt_x * 0.7, note: k.pitch, vel: hit, touch: k.touch, gate: k.gate(), strike: e.struck[i], index: i }
+    }
+    let out: [Lane; 16] = [Lane {}; 16]
+    let again = h.again
+    let tau = std.f32.max(h.portamento * 0.3, 0.012)
+    match mode {
+        .Poly => { out = key; for i in 0..16u64 { e.key_lane[i] = i } }
+        .Mono => { out[0] = key[0]; for i in 0..16u64 { e.key_lane[i] = if i == 0 { 0 } else { 15 } } }
+        .Zones => {
+            for z in 0..3u64 {
+                let member: [bool; 16] = [false; 16]
+                for i in 0..16u64 { member[i] = keys.key[i].gate() && zone_of(keys.key[i].note) == z }
+                out[z] = e.merge(keys, key, member, z, again, tau, dt)
+            }
+            for i in 0..16u64 { let z = zone_of(keys.key[i].note); e.key_lane[i] = if e.owner[z] == i { z } else { 15 } }
+        }
+        .Duo => {
+            let low: u64 = 16
+            let least = 1000.0f32
+            for i in 0..16u64 { if keys.key[i].gate() && keys.key[i].pitch < least { least = keys.key[i].pitch; low = i } }
+            let one: [bool; 16] = [false; 16]
+            let rest: [bool; 16] = [false; 16]
+            for i in 0..16u64 { if keys.key[i].gate() { if i == low { one[i] = true } else { rest[i] = true } } }
+            out[0] = e.merge(keys, key, one, 0, true, 0.005, dt)
+            out[1] = e.merge(keys, key, rest, 1, again, std.f32.max(v[A] * 0.4, 0.012), dt)
+            for i in 0..16u64 { e.key_lane[i] = if e.owner[0] == i { 0 } else if e.owner[1] == i { 1 } else { 15 } }
+        }
+    }
+    // With lamp 4, a rhythm begins again with every note, also when it does not strike a voice anew.
+    let newest = newest_key(keys)
+    if newest != e.newest && alg_has_rhythm(alg) && lit(v[LAMP + 3]) { for j in 0..3u64 { e.phase[j] = 0.0 } }
+    e.newest = newest
+    let pressing = v[TOUCH_TO].to_u64() == 4
+    let held = holds(alg) && lit(v[LAMP])
+    for i in 0..16u64 {
+        let l = out[i]
+        let hit = l.vel
+        if l.strike {
+            e.age[i] = 0.0
+            e.bite[i] = hit
+            e.fall[i] = 1.0
+            e.rising[i] = true
+        } else {
+            e.age[i] += dt
+            e.bite[i] -= e.bite[i] * kit.pace(0.3 / g.slow, dt)
+            e.fall[i] -= e.fall[i] * kit.pace(0.09 / g.slow, dt)
+        }
+        if !l.gate { e.rising[i] = false; e.env[i] -= e.env[i] * std.f32.min(kit.pace(g.release * 0.25, dt), 1.0); if e.env[i] < 0.00001 { e.env[i] = 0.0 } }
+        else if e.rising[i] {
+            e.env[i] += (1.2 - e.env[i]) * kit.pace(std.f32.max(g.attack * (1.5 - hit), 0.0015) * 0.4, dt)
+            if e.env[i] >= 1.0 { e.env[i] = 1.0; e.rising[i] = false }
+        } else { e.env[i] += (1.0 - e.env[i]) * 0.2 }
+        let mine = [g.a, g.b, g.c, g.d, g.tilt_x, g.tilt_y]
+        if held { if l.gate { e.latch[i] = mine } else { mine = e.latch[i] } }
+        l.pitch += (mine[4] - g.tilt_x) * 0.7
+        let drive = if pressing { std.f32.max(l.touch, e.press) } else { 0.0 }
+        let fan = (i.to_f32() - 7.5) / 7.5 * (if i % 2 == 0 { 1.0 } else { -1.0 })
+        l.env = e.env[i]
+        l.level = (0.2 + hit * hit) * (1.0 + 0.8 * drive)
+        l.bright = (hit - 0.7) * 2.0 + l.touch * 0.8
+        l.bite = e.bite[i]
+        l.a = mine[0]
+        l.b = mine[1]
+        l.c = mine[2]
+        l.d = mine[3]
+        l.tilt_x = mine[4]
+        l.tilt_y = mine[5]
+        l.age = e.age[i]
+        l.fall = e.fall[i]
+        l.lfo = rhythm_wave(e.phase[if alg == 12 { i % 3 } else { 0 }], g.wave, g.sharp)
+        l.pan = if mode == .Zones { 0.5 + (i.to_f32() - 1.0) * 0.3 * v[SPREAD] } else { 0.5 + 0.5 * fan * v[SPREAD] * 0.8 }
+        out[i] = l
+    }
+    for i in 0..16u64 { e.struck[i] = false }
+    out
+}
+
+fn Voices.sound(mut e: Voices, v: [f32], h: kit.Habits, mut keys: kit.Keys, mut left: [f32; 32], mut right: [f32; 32]) {
+    let alg = v[ENGINE].to_u64()
+    let lane = e.lanes(alg, v, h, keys, kit.TICK.to_f32() / e.rate)
+    let fine = e.rate * 2.0
+    let echo: [f32; 32] = [0.0; 32]
+    let back = (e.ring_at + 2048 - 1000) & 2047
+    for n in 0..32u64 { echo[n] = e.ring[(back + n) & 2047] }
+    keys.seed = kit.random(keys.seed)
+    let from = (keys.seed >> 12).to_u64() % 60000
+    for bank in 0..2u64 {
+        let any = false
+        for i in 0..8u64 { if lane[bank * 8 + i].env > 0.00002 || lane[bank * 8 + i].gate || e.tail[bank * 8 + i] > 0.00002 { any = true } }
+        if !any { continue }
+        let side: [f32; 8] = [0.5; 8]
+        for i in 0..8u64 { side[i] = lane[bank * 8 + i].pan }
+        match core_of(alg) {
+            .Fm => {
+                let plan: [FmP; 8] = [FmP {}; 8]
+                for i in 0..8u64 { plan[i] = fm_plan(alg, lane[bank * 8 + i], e.g) }
+                if alg == 10 { plan[0] = frog(lane, e.g); for i in 1..8u64 { plan[i] = FmP {} } }
+                e.fm[bank].aim(plan, fine)
+                e.fm[bank].play(echo, e.hiss, from, lanes(side), mut left, mut right)
+            }
+            .Sub => {
+                let plan: [SubP; 8] = [SubP {}; 8]
+                for i in 0..8u64 { plan[i] = sub_plan(alg, lane[bank * 8 + i], e.g) }
+                e.sub[bank].aim(plan, fine)
+                e.sub[bank].play(e.hiss, from, lanes(side), mut left, mut right)
+            }
+            .Add => {
+                let plan: [AddP; 8] = [AddP {}; 8]
+                for i in 0..8u64 { plan[i] = add_plan(alg, lane[bank * 8 + i], e.g) }
+                e.add[bank].aim(plan, fine)
+                e.add[bank].play(echo, e.hiss, from, lanes(side), mut left, mut right)
+            }
+            .Fold => {
+                let plan: [FoldP; 8] = [FoldP {}; 8]
+                for i in 0..8u64 { plan[i] = fold_plan(alg, lane[bank * 8 + i], e.g) }
+                e.fold[bank].aim(plan, fine)
+                e.fold[bank].play(e.hiss, from, lanes(side), mut left, mut right)
+            }
+            .Delay => {
+                if bank == 1 { continue }
+                let plan: [DelayP; 8] = [DelayP {}; 8]
+                for i in 0..3u64 { plan[i] = hollow(lane[i], e.g) }
+                e.delay.aim(plan, fine)
+                e.delay.play(echo, e.hiss, from, lanes(side), mut left, mut right)
+                for i in 0..3u64 { e.tail[i] = e.delay.level[i] * 4.0 }
+            }
+            .Drums => {
+                if bank == 1 { continue }
+                let (k, p) = drums(lane, e.g)
+                let pan: [f32; 3] = [lane[0].pan, lane[1].pan, lane[2].pan]
+                e.drum.play(p, k, fine, mut left, mut right, pan)
+                for i in 0..3u64 { e.tail[i] = e.drum.level[i] * 4.0 }
+            }
+            .Choir => {
+                let plan: [VoiceP; 8] = [VoiceP {}; 8]
+                for i in 0..8u64 { plan[i] = choir(lane[bank * 8 + i], e.g) }
+                e.voice[bank].aim(plan, fine)
+                e.voice[bank].play(e.hiss, from, lanes(side), mut left, mut right)
+            }
+            .Voder => {
+                if bank == 1 { continue }
+                let p = voder(lane, e.g)
+                e.voder.aim(p)
+                e.voder.play(p, fine, mut left, mut right)
+                e.tail[0] = e.voder.level * 4.0
+            }
+        }
+    }
+    for n in 0..32u64 { e.ring[(e.ring_at + n) & 2047] = std.f32.clamp((left[n] + right[n]) * 0.5, -4.0, 4.0) }
+    e.ring_at = (e.ring_at + 32) & 2047
+}
+
+
+/// The level that brings the engines, which are each measured against their own sensors, up to where the other synths are.
+priv const MAKEUP: f32 = 1.7
+
+fn Voices.finish(mut e: Voices, value: [f32], mut left: [f32; 16], mut right: [f32; 16]) {
+    let alg = value[ENGINE].to_u64()
+    for i in 0..kit.TICK { left[i] *= MAKEUP; right[i] *= MAKEUP }
+    if alg == 2 && value[A] > 0.001 {
+        // A chorus of two moving taps, for each side one.
+        let amount = value[A]
+        for i in 0..kit.TICK {
+            e.swirl_phase = (e.swirl_phase + 0.7 / e.rate).fract()
+            e.swirl_l[e.swirl_at] = left[i]
+            e.swirl_r[e.swirl_at] = right[i]
+            let da = (0.012 + 0.004 * (e.swirl_phase * std.f32.TAU).sin()) * e.rate
+            let db = (0.0145 + 0.004 * (e.swirl_phase * std.f32.TAU + 2.1).sin()) * e.rate
+            let at = e.swirl_at + 4096
+            let ia = da.to_u64()
+            let ib = db.to_u64()
+            let fa = da - ia.to_f32()
+            let fb = db - ib.to_f32()
+            let la = e.swirl_l[(at - ia) & 4095] * (1.0 - fa) + e.swirl_l[(at - ia - 1) & 4095] * fa
+            let rb = e.swirl_r[(at - ib) & 4095] * (1.0 - fb) + e.swirl_r[(at - ib - 1) & 4095] * fb
+            left[i] = left[i] * (1.0 - 0.5 * amount) + la * 0.9 * amount
+            right[i] = right[i] * (1.0 - 0.5 * amount) + rb * 0.9 * amount
+            e.swirl_at = (e.swirl_at + 1) & 4095
+        }
+    }
+    if alg == 28 && lit(value[LAMP + 4]) {
+        // Lamp 5 adds a second low-pass after the effects of the engine, shut by the fourth sensor.
+        let k = 1.0 - (0.0 - std.f32.TAU * 16000.0 * kit.pow2(0.0 - value[D] * 6.0) / e.rate).exp()
+        let k = std.f32.min(k, 0.9)
+        for i in 0..kit.TICK {
+            e.post[0] += (left[i] - e.post[0]) * k
+            e.post[1] += (right[i] - e.post[1]) * k
+            e.post[2] += (e.post[0] - e.post[2]) * k
+            e.post[3] += (e.post[1] - e.post[3]) * k
+            left[i] = e.post[2]
+            right[i] = e.post[3]
+        }
+    }
+}
+
+/// The clock of the newest key that is down.
+fn newest_key(k: kit.Keys) -> u64 {
+    let best: u64 = 0
+    for i in 0..16u64 { if k.key[i].gate() && k.key[i].age > best { best = k.key[i].age } }
+    best
+}

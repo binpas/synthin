@@ -2,7 +2,7 @@
 /// window, all from Blood.
 Package {
     name: "kit.plugin"
-    version: "0.2.0"
+    version: "0.3.0"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }]
     ffi: Ffi {
         symbols: [

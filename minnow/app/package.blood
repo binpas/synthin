@@ -1,7 +1,7 @@
 /// minnow as a program.
 Package {
     name: "minnow.app"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "minnow.app.main"
     deps: [Dep { name: "kit" }, Dep { name: "kit.io", allow_ffi: true }, Dep { name: "kit.app", allow_ffi: true }, Dep { name: "minnow" }]
     ffi: Ffi {

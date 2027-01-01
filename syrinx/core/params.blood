@@ -1,0 +1,176 @@
+/// The controls of syrinx and what is special about it. The parts follow the patch synthesizer of Erica Synths,
+/// which in turn follows the EMS Synthi: three oscillators, a filter, a ring modulator, a trapezoid envelope, a
+/// delay, and a matrix of 16 sources and 16 destinations with a pin at each crossing. After the parts come the
+/// sequencer and the habits of the keys; the pins are the last 256 controls.
+namespace syrinx
+
+pub const O1_TUNE: u64 = 0
+pub const O1_OCTAVE: u64 = 1
+pub const O1_SHAPE: u64 = 2
+pub const O1_SQUARE: u64 = 3
+pub const O1_SINE: u64 = 4
+pub const O1_BENDS: u64 = 5
+pub const O2_TUNE: u64 = 6
+pub const O2_OCTAVE: u64 = 7
+pub const O2_SHAPE: u64 = 8
+pub const O2_SQUARE: u64 = 9
+pub const O2_SAW: u64 = 10
+pub const O2_BENDS: u64 = 11
+pub const SYNC: u64 = 12
+pub const O3_TUNE: u64 = 13
+pub const O3_SHAPE: u64 = 14
+pub const O3_SQUARE: u64 = 15
+pub const O3_TRIANGLE: u64 = 16
+pub const O3_KEYS: u64 = 17
+pub const NOISE_TONE: u64 = 18
+pub const NOISE: u64 = 19
+pub const SH_RATE: u64 = 20
+pub const SH_LEVEL: u64 = 21
+pub const SH_GATE: u64 = 22
+pub const SH_OUT: u64 = 23
+pub const HPF: u64 = 24
+pub const LPF: u64 = 25
+pub const RES: u64 = 26
+pub const FILTER_CV: u64 = 27
+pub const FILTER_LEVEL: u64 = 28
+pub const FILTER_KEYS: u64 = 29
+pub const RING_B: u64 = 30
+pub const RING_LEVEL: u64 = 31
+pub const TZ_ATTACK: u64 = 32
+pub const TZ_ON: u64 = 33
+pub const TZ_DECAY: u64 = 34
+pub const TZ_OFF: u64 = 35
+pub const TZ_LEVEL: u64 = 36
+pub const TZ_SIGNAL: u64 = 37
+pub const TZ_GATE: u64 = 38
+pub const OUT1_LEVEL: u64 = 39
+pub const OUT1_PAN: u64 = 40
+pub const OUT1_TONE: u64 = 41
+pub const OUT2_LEVEL: u64 = 42
+pub const OUT2_PAN: u64 = 43
+pub const OUT2_TONE: u64 = 44
+pub const FX_TIME: u64 = 45
+pub const FX_FEED: u64 = 46
+pub const FX_KIND: u64 = 47
+pub const FX_LEVEL: u64 = 48
+/// The joystick: its two controls come one after the other, up and then right, so that one pad moves both.
+pub const JOY_Y: u64 = 49
+pub const JOY_X: u64 = 50
+pub const JOY_Y_LEVEL: u64 = 51
+pub const JOY_X_LEVEL: u64 = 52
+pub const SEQ_ON: u64 = 53
+pub const SEQ_LENGTH: u64 = 54
+pub const SEQ_RATE: u64 = 55
+pub const SEQ_DIRECTION: u64 = 56
+/// The first of the 16 steps.
+pub const STEP: u64 = 57
+pub const ASSIGN: u64 = 73
+pub const PORTAMENTO: u64 = 74
+pub const TUNE: u64 = 75
+pub const BEND: u64 = 76
+pub const ARP_MODE: u64 = 77
+pub const ARP_RANGE: u64 = 78
+pub const ARP_RATE: u64 = 79
+pub const SPREAD: u64 = 80
+pub const MPE: u64 = 81
+pub const HOLD: u64 = 82
+pub const DRIVE: u64 = 83
+pub const REVERB_TIME: u64 = 84
+pub const REVERB_DAMP: u64 = 85
+pub const REVERB_MIX: u64 = 86
+pub const VOLUME: u64 = 87
+/// The first pin. The pin of source row `r` and destination column `c`, both from 0, is `PINS + r * 16 + c`.
+pub const PINS: u64 = 88
+pub const CONTROL_COUNT: u64 = PINS + 256
+
+/// What stands on the glass for the rows of the matrix: the sources.
+pub const ROW_NAMES: [str; 16] = ["OSC1 SQR", "OSC1 SIN", "OSC2", "OSC3 TRI", "OSC3 S&H", "NOISE", "VELOCITY", "PRESSURE", "WHEEL", "FILTER", "TRAPEZOID", "ENV SIG", "RING", "EFFECTS", "JOY Y", "JOY X"]
+/// And for the columns: the destinations.
+pub const COLUMN_NAMES: [str; 16] = ["OUT 1", "PAN", "OUT 2", "ENV IN", "RING A", "FX IN", "FILT IN", "OSC1 FRQ", "OSC2 FRQ", "OSC3 FRQ", "SHAPE", "DECAY", "S&H IN", "FILT FRQ", "LEVEL 1", "LEVEL 2"]
+/// The letters of the columns on the panel.
+pub const COLUMN_LETTERS: str = "ABCDEFGHIJKLMNOP"
+
+fn turn(key: str, name: str, section: str, choices: str, init: f32) -> kit.Spec {
+    let top = choices.split("|").len().to_u32() - 1
+    kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Names, hi: top.to_f32(), init, steps: top, choices: choices.clone() }
+}
+fn switch(key: str, name: str, section: str, init: f32) -> kit.Spec { turn(key, name, section, "OFF|ON", init) }
+fn amount(key: str, name: str, section: str, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Percent, init } }
+/// From -100 to 100 percent, with 0 in the middle.
+fn signed(key: str, name: str, section: str, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Signed, lo: -1.0, hi: 1.0, init } }
+fn seconds(key: str, name: str, section: str, lo: f32, hi: f32, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Seconds, lo, hi, init } }
+fn hertz(key: str, name: str, section: str, lo: f32, hi: f32, init: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: name.clone(), section: section.clone(), unit: .Hertz, lo, hi, init } }
+/// The fine tuning of an oscillator: two octaves each way, finer in the middle.
+fn tuning(key: str, section: str) -> kit.Spec { kit.Spec { key: key.clone(), name: "TUNE", section: section.clone(), unit: .Interval, lo: -1200.0, hi: 1200.0 } }
+fn octave(key: str, section: str, init: f32, low: f32) -> kit.Spec { kit.Spec { key: key.clone(), name: "OCTAVE", section: section.clone(), unit: .Number, lo: low, hi: 1.0, init, steps: (1.0 - low).to_u32() } }
+
+fn specs() -> Vec<kit.Spec> {
+    let out: Vec<kit.Spec> = [
+        tuning("o1_tune", "OSC 1 "), octave("o1_octave", "OSC 1 ", 0.0, -3.0), signed("o1_shape", "SHAPE", "OSC 1 ", 0.0), amount("o1_square", "SQUARE", "OSC 1 ", 0.8), amount("o1_sine", "SINE", "OSC 1 ", 0.8), turn("o1_bends", "BENDS", "OSC 1 ", "PWM|BOTH|SINE", 1.0)
+        tuning("o2_tune", "OSC 2 "), octave("o2_octave", "OSC 2 ", 0.0, -3.0), amount("o2_shape", "SHAPE", "OSC 2 ", 0.0), amount("o2_square", "SQUARE", "OSC 2 ", 0.8), amount("o2_saw", "SAW", "OSC 2 ", 0.8), turn("o2_bends", "BENDS", "OSC 2 ", "PWM|BOTH|SAW", 1.0)
+        turn("sync", "SYNC", "OSC 2 ", "FREE|SYNC", 0.0)
+        hertz("o3_tune", "TUNE", "OSC 3 ", 0.03, 5000.0, 2.0), signed("o3_shape", "SHAPE", "OSC 3 ", 0.0), amount("o3_square", "SQUARE", "OSC 3 ", 0.8), amount("o3_triangle", "TRIANGLE", "OSC 3 ", 0.8), turn("o3_keys", "KEYS", "OSC 3 ", "FREE|KEYS", 0.0)
+        signed("noise_tone", "TONE", "NOISE ", 0.0), amount("noise", "LEVEL", "NOISE ", 0.5)
+        hertz("sh_rate", "RATE", "S&H ", 0.1, 10000.0, 6.0), amount("sh_level", "LEVEL", "S&H ", 0.8), turn("sh_gate", "CLOCK", "S&H ", "FREE|GATE", 0.0), turn("sh_out", "ROW 5", "S&H ", "OSC 3|S&H", 0.0)
+        hertz("hpf", "HPF", "FILTER ", 10.0, 10000.0, 10.0), hertz("lpf", "LPF", "FILTER ", 30.0, 20000.0, 2400.0), amount("res", "RES", "FILTER ", 0.15), turn("filter_cv", "CV TO", "FILTER ", "HPF|BOTH|LPF", 2.0), amount("filter_level", "LEVEL", "FILTER ", 0.8), amount("filter_keys", "KEYS", "FILTER ", 0.0)
+        turn("ring_b", "SOURCE B", "RING ", "OSC 2|OSC 3|NOISE|FILTER|ENV SIG", 0.0), amount("ring_level", "LEVEL", "RING ", 0.8)
+        seconds("tz_attack", "ATTACK", "TRAP ", 0.006, 0.85, 0.012), seconds("tz_on", "ON", "TRAP ", 0.001, 1.5, 0.3), seconds("tz_decay", "DECAY", "TRAP ", 0.016, 2.0, 0.35), seconds("tz_off", "OFF", "TRAP ", 0.014, 1.3, 1.3)
+        amount("tz_level", "LEVEL", "TRAP ", 0.6), amount("tz_signal", "SIGNAL", "TRAP ", 0.8), turn("tz_gate", "ON TIME", "TRAP ", "TIMED|GATE", 1.0)
+        amount("out1_level", "LEVEL", "OUT 1 ", 0.8), signed("out1_pan", "PAN", "OUT 1 ", 0.0), signed("out1_tone", "TONE", "OUT 1 ", 0.0)
+        amount("out2_level", "LEVEL", "OUT 2 ", 0.8), signed("out2_pan", "PAN", "OUT 2 ", 0.0), signed("out2_tone", "TONE", "OUT 2 ", 0.0)
+        seconds("fx_time", "TIME", "DELAY ", 0.02, 1.2, 0.3), amount("fx_feed", "FEEDBACK", "DELAY ", 0.4), turn("fx_kind", "KIND", "DELAY ", "TAPE|BUCKET", 0.0), amount("fx_level", "LEVEL", "DELAY ", 0.5)
+        signed("joy_y", "Y", "JOY ", 0.0), signed("joy_x", "X", "JOY ", 0.0), amount("joy_y_level", "Y LEVEL", "JOY ", 0.5), amount("joy_x_level", "X LEVEL", "JOY ", 0.5)
+        switch("seq_on", "RUN", "SEQ ", 0.0), kit.Spec { key: "seq_length", name: "LENGTH", section: "SEQ ", unit: .Number, lo: 1.0, hi: 16.0, init: 8.0, steps: 15 }, hertz("seq_rate", "RATE", "SEQ ", 0.3, 24.0, 4.0), turn("seq_direction", "PLAYS", "SEQ ", "FORWARD|BACK|BOTH|RANDOM", 0.0)
+    ]
+    for i in 0..16u64 { out.push(kit.Spec { key: "step${i + 1}", name: "${i + 1}", section: "SEQ STEP ", unit: .Number, lo: 0.0, hi: 37.0, init: 0.0, steps: 37 }) }
+    let rest: Vec<kit.Spec> = [
+        turn("assign", "VOICES", "", "MONO|POLY", 0.0), seconds("portamento", "GLIDE", "", 0.001, 5.0, 0.001), kit.Spec { key: "tune", name: "TUNE", unit: .Cents, lo: -100.0, hi: 100.0 }
+        kit.Spec { key: "bend", name: "BEND", unit: .Semitones, hi: 12.0, init: 2.0, steps: 12 }
+        turn("arp_mode", "ARPEGGIO", "", "OFF|UP|DOWN|U&D|RANDOM", 0.0), turn("arp_range", "RANGE", "ARP ", "1|2|3|4", 0.0), hertz("arp_rate", "RATE", "ARP ", 1.0, 20.0, 8.0)
+        amount("spread", "SPREAD", "", 0.3), switch("mpe", "MPE", "", 0.0), switch("hold", "HOLD", "", 0.0)
+        amount("drive", "DRIVE", "", 0.0), seconds("reverb_time", "SPACE", "", 0.3, 30.0, 2.5), amount("reverb_damp", "DAMP", "", 0.4), amount("reverb_mix", "REVERB", "", 0.12), amount("volume", "VOLUME", "", 0.55)
+    ]
+    for s in rest { out.push(s.clone()) }
+    for r in 0..16u64 {
+        for c in 0..16u64 {
+            out.push(turn("pin.${r + 1}.${c + 1}", "${ROW_NAMES[r]} > ${COLUMN_NAMES[c]}", "", "OFF|WEAK|MEDIUM|STRONG", 0.0))
+        }
+    }
+    out
+}
+
+/// The pages of the Push: what the encoders move. The pins are too many for it.
+priv const PUSH_PAGES: [[u64; 8]; 8] = [
+    [O1_TUNE, O1_OCTAVE, O1_SHAPE, O1_SQUARE, O1_SINE, O1_BENDS, SYNC, O2_TUNE]
+    [O2_OCTAVE, O2_SHAPE, O2_SQUARE, O2_SAW, O2_BENDS, O3_TUNE, O3_SHAPE, O3_KEYS]
+    [O3_SQUARE, O3_TRIANGLE, NOISE_TONE, NOISE, SH_RATE, SH_LEVEL, SH_GATE, SH_OUT]
+    [HPF, LPF, RES, FILTER_CV, FILTER_LEVEL, FILTER_KEYS, RING_B, RING_LEVEL]
+    [TZ_ATTACK, TZ_ON, TZ_DECAY, TZ_OFF, TZ_LEVEL, TZ_SIGNAL, TZ_GATE, JOY_Y_LEVEL]
+    [OUT1_LEVEL, OUT1_PAN, OUT1_TONE, OUT2_LEVEL, OUT2_PAN, OUT2_TONE, JOY_X_LEVEL, SEQ_ON]
+    [FX_TIME, FX_FEED, FX_KIND, FX_LEVEL, DRIVE, REVERB_TIME, REVERB_MIX, VOLUME]
+    [SEQ_LENGTH, SEQ_RATE, SEQ_DIRECTION, ARP_MODE, ARP_RATE, PORTAMENTO, ASSIGN, HOLD]
+]
+/// The white of the print, the red of the pins, and the green of the lamps in the glass.
+priv const PUSH_PALETTE: [kit.Paint; 8] = [
+    kit.Paint { index: kit.LED_ONE, ink: 0xFF3A2A }, kit.Paint { index: kit.LED_ONE_DIM, ink: 0x601008 }, kit.Paint { index: kit.LED_TWO, ink: 0xE8E8E0 }, kit.Paint { index: kit.LED_TWO_DIM, ink: 0x50504C }
+    kit.Paint { index: kit.LED_ALL, ink: 0xFF5A40 }, kit.Paint { index: kit.LED_SCALE, ink: 0xF0F0E8 }, kit.Paint { index: kit.LED_FAINT, ink: 0x60605C }
+    kit.Paint { index: kit.LED_HOT, ink: 0xFFFFFF },
+]
+priv const WIRING: [kit.Wiring; 12] = [
+    kit.Wiring { cc: 5, id: PORTAMENTO }, kit.Wiring { cc: 7, id: VOLUME }, kit.Wiring { cc: 71, id: RES }, kit.Wiring { cc: 72, id: TZ_DECAY }, kit.Wiring { cc: 73, id: TZ_ATTACK }
+    kit.Wiring { cc: 74, id: LPF }, kit.Wiring { cc: 75, id: HPF }, kit.Wiring { cc: 76, id: SH_RATE }, kit.Wiring { cc: 77, id: FX_FEED }, kit.Wiring { cc: 78, id: FX_TIME }
+    kit.Wiring { cc: 79, id: SEQ_RATE }, kit.Wiring { cc: 91, id: REVERB_MIX },
+]
+
+pub fn model() -> kit.Model {
+    kit.Model {
+        // The class spells "syrinx" and "vst3 v1".
+        name: "syrinx", class: (0x737972696E780000, 0x7673743320763101), controls: specs(), layer: 0, prefix: []
+        // INIT is the last sound and the first that plays.
+        factory: [f.clone() for f in FACTORY], first: FACTORY.len() - 1, wiring: [w for w in WIRING]
+        desk: kit.Desk {
+            tabs: ["OSC 1 2", "OSC 2 3", "NOISE S&H", "FILTER", "TRAPEZOID", "OUTPUT", "SPACE", "PLAYING"], pages: PUSH_PAGES, own: 0
+            inks: [0xFF5A40, 0xF0F0E8, 0x6AD08A], palette: PUSH_PALETTE, voices: [], master: VOLUME, swing: LPF
+        }
+    }
+}

@@ -1,0 +1,557 @@
+/// Eight lanes that each hold a whole synth: three oscillators, noise, a sample and hold, a filter, a ring
+/// modulator, a trapezoid with its amplifier, and two outputs, wired by a matrix of pins. Lane `i` of every
+/// vector belongs to key `i`. The matrix is read once for each sample, and the sources of the sample before
+/// are what feeds the inputs, so that every loop has a delay in it.
+namespace syrinx
+
+/// The rows of the matrix: what can be sent.
+pub const R_SQUARE1: u64 = 0
+pub const R_SINE1: u64 = 1
+pub const R_OSC2: u64 = 2
+pub const R_TRI3: u64 = 3
+pub const R_SQUARE3: u64 = 4
+pub const R_NOISE: u64 = 5
+pub const R_VELOCITY: u64 = 6
+pub const R_PRESSURE: u64 = 7
+pub const R_WHEEL: u64 = 8
+pub const R_FILTER: u64 = 9
+pub const R_TRAPEZOID: u64 = 10
+pub const R_SIGNAL: u64 = 11
+pub const R_RING: u64 = 12
+pub const R_EFFECTS: u64 = 13
+pub const R_JOY_Y: u64 = 14
+pub const R_JOY_X: u64 = 15
+/// The columns: what can be reached.
+pub const C_OUT1: u64 = 0
+pub const C_PAN: u64 = 1
+pub const C_OUT2: u64 = 2
+pub const C_ENVELOPE: u64 = 3
+pub const C_RING: u64 = 4
+pub const C_EFFECTS: u64 = 5
+pub const C_FILTER: u64 = 6
+pub const C_FREQ1: u64 = 7
+pub const C_FREQ2: u64 = 8
+pub const C_FREQ3: u64 = 9
+pub const C_SHAPE: u64 = 10
+pub const C_DECAY: u64 = 11
+pub const C_SAMPLE: u64 = 12
+pub const C_CUTOFF: u64 = 13
+pub const C_LEVEL1: u64 = 14
+pub const C_LEVEL2: u64 = 15
+
+/// The place of the pin at row `r` and column `c`, both counted from 0.
+pub fn pin_id(r: u64, c: u64) -> u64 { PINS + r * 16 + c }
+
+/// What a pin lets through: weak, medium, strong.
+priv const STRENGTH: [f32; 4] = [0.0, 0.25, 0.5, 1.0]
+/// The pins that are set, listed for each column: which rows feed it, and how strongly.
+@derive(Copy) struct Pins {
+    count: [u64; 16] = [0; 16], row: [u64; 256] = [0; 256], gain: [f32; 256] = [0.0; 256]
+    /// Which rows some column listens to.
+    used: [bool; 16] = [false; 16]
+}
+fn Pins.read(mut p: Pins, v: [f32]) {
+    p.count = [0; 16]
+    p.used = [false; 16]
+    for c in 0..16u64 {
+        for r in 0..16u64 {
+            let s = std.num.min(std.f32.round(v[PINS + r * 16 + c]).to_u64(), 3)
+            if s == 0 { continue }
+            let k = p.count[c]
+            p.row[c * 16 + k] = r
+            p.gain[c * 16 + k] = STRENGTH[s]
+            p.count[c] = k + 1
+            p.used[r] = true
+        }
+    }
+}
+/// What all pins of a column add up to.
+@inline fn Pins.sum(p: Pins, c: u64, s: [simd<f32, 8>; 16]) -> simd<f32, 8> {
+    let t = kit.all8(0.0)
+    for k in 0..p.count[c] { t = t + kit.all8(p.gain[c * 16 + k]) * s[p.row[c * 16 + k]] }
+    t
+}
+/// Two to the power `x` in every lane, to a tenth of a cent for a few octaves each way: the series of the exponential
+/// of a sixty-fourth of the way, taken to the sixty-fourth power by squaring.
+@inline fn exp2v(x: simd<f32, 8>) -> simd<f32, 8> {
+    let u = x * kit.all8(0.010830424)
+    let a = kit.all8(1.0) + u * (kit.all8(1.0) + u * (kit.all8(0.5) + u * kit.all8(0.16666667)))
+    let b = a * a
+    let c = b * b
+    let d = c * c
+    let e = d * d
+    let f = e * e
+    f * f
+}
+/// A signal that the amplifier of an input bends when it is far too loud: nearly straight up to 1, and never
+/// beyond 2. Every loop in the matrix goes through one of these.
+@inline fn tame(x: simd<f32, 8>) -> simd<f32, 8> { kit.soften(x * kit.all8(0.5)) * kit.all8(2.0) }
+@inline fn cap(x: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.clamp(x, -4.0, 4.0) }
+
+/// The trapezoid: attack, on, decay and off. It waits after the decay when off is longest, and loops when it is
+/// shorter, for as long as a key is down.
+@derive(Copy) struct Trap { level: [f32; 8] = [0.0; 8], stage: [u64; 8] = [0; 8], wait: [f32; 8] = [0.0; 8] }
+/// The stages: 0 waits, 1 attack, 2 on, 3 decay, 4 off.
+fn Trap.strike(mut t: Trap, lane: u64) { t.stage[lane] = 1; t.wait[lane] = 0.0 }
+fn Trap.busy(t: Trap, lane: u64) -> bool { t.stage[lane] != 0 || t.level[lane] > 0.0005 }
+/// Moves all lanes by one tick. `open` says which keys hold it on, and `cv` is the decay time input in octaves.
+fn Trap.step(mut t: Trap, v: [f32], open: [bool; 8], cv: [f32; 8], dt: f32) {
+    let attack = v[TZ_ATTACK]
+    let on = v[TZ_ON]
+    let off = v[TZ_OFF]
+    let waits = off >= 1.29
+    let timed = v[TZ_GATE] < 0.5
+    for i in 0..8u64 {
+        let held = open[i]
+        let decay = std.f32.clamp(v[TZ_DECAY] * kit.pow2(cv[i] * 2.0), 0.004, 30.0)
+        if t.stage[i] == 1 {
+            // With the gate, a key that is up stops the rise at once.
+            if !timed && !held { t.stage[i] = 3 } else {
+                t.level[i] += dt / attack
+                if t.level[i] >= 1.0 { t.level[i] = 1.0; t.stage[i] = 2; t.wait[i] = 0.0 }
+            }
+        }
+        if t.stage[i] == 2 {
+            if timed { t.wait[i] += dt; if t.wait[i] >= on { t.stage[i] = 3 } } else if !held { t.stage[i] = 3 }
+        }
+        if t.stage[i] == 3 {
+            // The fall bends like a charge that runs out: the square root goes down in a line.
+            let w = std.f32.sqrt(t.level[i]) - dt / decay
+            if w <= 0.0 { t.level[i] = 0.0; t.wait[i] = 0.0; t.stage[i] = if waits || !held { 0 } else { 4 } } else { t.level[i] = w * w }
+        } else if t.stage[i] == 4 {
+            t.wait[i] += dt
+            if t.wait[i] >= off { t.stage[i] = if held { 1 } else { 0 } }
+        }
+    }
+}
+
+/// What moves the voices during the next tick, lane by lane.
+@derive(Copy) struct Aim {
+    /// The note in semitones, with bend, tune and sequencer.
+    pitch: [f32; 8] = [60.0; 8], velocity: [f32; 8] = [0.0; 8], touch: [f32; 8] = [0.0; 8]
+    /// Where each lane sits between the sides.
+    fan: [f32; 8] = [0.0; 8]
+    /// The key is down, and the trapezoid is held open.
+    down: [bool; 8] = [false; 8], open: [bool; 8] = [false; 8]
+    wheel: f32 = 0.0
+    /// The delay rings on after the last key: the lanes take its sound.
+    tail: bool = false, lanes: u64 = 8
+}
+
+/// The places of the level ramps.
+priv const L_SQUARE1: u64 = 0
+priv const L_SINE1: u64 = 1
+priv const L_SQUARE2: u64 = 2
+priv const L_SAW2: u64 = 3
+priv const L_TRI3: u64 = 4
+priv const L_SQUARE3: u64 = 5
+priv const L_NOISE: u64 = 6
+priv const L_SAMPLE: u64 = 7
+priv const L_FILTER: u64 = 8
+priv const L_RING: u64 = 9
+priv const L_SIGNAL: u64 = 10
+priv const L_TRAP: u64 = 11
+/// Everything goes out at this level.
+priv const TRIM: f32 = 1.6
+
+/// Two one-pole low-passes after one another: a low-pass, or with a turn a high-pass.
+@derive(Copy) struct Tilt { a: simd<f32, 8>, b: simd<f32, 8> }
+@inline fn Tilt.run(mut t: Tilt, x: simd<f32, 8>, g: simd<f32, 8>, low: bool) -> simd<f32, 8> {
+    let v = (x - t.a) * g
+    let one = v + t.a
+    t.a = one + v
+    let w = (one - t.b) * g
+    let two = w + t.b
+    t.b = two + w
+    if low { two } else { x - one - one + two }
+}
+
+@derive(Copy) struct Bank {
+    priv pins: Pins, priv trap: Trap
+    /// The last sample of every row.
+    priv src: [simd<f32, 8>; 16]
+    priv p1: simd<f32, 8>, priv p2: simd<f32, 8>, priv p2b: simd<f32, 8>, priv p3: simd<f32, 8>
+    priv clock: simd<f32, 8>, priv held: simd<f32, 8>, priv slew: simd<f32, 8>
+    /// Lanes whose sample and hold takes a value at the start of the tick.
+    priv trigger: [f32; 8] = [0.0; 8]
+    /// The decay input of the last tick, and how alive each lane is.
+    priv cv_decay: [f32; 8] = [0.0; 8], life: [f32; 8] = [0.0; 8]
+    priv tail: bool = false, priv lanes: u64 = 8
+    priv step: [kit.Ramp; 4], priv shape: [kit.Ramp; 5], priv level: [kit.Ramp; 12]
+    priv hp: kit.Ramp, priv lp: kit.Ramp, priv peak: kit.Ramp, priv tilt_g: [kit.Ramp; 2]
+    priv vol: [kit.Ramp; 2], priv pan: [kit.Ramp; 2], priv fan: kit.Ramp
+    priv env: kit.Ramp, priv gen: kit.Ramp, priv share: kit.Ramp, priv vel: kit.Ramp, priv touch: kit.Ramp, priv wheel: kit.Ramp
+    priv joy: [kit.Ramp; 2], priv tone: kit.Ramp
+    priv noise_low: simd<f32, 8>, priv noise_last: simd<f32, 8>
+    priv ic1: simd<f32, 8>, priv ic2: simd<f32, 8>, priv poles: kit.Poles, priv tilt: [Tilt; 2]
+}
+fn Bank.new() -> Bank {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    let s = kit.Ramp.new(0.001)
+    Bank {
+        pins: Pins {}, trap: Trap {}, src: [z; 16]
+        p1: std.simd.f32x8.from_array([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), p2: std.simd.f32x8.from_array([0.52, 0.12, 0.35, 0.88, 0.07, 0.64, 0.81, 0.26])
+        p2b: std.simd.f32x8.from_array([0.23, 0.71, 0.09, 0.47, 0.85, 0.38, 0.55, 0.97]), p3: std.simd.f32x8.from_array([0.14, 0.62, 0.44, 0.91, 0.28, 0.73, 0.05, 0.56])
+        clock: z, held: z, slew: z
+        step: [s; 4], shape: [r; 5], level: [r; 12], hp: kit.Ramp.new(0.01), lp: kit.Ramp.new(0.3), peak: r, tilt_g: [kit.Ramp.new(0.5); 2]
+        vol: [r; 2], pan: [r; 2], fan: r, env: r, gen: r, share: r, vel: r, touch: r, wheel: r, joy: [r; 2], tone: r
+        noise_low: z, noise_last: z, ic1: z, ic2: z, poles: kit.Poles.new(), tilt: [Tilt { a: z, b: z }; 2]
+    }
+}
+fn Bank.strike(mut y: Bank, lane: u64) { y.trap.strike(lane); y.trigger[lane] = 1.0 }
+fn Bank.alive(y: Bank, lane: u64) -> bool { y.life[lane] > 0.001 || (y.tail && lane < y.lanes) }
+fn Bank.pins_read(mut y: Bank, v: [f32]) { y.pins.read(v) }
+/// Whether the effects row is wired to anything.
+fn Bank.hears_effects(y: Bank) -> bool { y.pins.used[R_EFFECTS] }
+
+/// Moves the trapezoids and aims every ramp. `v` holds all controls in their units.
+fn Bank.aim(mut y: Bank, v: [f32], a: Aim, rate: f32) {
+    let fine = rate * 2.0
+    let dt = kit.TICK.to_f32() / rate
+    y.tail = a.tail
+    y.lanes = a.lanes
+    y.trap.step(v, a.open, y.cv_decay, dt)
+    let trapped = y.pins.used[R_TRAPEZOID] || y.pins.used[R_SIGNAL]
+    let rise = kit.pace(0.004, dt)
+    let fall = kit.pace(0.045, dt)
+    let running: [bool; 8] = [false; 8]
+    let runs: u64 = 0
+    for i in 0..8u64 {
+        // A lane lives while its key is down, and while the trapezoid that the patch uses is not through.
+        let on = a.down[i] || (trapped && y.trap.busy(i))
+        y.life[i] += ((if on { 1.0 } else { 0.0 }) - y.life[i]) * (if on { rise } else { fall })
+        if !on && y.life[i] < 0.0005 { y.life[i] = 0.0 }
+        running[i] = y.life[i] > 0.001 || (a.tail && i < a.lanes)
+        if running[i] { runs += 1 }
+    }
+    // The delay answers in every lane that plays, so each one gets its share.
+    let shares: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { if running[i] { shares[i] = 1.0 / runs.to_f32() } }
+
+    let (s1, s2, s3) = ([0.001f32; 8], [0.001f32; 8], [0.001f32; 8])
+    let (hpg, lpg) = ([0.01f32; 8], [0.3f32; 8])
+    let keep = v[O3_KEYS] > 0.5
+    // A loud whistle pulls the corners of the poles down; the knob makes up for it, so that the pitch stays where it is printed.
+    let pull = 1.0 + 0.12 * std.f32.max(v[RES] * 5.6 - 3.9, 0.0)
+    let cv = v[FILTER_CV].to_u64()
+    for i in 0..8u64 {
+        let p = a.pitch[i] - 60.0
+        s1[i] = std.f32.clamp(261.6256 * kit.pow2((p + v[O1_OCTAVE] * 12.0 + v[O1_TUNE] / 100.0) / 12.0) / fine, 1.0e-6, 0.3)
+        s2[i] = std.f32.clamp(261.6256 * kit.pow2((p + v[O2_OCTAVE] * 12.0 + v[O2_TUNE] / 100.0) / 12.0) / fine, 1.0e-6, 0.3)
+        s3[i] = std.f32.clamp((if keep { v[O3_TUNE] * kit.pow2(p / 12.0) } else { v[O3_TUNE] }) / fine, 1.0e-7, 0.3)
+        // The filter follows the keys by as much as its knob says, on the side that the switch lets move.
+        let follow = v[FILTER_KEYS] * p / 12.0
+        hpg[i] = kit.warp(v[HPF] * kit.pow2(if cv != 2 { follow } else { 0.0 }), fine)
+        lpg[i] = kit.warp(v[LPF] * pull * kit.pow2(if cv != 0 { follow } else { 0.0 }), fine)
+    }
+    let clock = kit.all8(v[SH_RATE] / fine)
+    y.step[0].aim(std.simd.f32x8.from_array(s1))
+    y.step[1].aim(std.simd.f32x8.from_array(s2))
+    y.step[2].aim(std.simd.f32x8.from_array(s3))
+    y.step[3].aim(clock)
+    // What the shape knob bends depends on the switch of each oscillator.
+    let (b1, b2) = (v[O1_BENDS].to_u64(), v[O2_BENDS].to_u64())
+    y.shape[0].aim(kit.all8(if b1 < 2 { v[O1_SHAPE] } else { 0.0 }))
+    y.shape[1].aim(kit.all8(if b1 > 0 { v[O1_SHAPE] } else { 0.0 }))
+    y.shape[2].aim(kit.all8(if b2 < 2 { v[O2_SHAPE] } else { 0.0 }))
+    y.shape[3].aim(kit.all8(if b2 > 0 { v[O2_SHAPE] } else { 0.0 }))
+    y.shape[4].aim(kit.all8(v[O3_SHAPE]))
+    let levels = [v[O1_SQUARE], v[O1_SINE], v[O2_SQUARE], v[O2_SAW], v[O3_TRIANGLE], v[O3_SQUARE], v[NOISE], v[SH_LEVEL], v[FILTER_LEVEL], v[RING_LEVEL], v[TZ_SIGNAL], v[TZ_LEVEL]]
+    for k in 0..12u64 { y.level[k].aim(kit.all8(levels[k] * levels[k])) }
+    y.hp.aim(std.simd.f32x8.from_array(hpg))
+    y.lp.aim(std.simd.f32x8.from_array(lpg))
+    y.peak.aim(kit.all8(v[RES] * 5.6))
+    y.tone.aim(kit.all8(v[NOISE_TONE]))
+    for (k, tone) in [(0u64, v[OUT1_TONE]), (1, v[OUT2_TONE])] {
+        // Left of the middle the corner of the low-pass falls, right of it that of the high-pass rises.
+        let hz = if tone < 0.0 { 16000.0 * kit.pow2(tone * 5.3) } else { 12.0 * kit.pow2(tone * 7.9) }
+        let g = kit.warp(hz, fine)
+        y.tilt_g[k].aim(kit.all8(g / (1.0 + g)))
+    }
+    y.vol[0].aim(kit.all8(v[OUT1_LEVEL] * v[OUT1_LEVEL]))
+    y.vol[1].aim(kit.all8(v[OUT2_LEVEL] * v[OUT2_LEVEL]))
+    y.pan[0].aim(kit.all8(v[OUT1_PAN]))
+    y.pan[1].aim(kit.all8(v[OUT2_PAN]))
+    y.fan.aim(std.simd.f32x8.from_array(a.fan))
+    y.env.aim(std.simd.f32x8.from_array(y.trap.level))
+    y.gen.aim(std.simd.f32x8.from_array(y.life))
+    y.share.aim(std.simd.f32x8.from_array(shares))
+    y.vel.aim(std.simd.f32x8.from_array(a.velocity))
+    y.touch.aim(std.simd.f32x8.from_array(a.touch))
+    y.wheel.aim(kit.all8(a.wheel))
+    y.joy[0].aim(kit.all8((v[JOY_Y] + a.wheel) * v[JOY_Y_LEVEL]))
+    y.joy[1].aim(kit.all8(v[JOY_X] * v[JOY_X_LEVEL]))
+}
+
+/// A square of any width, with rounded edges.
+@inline fn pulse(ph: simd<f32, 8>, step: simd<f32, 8>, per: simd<f32, 8>, width: simd<f32, 8>) -> simd<f32, 8> {
+    let one = kit.all8(1.0)
+    kit.pick(ph < width, one, kit.all8(-1.0)) + kit.edge(ph, step, per) - kit.edge(kit.wrap(ph + one - width), step, per) - (width + width - one)
+}
+/// A saw with a rounded edge.
+@inline fn saw(ph: simd<f32, 8>, step: simd<f32, 8>, per: simd<f32, 8>) -> simd<f32, 8> { ph + ph - kit.all8(1.0) - kit.edge(ph, step, per) }
+/// A sine that leans to one side: the sharkfin, or with a negative bend the same turned over.
+@inline fn fin(ph: simd<f32, 8>, bend: simd<f32, 8>) -> simd<f32, 8> { kit.round_wave(ph + kit.round_wave(ph) * bend) }
+/// The second oscillator: a pulse and a saw, which with `dual` grows a second saw a little higher than the first.
+@inline fn oscillator2(ph: simd<f32, 8>, phb: simd<f32, 8>, step: simd<f32, 8>, width: simd<f32, 8>, dual: simd<f32, 8>, square: simd<f32, 8>, rising: simd<f32, 8>) -> simd<f32, 8> {
+    let one = kit.all8(1.0)
+    let per = one / step
+    let both = (saw(ph, step, per) + dual * saw(phb, step * (one + dual * kit.all8(0.011)), per)) / (one + dual)
+    pulse(ph, step, per, width) * square + both * rising
+}
+
+/// Adds one tick to the two channels. `hiss` is white noise with room for every lane, `back` what the delay
+/// sent out of itself, and `into` what goes into it, summed over the lanes.
+fn Bank.play(mut state: Bank, v: [f32], hiss: [f32], from: u64, back: [f32; 32], mut into: [f32; 32], mut left: [f32; 32], mut right: [f32; 32]) {
+    // Work on a copy: it stays in registers during the loop.
+    let y = state
+    let zero = kit.all8(0.0)
+    let one = kit.all8(1.0)
+    let two = kit.all8(2.0)
+    let half = kit.all8(0.5)
+    let less = kit.all8(-1.0)
+    let u = y.pins.used
+    let has: [bool; 16] = [false; 16]
+    for c in 0..16u64 { has[c] = y.pins.count[c] > 0 }
+    // What each module needs to run: a row that something listens to, or the ring modulator's other input.
+    let ring_b = v[RING_B].to_u64()
+    let ringed = u[R_RING]
+    let sync = v[SYNC] > 0.5
+    let sampled = v[SH_OUT] > 0.5
+    let free = v[SH_GATE] < 0.5
+    let need2 = u[R_OSC2] || (ringed && ring_b == 0)
+    let need1 = u[R_SQUARE1] || u[R_SINE1] || (sync && need2)
+    let need3 = u[R_TRI3] || (u[R_SQUARE3] && !sampled) || (ringed && ring_b == 1)
+    let needn = u[R_NOISE] || (ringed && ring_b == 2)
+    let needh = u[R_SQUARE3] && sampled
+    let needf = u[R_FILTER] || (ringed && ring_b == 3)
+    let needs = u[R_SIGNAL] || (ringed && ring_b == 4)
+    let move_hp = v[FILTER_CV] < 1.5
+    let move_lp = v[FILTER_CV] > 0.5
+    let low = [v[OUT1_TONE] < 0.0, v[OUT2_TONE] < 0.0]
+    // How far the shape input reaches into each of the four shapes.
+    let reach = [kit.all8(if v[O1_BENDS] < 1.5 { 0.6 } else { 0.0 }), kit.all8(if v[O1_BENDS] > 0.5 { 0.6 } else { 0.0 }), kit.all8(if v[O2_BENDS] < 1.5 { 0.6 } else { 0.0 }), kit.all8(if v[O2_BENDS] > 0.5 { 0.6 } else { 0.0 })]
+    let trig = std.simd.f32x8.from_array(y.trigger)
+    let quiet = kit.all8(0.00001)
+    for n in 0..kit.FINE {
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        // The inputs that close loops, from the sample before.
+        let fm1 = if has[C_FREQ1] { exp2v(std.simd.f32x8.clamp(y.pins.sum(C_FREQ1, y.src) * two, -6.0, 6.0)) } else { one }
+        let fm2 = if has[C_FREQ2] { exp2v(std.simd.f32x8.clamp(y.pins.sum(C_FREQ2, y.src) * two, -6.0, 6.0)) } else { one }
+        let fm3 = if has[C_FREQ3] { exp2v(std.simd.f32x8.clamp(y.pins.sum(C_FREQ3, y.src) * two, -6.0, 6.0)) } else { one }
+        let bend = if has[C_SHAPE] { cap(y.pins.sum(C_SHAPE, y.src)) } else { zero }
+        let sweep = if has[C_CUTOFF] { exp2v(std.simd.f32x8.clamp(y.pins.sum(C_CUTOFF, y.src) * kit.all8(3.0), -6.0, 6.0)) } else { one }
+
+        let square1 = zero
+        let sine1 = zero
+        let s1 = kit.all8(0.01)
+        let wrapped = zero > one
+        if need1 {
+            s1 = std.simd.f32x8.clamp(y.step[0].next() * fm1, 1.0e-6, 0.4)
+            let old = y.p1
+            y.p1 = kit.wrap(y.p1 + s1)
+            wrapped = y.p1 < old
+            let width = std.simd.f32x8.clamp(y.shape[0].next() + bend * reach[0], -1.0, 1.0) * kit.all8(0.45) + half
+            square1 = pulse(y.p1, s1, one / s1, width) * y.level[L_SQUARE1].next()
+            sine1 = fin(y.p1, std.simd.f32x8.clamp(y.shape[1].next() + bend * reach[1], -1.0, 1.0) * kit.all8(0.22)) * y.level[L_SINE1].next()
+        }
+        let osc2 = zero
+        if need2 {
+            let s2 = std.simd.f32x8.clamp(y.step[1].next() * fm2, 1.0e-6, 0.4)
+            y.p2 = kit.wrap(y.p2 + s2)
+            y.p2b = kit.wrap(y.p2b + s2)
+            let width = half - std.simd.f32x8.clamp(y.shape[2].next() + bend * reach[2], 0.0, 1.0) * kit.all8(0.45)
+            let dual = std.simd.f32x8.clamp(y.shape[3].next() + bend * reach[3], 0.0, 1.0)
+            let (ls, lw) = (y.level[L_SQUARE2].next(), y.level[L_SAW2].next())
+            osc2 = oscillator2(y.p2, y.p2b, s2, width, dual, ls, lw)
+            if sync {
+                // The first oscillator starts the second one over, at the moment between two samples where it wrapped.
+                let frac = std.simd.f32x8.clamp(y.p1 / s1, 0.0, 1.0)
+                y.p2 = kit.pick(wrapped, frac * s2, y.p2)
+                y.p2b = kit.pick(wrapped, frac * s2, y.p2b)
+                let reset = oscillator2(y.p2, y.p2b, s2, width, dual, ls, lw)
+                osc2 = reset + kit.pick(wrapped, (reset - osc2) * half * kit.edge(y.p1, s1, one / s1), zero)
+            }
+        }
+        let tri3 = zero
+        let square3 = zero
+        if need3 {
+            let s3 = std.simd.f32x8.clamp(y.step[2].next() * fm3, 1.0e-7, 0.4)
+            y.p3 = kit.wrap(y.p3 + s3)
+            // The triangle leans from a ramp down, over the triangle, to a saw up.
+            let r = std.simd.f32x8.clamp(half + half * y.shape[4].next(), 0.03, 0.97)
+            tri3 = kit.pick(y.p3 < r, y.p3 * (two / r) - one, one - (y.p3 - r) * (two / (one - r))) * y.level[L_TRI3].next()
+            let per = one / s3
+            square3 = (kit.pick(y.p3 < half, one, less) + kit.edge(y.p3, s3, per) - kit.edge(kit.wrap(y.p3 + half), s3, per)) * y.level[L_SQUARE3].next()
+        }
+        let noise = zero
+        if needn {
+            // Noise from white: low ones are pinker, high ones bluer.
+            y.noise_low = y.noise_low + (raw - y.noise_low) * kit.all8(0.05)
+            let tone = y.tone.next()
+            let dark = std.simd.f32x8.max(zero - tone, zero)
+            let bright = std.simd.f32x8.max(tone, zero)
+            noise = (raw * (one - dark - bright) + y.noise_low * kit.all8(5.0) * dark + (raw - y.noise_last) * half * bright) * y.level[L_NOISE].next()
+            y.noise_last = raw
+        }
+        let sampled_now = zero
+        if needh {
+            let old = y.clock
+            y.clock = kit.wrap(y.clock + y.step[3].next())
+            let take = if free { y.clock < old } else if n == 0 { trig > half } else { zero > one }
+            y.held = kit.pick(take, cap(y.pins.sum(C_SAMPLE, y.src)), y.held)
+            // A little slew, or every step would crackle in what it steers.
+            y.slew = y.slew + (y.held - y.slew) * kit.all8(0.15)
+            sampled_now = y.slew * y.level[L_SAMPLE].next()
+        }
+        // The fourth row: the pulse of the third oscillator, or what the sample and hold holds.
+        let row5 = if sampled { sampled_now } else { square3 }
+
+        // The ring modulator multiplies what the matrix brings with the source that its switch chooses.
+        let ring = zero
+        if ringed {
+            let other = if ring_b == 0 { osc2 } else if ring_b == 1 { tri3 } else if ring_b == 2 { noise } else if ring_b == 3 { y.src[R_FILTER] } else { y.src[R_SIGNAL] }
+            ring = tame(y.pins.sum(C_RING, y.src)) * cap(other) * y.level[L_RING].next()
+        }
+
+        // The filter: a high-pass of two poles in front of four poles with feedback. What the resonance takes
+        // from the low tones comes back in part, and no input at all would leave it still, so a breath of noise wakes it.
+        let filtered = zero
+        if needf {
+            let gh = y.hp.next()
+            let gl = y.lp.next()
+            if move_hp { gh = std.simd.f32x8.clamp(gh * sweep, 0.0003, 1.6) }
+            if move_lp { gl = std.simd.f32x8.clamp(gl * sweep, 0.0003, 1.6) }
+            let peak = y.peak.next()
+            let x = tame(y.pins.sum(C_FILTER, y.src)) * (one + peak * kit.all8(0.25)) + raw * quiet
+            let k = kit.all8(1.4142)
+            let a1 = one / (one + gh * (gh + k))
+            let a2 = gh * a1
+            let a3 = gh * a2
+            let v3 = x - y.ic2
+            let v1 = a1 * y.ic1 + a2 * v3
+            let v2 = y.ic2 + a2 * y.ic1 + a3 * v3
+            y.ic1 = v1 + v1 - y.ic1
+            y.ic2 = v2 + v2 - y.ic2
+            filtered = y.poles.next(x - k * v1 - v2, gl, peak, kit.all8(0.4), one) * y.level[L_FILTER].next()
+        }
+
+        // The trapezoid and its amplifier.
+        let ramp = y.env.next()
+        let signal = zero
+        if needs { signal = tame(y.pins.sum(C_ENVELOPE, y.src)) * ramp * y.level[L_SIGNAL].next() }
+
+        // All rows of this sample. Lanes that do not play are silent, except for the delay.
+        let g = y.gen.next()
+        let rows = y.share.next()
+        y.src[R_SQUARE1] = cap(square1) * g
+        y.src[R_SINE1] = cap(sine1) * g
+        y.src[R_OSC2] = cap(osc2) * g
+        y.src[R_TRI3] = cap(tri3) * g
+        y.src[R_SQUARE3] = cap(row5) * g
+        y.src[R_NOISE] = cap(noise) * g
+        y.src[R_VELOCITY] = y.vel.next() * g
+        y.src[R_PRESSURE] = y.touch.next() * g
+        y.src[R_WHEEL] = y.wheel.next() * g
+        y.src[R_FILTER] = cap(filtered) * g
+        y.src[R_TRAPEZOID] = ramp * y.level[L_TRAP].next() * g
+        y.src[R_SIGNAL] = cap(signal) * g
+        y.src[R_RING] = cap(ring) * g
+        y.src[R_EFFECTS] = kit.all8(back[n]) * rows
+        y.src[R_JOY_Y] = y.joy[0].next() * g
+        y.src[R_JOY_X] = y.joy[1].next() * g
+
+        // The outputs see this very sample. Each has a level that the matrix adds to, a tilt, and a place.
+        if has[C_EFFECTS] { into[n] = std.simd.f32x8.reduce_add(tame(y.pins.sum(C_EFFECTS, y.src))) }
+        let shift = if has[C_PAN] { std.simd.f32x8.clamp(y.pins.sum(C_PAN, y.src), -2.0, 2.0) } else { zero }
+        let fan = y.fan.next()
+        let (out_l, out_r) = (zero, zero)
+        for k in 0..2u64 {
+            let column = if k == 0 { C_OUT1 } else { C_OUT2 }
+            let volume = y.vol[k].next()
+            let level = if has[C_LEVEL1 + k] { y.pins.sum(C_LEVEL1 + k, y.src) } else { zero }
+            let at = std.simd.f32x8.clamp(y.pan[k].next() + (if k == 0 { shift } else { zero - shift }) + fan, -1.0, 1.0) * half + half
+            if !has[column] { continue }
+            let x = tame(y.pins.sum(column, y.src)) * std.simd.f32x8.clamp(volume + level, 0.0, 2.0)
+            let tilted = y.tilt[k].run(x, y.tilt_g[k].next(), low[k])
+            out_l = out_l + tilted * (one - at) * (one + kit.all8(0.8284) * at)
+            out_r = out_r + tilted * at * (one + kit.all8(0.8284) * (one - at))
+        }
+        left[n] += std.simd.f32x8.reduce_add(out_l) * TRIM
+        right[n] += std.simd.f32x8.reduce_add(out_r) * TRIM
+    }
+    // The next tick lengthens or shortens the decay by what the matrix brings to it.
+    y.cv_decay = if has[C_DECAY] { std.simd.f32x8.to_array(std.simd.f32x8.clamp(y.pins.sum(C_DECAY, y.src), -2.0, 2.0)) } else { [0.0; 8] }
+    y.trigger = [0.0; 8]
+    state = y
+}
+
+/// A line that the delay reads and writes, with room for the longest time at twice the sample rate.
+struct Echo {
+    priv line: Vec<f32>, priv mask: u64, priv at: u64 = 0
+    /// Where the delay reads, in samples back, and the state of its filters.
+    priv time: f32 = 0.0, priv lp_a: f32 = 0.0, priv lp_b: f32 = 0.0, priv dc_in: f32 = 0.0, priv dc_out: f32 = 0.0
+    priv sway: f32 = 0.0, priv flutter: f32 = 0.0
+    /// How loud its output was lately.
+    priv peak: f32 = 0.0
+}
+fn Echo.new(rate: f32) -> Echo {
+    let n: u64 = 1024
+    while n.to_f32() < rate * 2.4 + 64.0 { n *= 2 }
+    Echo { line: kit.zeros(n), mask: n - 1, time: rate * 0.6 }
+}
+fn Echo.clear(mut e: Echo) {
+    for i in 0..e.line.len() { e.line[i] = 0.0 }
+    e.lp_a = 0.0
+    e.lp_b = 0.0
+    e.peak = 0.0
+}
+/// Reads `back` samples ago, between samples.
+@inline fn Echo.tap(e: Echo, back: f32) -> f32 {
+    let i = back.to_u64()
+    let f = back - i.to_f32()
+    let a = e.line[(e.at + e.mask + 1 - (i & e.mask)) & e.mask]
+    let b = e.line[(e.at + e.mask - (i & e.mask)) & e.mask]
+    a + (b - a) * f
+}
+/// Runs one tick at twice the sample rate. The repeats of a tape go dark and sway a little; those of a bucket
+/// chain lose more of the highs the longer the delay is, and stay still.
+fn Echo.run(mut e: Echo, v: [f32], rate: f32, hiss: [f32], from: u64, input: [f32; 32], mut out: [f32; 32]) {
+    let fine = rate * 2.0
+    let tape = v[FX_KIND] < 0.5
+    let goal = std.f32.clamp(v[FX_TIME] * fine, 64.0, (e.mask - 8).to_f32())
+    let feed = v[FX_FEED] * 1.08
+    let wet = v[FX_LEVEL] * v[FX_LEVEL] * 2.0
+    let corner = if tape { 3600.0 } else { std.f32.clamp(8500.0 * std.f32.pow(0.05 / v[FX_TIME], 0.4), 1800.0, 9000.0) }
+    let g = kit.warp(corner, fine)
+    let k = g / (1.0 + g)
+    let glide = 1.0 - std.f32.exp(-1.0 / (0.08 * fine))
+    // A DC blocker of 20 Hz keeps the loop from climbing to one side.
+    let block = 1.0 - std.f32.TAU * 20.0 / fine
+    let drift = 0.55 / fine
+    let wave = 7.3 / fine
+    for n in 0..kit.FINE {
+        e.time += (goal - e.time) * glide
+        e.sway = (e.sway + drift).fract()
+        e.flutter = (e.flutter + wave).fract()
+        let back = e.time + (if tape { (kit.wave(e.sway) * 0.0005 + kit.wave(e.flutter) * 0.00005) * fine } else { 0.0 })
+        let heard = e.tap(std.f32.clamp(back, 16.0, (e.mask - 8).to_f32()))
+        // Two poles, so that the repeats sink into the dark.
+        let va = (heard - e.lp_a) * k
+        let ya = va + e.lp_a
+        e.lp_a = ya + va
+        let vb = (ya - e.lp_b) * k
+        let yb = vb + e.lp_b
+        e.lp_b = yb + vb
+        let x = kit.soften1((input[n] + feed * yb) * (if tape { 0.6 } else { 1.0 })) * (if tape { 1.6 } else { 1.0 })
+        let clean = x - e.dc_in + block * e.dc_out
+        e.dc_in = x
+        e.dc_out = clean
+        // A little noise keeps the tail from sinking into numbers too small to count.
+        e.at = (e.at + 1) & e.mask
+        e.line[e.at] = clean + hiss[from + n] * 1.0e-9
+        out[n] = yb * wet
+        e.peak = std.f32.max(e.peak * 0.99995, yb.abs() * std.f32.min(wet, 1.0))
+    }
+}

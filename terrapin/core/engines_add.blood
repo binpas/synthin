@@ -1,0 +1,128 @@
+/// The engines that use the ADD core: organs, wavetables and bowls.
+namespace terrapin
+
+fn add_plan(alg: u64, l: Lane, g: Glob) -> AddP {
+    match alg {
+        2 => toy_shop(l, g)
+        4 => bowls(l, g)
+        5 => cathedral(l, g)
+        18 => roots(l, g)
+        _ => pipes(l, g)
+    }
+}
+
+/// Eight tables of the first eight partials: a sine, a triangle, a saw, a square, a pulse, a brass, a clarinet and a voice.
+priv const TABLES: [[f32; 8]; 8] = [
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    [1.0, 0.0, 0.111, 0.0, 0.04, 0.0, 0.02, 0.0]
+    [1.0, 0.5, 0.333, 0.25, 0.2, 0.167, 0.143, 0.125]
+    [1.0, 0.0, 0.333, 0.0, 0.2, 0.0, 0.143, 0.0]
+    [0.85, 0.6, 0.28, 0.0, 0.17, 0.2, 0.12, 0.0]
+    [1.0, 0.9, 0.8, 0.5, 0.3, 0.2, 0.1, 0.05]
+    [1.0, 0.05, 0.6, 0.05, 0.4, 0.05, 0.2, 0.05]
+    [0.6, 1.0, 0.3, 0.7, 0.2, 0.3, 0.1, 0.2]
+]
+/// A table between two of them: `t` goes from 0 to 7.
+fn table_at(t: f32) -> [f32; 8] {
+    let i = std.num.min(std.f32.floor(t).to_u64(), 6)
+    let f = std.f32.clamp(t - i.to_f32(), 0.0, 1.0)
+    let out: [f32; 8] = [0.0; 8]
+    for j in 0..8u64 { out[j] = TABLES[i][j] + (TABLES[i + 1][j] - TABLES[i][j]) * f }
+    out
+}
+fn hertz(pitch: f32) -> f32 { 440.0 * kit.pow2((pitch - 69.0) / 12.0) }
+
+/// TOY SHOP: eight wavetables, summed with one an octave down and one a fifth over two octaves down, through a filter made of
+/// a low-pass and a high-pass. A is the chorus (in the effects), B moves the table by the LFO, C and D are the two filters and the sun
+/// picks the table. Lamps 2 and 3 are the resonance; lamp 5 turns on the clean sound and leaves a small one without it.
+fn toy_shop(l: Lane, g: Glob) -> AddP {
+    let hz = hertz(l.pitch)
+    let tab = table_at(std.f32.clamp(g.sun * 7.0 + l.b * 3.5 * g.lfo, 0.0, 7.0))
+    let p = AddP { pitch: l.pitch, ratio: STACK, amp: stack(tab, lamp(g, 4) * 0.8, 0.0) }
+    for j in 0..4u64 { p.ratio[12 + j] = 0.375 * (j + 1).to_f32(); p.amp[12 + j] = lamp(g, 6) * 0.7 * tab[j] }
+    let peak: [f32; 4] = [0.0, 2.0, 5.0, 9.0]
+    let cut = corner(l.c, 450.0, 9000.0, l, g)
+    let high = sweep(l.d, 20.0, 2500.0)
+    for k in 0..16u64 { p.amp[k] = p.amp[k] * spectrum(hz * p.ratio[k], cut, peak[g.level()], high) }
+    p.crush = if g.lamp[4] { 0.0 } else { 20.0 }
+    p.gain = l.env * l.level * 0.24
+    p
+}
+
+/// BOWLS: four modes of a singing bowl, each as a pair that beats. A slows the pitch to a stop, B moves the loudness by the LFO, C stretches
+/// the modes, D turns their levels around by the LFO, and the sun distorts. Lamp 2 makes the level flutter, 3 sends the effects back
+/// into the phases, 4 and 5 change the modes, 6 adds a very low and a very high tone.
+fn bowls(l: Lane, g: Glob) -> AddP {
+    let modes: [f32; 4] = if g.lamp[3] { [1.0, 2.33, 3.97, 6.71] } else if g.lamp[4] { [1.0, 2.0, 3.0, 4.5] } else { [1.0, 2.71, 5.15, 8.34] }
+    let beats: [f32; 4] = [0.0023, 0.0041, 0.0057, 0.0083]
+    let levels: [f32; 4] = [1.0, 0.7, 0.45, 0.3]
+    let p = AddP { pitch: l.pitch, stop: l.a, fx: lamp(g, 3) * 1.0, flutter: lamp(g, 2) * 0.9 }
+    for m in 0..4u64 {
+        let ratio = modes[m] * (1.0 + l.c * 0.3 * m.to_f32())
+        // A struck mode rings down to what the rubbing keeps up.
+        let hold = 0.35 + 0.65 * fade(l.age, 2.5 / (1.0 + m.to_f32()))
+        let turn = 1.0 - l.d * 0.5 * (1.0 - (g.phase * std.f32.TAU + m.to_f32() * 1.5708).sin())
+        p.ratio[m * 2] = ratio
+        p.ratio[m * 2 + 1] = ratio * (1.0 + beats[m])
+        p.amp[m * 2] = levels[m] * 0.5 * hold * turn
+        p.amp[m * 2 + 1] = levels[m] * 0.5 * hold * turn
+    }
+    p.ratio[8] = 0.5
+    p.amp[8] = lamp(g, 6) * 0.25
+    p.ratio[9] = 13.1
+    p.amp[9] = lamp(g, 6) * 0.1
+    p.kind = 1
+    p.drive = 1.0 + g.sun * g.sun * 14.0
+    p.mix = g.sun * 0.9
+    p.gain = l.env * l.level * 0.4 * (1.0 - l.b * 0.5 * (1.0 + g.lfo)) / (1.0 + g.sun * 1.5)
+    p
+}
+
+/// CATHEDRAL: an organ. The wave leans from a triangle to a saw with D; B adds the octave below and C the octave above. A draws
+/// all notes toward the lowest one, the sea is the glide, the sun the drive of the shaper that lamp 6 turns on, and lamps 4 and 5 choose how it
+/// bends. Lamps 2 and 3 send the effects into the phases.
+fn cathedral(l: Lane, g: Glob) -> AddP {
+    let main: [f32; 8] = [0.0; 8]
+    for j in 0..8u64 {
+        let k = (j + 1).to_f32()
+        main[j] = if j % 2 == 0 { std.f32.pow(k, l.d - 2.0) } else { l.d / k }
+    }
+    let goal = g.lowest + (l.pitch - l.note)
+    let p = AddP { pitch: l.pitch + (goal - l.pitch) * l.a, ratio: STACK, amp: stack(main, l.b * 0.8, l.c * 0.8), fx: g.part() * 0.2 }
+    if g.lamp[5] { p.kind = 1 + (if g.lamp[3] { 1u64 } else { 0 }) + (if g.lamp[4] { 2u64 } else { 0 }); p.drive = 1.0 + g.sun * 14.0; p.mix = 0.85 }
+    p.gain = l.env * l.level * 0.3
+    p
+}
+
+/// ROOTS: a bass made of a fundamental, a middle and a high group of partials, the sea and the sun their levels. A bends the pitch an octave
+/// down or, with lamp 2, up; B closes a filter, C adds high harmonics, D is the reverb (in the effects). Lamp 1 adds a falling tone like a
+/// kick, lamp 3 moves the high group up an octave, 4 distorts, 5 and 6 change the middle and the high group.
+fn roots(l: Lane, g: Glob) -> AddP {
+    let hz = hertz(l.pitch)
+    let p = AddP { pitch: l.pitch + l.a * (if g.lamp[1] { 12.0 } else { -12.0 }) }
+    let mid: [f32; 3] = if g.lamp[4] { [2.0, 4.0, 6.0] } else { [2.0, 3.0, 4.0] }
+    let high: [f32; 4] = if g.lamp[5] { [5.0, 7.0, 9.0, 11.0] } else { [5.0, 6.0, 7.0, 8.0] }
+    let lift = if g.lamp[2] { 2.0 } else { 1.0 }
+    p.ratio[0] = 1.0
+    p.amp[0] = 1.0
+    for j in 0..3u64 { p.ratio[1 + j] = mid[j]; p.amp[1 + j] = g.sea * (0.8 - 0.2 * j.to_f32()) }
+    for j in 0..4u64 { p.ratio[4 + j] = high[j] * lift; p.amp[4 + j] = g.sun * (0.6 - 0.1 * j.to_f32()) }
+    for j in 0..4u64 { p.ratio[8 + j] = 9.0 + 2.0 * j.to_f32(); p.amp[8 + j] = l.c * 0.3 }
+    // The thump: a sine that starts high and settles an octave under the note.
+    p.ratio[12] = 0.5 * (1.0 + 3.0 * fade(l.age, 0.05))
+    p.amp[12] = lamp(g, 1) * 0.9 * fade(l.age, 0.22)
+    let cut = corner(1.0 - l.b, 90.0, 9000.0, l, g)
+    for k in 0..13u64 { p.amp[k] = p.amp[k] * spectrum(hz * p.ratio[k], cut, 0.0, 20.0) }
+    if g.lamp[3] { p.kind = 1; p.drive = 3.5; p.mix = 0.8 }
+    p.gain = l.env * l.level * 0.5
+    p
+}
+
+/// PIPES: an organ that plays an arpeggio, shaped by the LFO. A lifts the pitch an octave and lets noise move it, B adds the octave below, C the
+/// octave above with harmonics, D brings in high partials; the sea is the tempo and the sun the pattern.
+fn pipes(l: Lane, g: Glob) -> AddP {
+    let main: [f32; 8] = [1.0, 0.55, 0.32, 0.2, 0.4 * l.d, 0.35 * l.d, 0.3 * l.d, 0.25 * l.d]
+    let p = AddP { pitch: l.pitch + l.a * 12.0, ratio: STACK, amp: stack(main, l.b * 0.8, l.c * 0.8), noise: l.a * 0.5 }
+    p.gain = l.env * l.level * 0.5 * l.lfo
+    p
+}

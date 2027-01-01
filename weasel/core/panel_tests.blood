@@ -1,0 +1,241 @@
+namespace weasel
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+/// The control with this id.
+fn control(p: kit.Panel<Face>, id: u64) -> kit.Control {
+    for k in p.controls { if k.id == id { return k } }
+    p.controls[0]
+}
+
+test "every control has a place of its own, inside the panel, and none covers another" {
+    let b = board()
+    let p = panel(b)
+    assert p.controls.len() == CONTROL_COUNT
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id { times += 1 } }; assert times == 1 }
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 20.0 && a.x + a.w <= SIZE.0 - 20.0 && a.y >= 0.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y + 0.01 || o.y + o.h <= a.y + 0.01 }
+        for s in [PREVIOUS, NEXT, PLACES.store, PLACES.memory, PLACES.push, PLACES.off, PLACES.glass, PLACES.ribbon, PLACES.wheel ?? PLACES.ribbon] { assert a.x + a.w <= s.x || s.x + s.w <= a.x || a.y + a.h <= s.y || s.y + s.h <= a.y }
+    }
+    // The lamps are in places of their own, too.
+    for s in PLACES.lamps {
+        assert s.x >= 0.0 && s.x + s.w <= SIZE.0 && s.y >= 0.0 && s.y + s.h <= SIZE.1
+        for t in [PREVIOUS, NEXT, PLACES.store, PLACES.memory, PLACES.push, PLACES.off] { assert s.x + s.w <= t.x || t.x + t.w <= s.x || s.y + s.h <= t.y || t.y + t.h <= s.y }
+    }
+}
+
+test "a slider follows the hand, and a lever does too" {
+    let b = board()
+    let p = panel(b)
+    let idle = kit.Canvas.new(16, 8, 0.01)
+    for s in SLIDERS {
+        // A second press soon after the first would set the slider back.
+        p.draw(b, mut idle, 1.0)
+        b.set_param(s.id, 0.0)
+        p.press(b, s.x, SLOT_Y + THROW, .Left, false)
+        p.drag(b, s.x, SLOT_Y, false)
+        p.release(b)
+        assert b.param(s.id) == 1.0
+        // Half of the way down, with Shift held, moves only a little.
+        p.draw(b, mut idle, 1.0)
+        p.press(b, s.x, SLOT_Y, .Left, false)
+        p.drag(b, s.x, SLOT_Y + THROW * 0.5, true)
+        p.release(b)
+        assert b.param(s.id) > 0.9
+    }
+    for c in COLUMNS {
+        let id = DEPTH_1 + c.0
+        b.set_param(id, 1.0)
+        p.press(b, c.1, LEVER_SLOT, .Left, false)
+        // A lever is short, so the hand travels further than it does.
+        p.drag(b, c.1, LEVER_SLOT + 140.0, false)
+        p.release(b)
+        assert b.param(id) == 0.0
+    }
+}
+
+test "a bat switch goes to the place beside its lever, with the first place on top" {
+    let b = board()
+    let p = panel(b)
+    for t in TOGGLES {
+        let k = control(p, t.id)
+        let n = b.spec(t.id).steps.to_u64() + 1
+        for i in 0..n {
+            // The middle of the row where the place is named: the first place is on top.
+            let y = k.y + 4.0 + (i.to_f32() + 0.5) * ROW
+            b.set_param(t.id, if n == 2 { 1.0 - i.to_f32() } else { 0.0 })
+            p.press(b, k.x + 10.0, y, .Left, false)
+            p.drag(b, k.x + 10.0, y, false)
+            p.release(b)
+            assert b.plain(t.id) == i.to_f32()
+        }
+    }
+    // A wheel over a switch moves it by a place.
+    b.set_param(ENV_MODE, 0.0)
+    let k = control(p, ENV_MODE)
+    p.wheel(b, k.x + 5.0, k.y + 10.0, -1.0, false)
+    assert b.plain(ENV_MODE) == 1.0
+}
+
+test "a jack takes the next source at each press, and Shift takes the one before" {
+    let b = board()
+    let p = panel(b)
+    for c in COLUMNS {
+        let id = SOURCE_1 + c.0
+        let start = b.plain(id)
+        for n in 1..9u64 {
+            p.press(b, c.1, JACK_Y, .Left, false)
+            p.release(b)
+            assert b.plain(id) == ((start.to_u64() + n) % 8).to_f32()
+        }
+        p.press(b, c.1, JACK_Y, .Left, true)
+        p.release(b)
+        assert b.plain(id) == ((start.to_u64() + 7) % 8).to_f32()
+    }
+}
+
+fn tap(mut q: kit.Panel<Face>, b: kit.Board, x: kit.Spot) needs { std.sys.Env, std.sys.Fs } { q.press(b, x.x + 9.0, x.y + 9.0, .Left, false); q.release(b); q.tend(b) }
+test "the buttons go through the sounds, and the list of the tube loads one" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = board()
+        kit.load_factory(b, 5)
+        let p = panel(b)
+        tap(mut p, b, NEXT)
+        assert b.name() == FACTORY[6].name
+        tap(mut p, b, PREVIOUS)
+        tap(mut p, b, PREVIOUS)
+        assert b.name() == FACTORY[4].name
+        // The first one comes after the last.
+        kit.load_factory(b, 0)
+        tap(mut p, b, PREVIOUS)
+        assert b.name() == "INIT" || b.name() == FACTORY[FACTORY.len() - 1].name
+        tap(mut p, b, PLACES.memory)
+        p.press(b, PLACES.glass.x + 40.0, PLACES.glass.y + 12.0 + 5.0 * 8.0 * 1.42 + 10.0, .Left, false)
+        p.release(b)
+        p.tend(b)
+        assert b.name() != "INIT"
+    }
+}
+
+test "the bender springs back, and the wheel of the modulation stays" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + s.w * 0.5, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + s.w - 1.0, s.y + 1.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the cables hang from the source to the jack of the destination, and do not cover the names above the jacks" {
+    let b = board()
+    let p = panel(b)
+    let c = kit.Canvas.new(1600, 800, 1.0)
+    for i in 0..CABLES { b.set_param(SOURCE_1 + i, 0.0) }
+    p.draw(b, mut c, 0.016)
+    let bare: Vec<u32> = [x for x in c.px]
+    for i in 0..CABLES { b.set_param(SOURCE_1 + i, (i + 1).to_f32() / 7.0) }
+    p.draw(b, mut c, 0.016)
+    let moved: u64 = 0
+    for y in 0..800u64 { for x in 0..1600u64 {
+        if c.px[y * 1600 + x] == bare[y * 1600 + x] { continue }
+        moved += 1
+        // Above the levers nothing changes: the names and the sliders stay. The levers take the colour of their source.
+        assert y >= (LEVER_Y - 2.0).to_u64() && y < STRIP_Y.to_u64()
+    } }
+    assert moved > 4000
+    // A cable is in its colour halfway between its two ends, below the jacks.
+    let mid = ((SOURCE_X[0] + COLUMNS[0].1) * 0.5).to_u64()
+    let found = false
+    for y in (JACK_Y + 8.0).to_u64()..(JACK_Y + 60.0).to_u64() { if c.px[y * 1600 + mid] != bare[y * 1600 + mid] { found = true } }
+    assert found
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        for id in [TIMBRE, M_KIND, LEVEL_1, ATTACK, SEQ_1, DEPTH_1, SOURCE_1 + 3] { for k in p.controls { if k.id == id { p.drag(b, k.x + 4.0, k.y + 4.0, false) } }; p.draw(b, mut c, 0.016) }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+test "the pictures on the tube are there for the controls that have one, and draw inside it" {
+    let b = board()
+    let s = kit.Screen.new()
+    let shown: u64 = 0
+    for id in 0..CONTROL_COUNT {
+        s.beam.fill(0)
+        if draw_plot(mut s, b, id) { shown += 1; let lit: u64 = 0; for x in s.beam.px { if x & 255 > 0 { lit += 1 } }; assert lit >= 20 }
+    }
+    assert shown > 45
+}
+
+test "on the Push, every page belongs to the whole synth" {
+    let b = board()
+    let m = kit.Brain.new()
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 0..8u32 {
+        m.event(b, kit.midi(0xB0, 102 + page, 127))
+        for n in [20u32, 21, 22] { m.event(b, kit.midi(0xB0, n, 127)) }
+        for i in 0..8u32 {
+            let id = b.model.desk.pages[page.to_u64()][i.to_u64()]
+            b.set_param(id, 0.0)
+            m.event(b, kit.midi(0xB0, 71 + i, 40))
+            assert b.param(id) > 0.0
+        }
+        m.draw(b, mut c, 0.02)
+        for n in 20..23u64 { assert m.lights(b).buttons[n] == 0 }
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 11)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 350, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 3)
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            34 => b.set_word(.Sub, 0x0000F90Au32)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        // The other panel starts from an empty canvas each time.
+        q.whole = true
+        let d = kit.Canvas.new(700, 350, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

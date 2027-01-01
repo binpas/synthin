@@ -1,6 +1,6 @@
 /// dexter: its controls, voices, sounds and panel.
 Package {
     name: "dexter"
-    version: "0.2.0"
+    version: "0.3.0"
     deps: [Dep { name: "kit" }]
 }

@@ -1,0 +1,273 @@
+/// What the four sensors, two knobs and six lamps do in each engine, as the parameters of the core that the engine uses.
+/// Every function names the control it follows with the words of the manual of the original. The lamps are numbered
+/// 1 on top, 2 and 3 in the middle, 4 to 6 below; `g.lamp[0]` is the first.
+namespace terrapin
+
+/// A knob from 0 to 1 over an exponential range.
+fn sweep(x: f32, lo: f32, hi: f32) -> f32 { lo * std.f32.pow(hi / lo, std.f32.clamp(x, 0.0, 1.0)) }
+/// A corner of a filter from a sweep, following the note a little and the hardness of the hit, and slower in the low rate.
+fn corner(x: f32, lo: f32, hi: f32, l: Lane, g: Glob) -> f32 { std.f32.min(sweep(x, lo, hi) * kit.pow2((l.pitch - 60.0) / 24.0 + l.bright * 0.8) * g.slow, 18000.0) }
+/// 1 when a lamp is on, else 0.
+fn lamp(g: Glob, i: u64) -> f32 { if g.lamp[i - 1] { 1.0 } else { 0.0 } }
+/// How much of a sound is left after `age` seconds when it loses a factor of e every `tau` seconds.
+fn fade(age: f32, tau: f32) -> f32 { std.f32.exp(0.0 - age / tau) }
+/// What a rhythmic LFO does to a loudness: from the full level down to nothing as deep as `depth` says.
+fn chop(l: Lane, depth: f32) -> f32 { 1.0 - depth * (1.0 - l.lfo) }
+
+fn fm_plan(alg: u64, l: Lane, g: Glob) -> FmP {
+    match alg {
+        0 => willow(l, g)
+        1 => furnace(l, g)
+        7 => drizzle(l, g)
+        11 => reeds(l, g)
+        13 => dragonfly(l, g)
+        14 => tilt_pond(l, g)
+        16 => mudflat(l, g)
+        17 => rust(l, g)
+        20 => boulder(l, g)
+        23 => bog(l, g)
+        27 => copper(l, g)
+        28 => moss(l, g)
+        _ => firefly(l, g)
+    }
+}
+
+/// WILLOW: three-operator FM. A slows everything down to a stop, B and C are the depths of the two modulators, and D
+/// lets the carrier move their frequency. The sea sets the LFO, and the sun how bright the attack is.
+fn willow(l: Lane, g: Glob) -> FmP {
+    let keyboard = g.lamp[2]
+    let sitar = keyboard && g.lamp[3]
+    let crystal = keyboard && g.lamp[4]
+    let bell = keyboard && g.lamp[5]
+    let p = FmP { pitch: l.pitch, stop: l.a }
+    p.r1 = if sitar { 2.02 } else if crystal { 5.0 } else if bell { 3.5 } else if !keyboard && g.lamp[3] { 3.0 } else { 1.0 }
+    p.r2 = if sitar { 1.0 } else if crystal { 7.0 } else if bell { 1.41 } else if !keyboard && g.lamp[4] { 7.0 } else { 2.0 }
+    let sway = if g.lamp[1] { 1.0 + 0.6 * g.lfo } else { 1.0 }
+    // A sitar buzzes most at first, and a bell rings with a few sharp tones that soon die away.
+    let fading = if sitar { 1.0 + 2.0 * fade(l.age, 0.4) } else if crystal { fade(l.age, 0.9) + 0.2 } else if bell { fade(l.age, 1.3) + 0.1 } else { 1.0 }
+    let bite = 1.0 + g.sun * 3.0 * l.bite + 0.5 * l.bright
+    p.i1 = l.b * 1.8 * sway * bite * fading
+    p.i2 = l.c * 1.5 * sway * bite * fading
+    p.lyra = l.d * 0.5
+    p.rich = if !keyboard && g.lamp[5] { 0.8 } else if sitar { 0.6 } else { 0.0 }
+    p.odd = if sitar { 0.4 } else { 0.0 }
+    p.pitch = l.pitch + (if g.lamp[1] { 0.12 * g.lfo } else { 0.0 })
+    p.gain = l.env * l.level * 0.5
+    p
+}
+
+/// FURNACE: an FM voice through a distortion and a resonant low-pass. A slows the pitch down, or with lamp 2 moves the
+/// voices together; B and C are the modulators, D opens the filter, the sea is its resonance and the sun the gain of the
+/// distortion. Lamp 3 sends the sound of the effects back into the distortion.
+fn furnace(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch, stop: if g.lamp[1] { 0.0 } else { l.a } }
+    p.r1 = if g.lamp[3] { 2.0 } else { 1.0 }
+    p.r2 = if g.lamp[4] { 3.5 } else { 2.0 }
+    p.i1 = l.b * 1.5 * (1.0 + 0.4 * l.bright)
+    p.i2 = l.c * 1.2 * (1.0 + 0.4 * l.bright)
+    p.rich = if g.lamp[5] { 1.0 } else { 0.1 }
+    p.odd = 0.3
+    p.fxin = if g.lamp[2] { 8.0 } else { 0.0 }
+    p.drive = 1.0 + g.sun * g.sun * 30.0
+    p.cut = corner(l.d, 320.0, 14000.0, l, g) * (if g.lamp[5] { 1.7 } else { 1.0 })
+    p.res = g.sea
+    p.gain = l.env * l.level * 0.45 / (1.0 + g.sun * 2.5)
+    p
+}
+
+/// DRIZZLE: FM where noise moves the phase. A bends up an octave, B shapes the sound, C colours the noise and D says how
+/// much noise there is. Lamps 2 and 3 give a bell modulator, lamps 4 and 5 choose the pitch of the other one, and the sea is
+/// how far it moves the carrier. The sun adds harmonics.
+fn drizzle(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch + l.a * 12.0 }
+    let choice = (if g.lamp[3] { 1u64 } else { 0 }) + (if g.lamp[4] { 2u64 } else { 0 })
+    let ratios: [f32; 4] = [1.0, 2.0, 3.0, 5.0]
+    p.r1 = 3.5
+    p.i1 = g.part() * 0.9 * (1.0 + 0.5 * l.bright)
+    p.r2 = ratios[choice]
+    p.i2 = g.sea * 1.2 * (1.0 + 0.4 * l.bright)
+    p.rich = std.f32.min(g.sun * 0.9 + (if g.lamp[5] { 0.4 } else { 0.0 }), 1.0)
+    p.odd = 0.2
+    p.drive = 1.0 + l.b * 6.0
+    p.color = sweep(1.0 - l.c, 0.003, 0.7)
+    p.noise = l.d * 0.6
+    p.gain = l.env * l.level * 0.5 / (1.0 + l.b * 1.5)
+    p
+}
+
+/// THREE REEDS: three little synths, one for each group of keys. Each has one of two timbres, a vibrato, and its own
+/// harmonics from B, C and D. A closes a low-pass, the sea is the speed of the vibrato and the sun the resonance.
+fn reeds(l: Lane, g: Glob) -> FmP {
+    let z = std.num.min(l.index, 2)
+    let timbre = match z { 0 => g.lamp[1], 1 => g.lamp[2], _ => g.lamp[1] && g.lamp[2] }
+    let vibrato = if g.lamp[3 + z] { 0.6 * g.lfo } else { 0.0 }
+    let harmonics = match z { 0 => l.b, 1 => l.c, _ => l.d }
+    let p = FmP { pitch: l.pitch + vibrato }
+    p.rich = 0.25 + 0.75 * harmonics
+    p.odd = if timbre { 1.0 } else { 0.0 }
+    p.r1 = 2.0
+    p.i1 = if timbre { 0.5 } else { 0.0 }
+    p.fx = if g.lamp[0] { 0.5 } else { 0.0 }
+    p.cut = corner(1.0 - l.a, 90.0, 16000.0, l, g)
+    p.res = g.sun
+    p.gain = l.env * l.level * 0.55
+    p
+}
+
+/// DRAGONFLY: three operators whose modulators are tuned by the sea and the sun. Lamp 2 chains the first modulator into the
+/// second, lamp 3 sends the effects back in, and lamps 4 to 6 give each operator a richer wave.
+fn dragonfly(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch, stop: l.a }
+    let bite = 1.0 + 0.5 * l.bright
+    p.r1 = sweep(g.sea, 0.25, 16.0)
+    p.r2 = sweep(g.sun, 0.25, 16.0)
+    if g.lamp[1] { p.i12 = l.b * 1.5 * bite; p.i2 = l.c * 1.5 * bite } else { p.i1 = l.b * 1.5 * bite; p.i2 = l.c * 1.5 * bite }
+    p.lyra = l.d * 0.6
+    p.fx = if g.lamp[2] { 0.7 } else { 0.0 }
+    p.rich1 = lamp(g, 4) * 0.8
+    p.rich2 = lamp(g, 5) * 0.8
+    p.rich = lamp(g, 6) * 0.8
+    p.gain = l.env * l.level * 0.5
+    p
+}
+
+/// TILT POND: the same, but the tilt of the instrument sets the frequency of the two modulators, and the sea how far the
+/// size of the tilt moves the main one.
+fn tilt_pond(l: Lane, g: Glob) -> FmP {
+    let p = dragonfly(l, g)
+    p.r1 = kit.pow2(g.tilt_x * 3.0)
+    p.r2 = 2.0 * kit.pow2(g.tilt_y * 3.0)
+    p.pitch = l.pitch + g.tilt_z * g.sea * 24.0
+    p.rich = std.f32.min(g.sun * 0.9 + lamp(g, 6) * 0.8, 1.0)
+    p
+}
+
+/// MUDFLAT: a fat FM bass, a twin and a sub under it, that the rhythmic LFO chops. A bends an octave down, B and C are the
+/// two harmonics, D the depth of the LFO and the sun the brightness of the attack.
+fn mudflat(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch - 12.0 * l.a, r1: 1.0, r2: 2.0, twin: 9.0, twin_mix: 0.5, sub: 0.45 }
+    let wah = 1.0 - 0.5 * l.d * (1.0 - l.lfo)
+    let bite = (1.0 + g.sun * 3.0 * l.bite + 0.4 * l.bright) * wah
+    p.i1 = l.b * 1.4 * bite
+    p.i2 = l.c * 1.2 * bite
+    p.rich = 0.3
+    p.cut = corner(0.62, 200.0, 9000.0, l, g)
+    p.res = 0.15
+    p.gain = l.env * l.level * 0.8 * chop(l, l.d)
+    p
+}
+
+/// RUST: a metallic FM bass. A adds distortion and closes a low-pass, B and C are the middle and the high harmonics, from
+/// modulators that do not fit the note.
+fn rust(l: Lane, g: Glob) -> FmP {
+    let bite = (1.0 + g.sun * 3.0 * l.bite + 0.4 * l.bright) * (1.0 - 0.5 * l.d * (1.0 - l.lfo))
+    let p = FmP { pitch: l.pitch, r1: 2.41, r2: 5.93, rich: 0.2, sub: 0.3 }
+    p.i1 = l.b * 1.6 * bite
+    p.i2 = l.c * 1.3 * bite
+    p.drive = 1.0 + l.a * 9.0
+    p.cut = std.f32.min(corner(1.0 - l.a * 0.8, 400.0, 12000.0, l, g), 14000.0)
+    p.res = 0.2 + 0.3 * l.a
+    p.gain = l.env * l.level * 0.5 * chop(l, l.d)
+    p
+}
+
+/// BOULDER: a bass made like a kick drum. A drops the pitch from above at every note, B distorts, C adds fat harmonics, D is the
+/// depth of the LFO and the sun gives the attack a click.
+fn boulder(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch + l.fall * (l.a * 30.0 + g.sun * 12.0), sub: 0.3 * l.c, twin: 6.0, twin_mix: 0.5 * l.c }
+    p.i1 = g.sun * 1.2 * fade(l.age, 0.025)
+    p.r1 = 3.0
+    p.noise = g.sun * 0.6 * fade(l.age, 0.012)
+    p.rich = 0.7 * l.c
+    p.drive = 1.0 + l.b * 12.0
+    p.gain = l.env * l.level * 1.1 * chop(l, l.d) / (1.0 + l.b * 2.0)
+    p
+}
+
+/// BOG: two oscillators whose beating is the same for every note when lamp 1 is on, else the same in cents. The filter of the feedback
+/// is set by lamps 2 and 3; lamp 6 lets the envelope drive the feedback by the sun. A slows the pitch, B bends the wave, C
+/// closes a low-pass, D is the feedback.
+fn bog(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch, stop: l.a * 0.6, twin_mix: 0.6 }
+    let f = 440.0 * kit.pow2((l.pitch - 69.0) / 12.0)
+    p.twin = if g.lamp[0] { 1200.0 * std.f32.log2(1.0 + g.sea * 7.0 / f) } else { g.sea * g.sea * 45.0 }
+    p.smooth = match g.level() { 0 => 0.08, 1 => 0.2, 2 => 0.5, _ => 1.0 }
+    p.feed = l.d * 1.1 + (if g.lamp[5] { g.sun * 1.3 * l.env } else { 0.0 })
+    p.rich = 0.35 + lamp(g, 4) * 0.4
+    p.odd = lamp(g, 5)
+    p.drive = 1.0 + l.b * 8.0
+    p.cut = corner(1.0 - l.c, 120.0, 12000.0, l, g)
+    p.res = 0.25
+    p.gain = l.env * l.level * 1.4 / (1.0 + l.b * 1.2)
+    p
+}
+
+/// COPPER: a metallic arpeggio, from two modulators. A adds distortion (and reverb, in the effects), B lowers the first modulator
+/// by an octave, C lifts the second, D is the depth of the modulation. The LFO shapes each note.
+fn copper(l: Lane, g: Glob) -> FmP {
+    let p = FmP { pitch: l.pitch, r1: 3.5 * kit.pow2(0.0 - l.b), r2: 5.8 * kit.pow2(l.c) }
+    p.i1 = (0.3 + l.d * 1.6) * (1.0 + 0.4 * l.bright)
+    p.i2 = (0.2 + l.d * 1.2) * (1.0 + 0.4 * l.bright)
+    p.rich = 0.2
+    p.drive = 1.0 + l.a * 6.0
+    p.gain = l.env * l.level * 0.9 * l.lfo / (1.0 + l.a)
+    p
+}
+
+/// MOSS: a soft solo from noise and two modulators. Lamp 1 tunes the modulators oddly, 2 and 3 move them an octave down and up, 4 and 6
+/// give them harmonics, 5 adds a second low-pass after the effects. A is noise, B and C the modulators, D closes the low-pass;
+/// the sea sends the effects back, and the sun distorts.
+fn moss(l: Lane, g: Glob) -> FmP {
+    let odd = if g.lamp[0] { 1.0 } else { 0.0 }
+    let p = FmP { pitch: l.pitch, r1: (1.0 + 0.0373 * odd) * kit.pow2(0.0 - lamp(g, 2)), r2: (2.0 - 0.0329 * odd) * kit.pow2(lamp(g, 3)) }
+    p.i1 = l.b * 1.6 * (1.0 + 0.4 * l.bright)
+    p.i2 = l.c * 1.6 * (1.0 + 0.4 * l.bright)
+    p.noise = l.a * 0.8
+    p.rich1 = lamp(g, 4) * 0.7
+    p.rich2 = lamp(g, 6) * 0.7
+    p.fx = g.sea * 1.2
+    p.drive = 1.0 + g.sun * 8.0
+    p.cut = corner(1.0 - l.d, 120.0, 15000.0, l, g)
+    p.res = 0.2
+    p.gain = l.env * l.level * 0.7 / (1.0 + g.sun * 1.2)
+    p
+}
+
+/// FIREFLY: a solo with an LFO that lamps send to the filter, the feedback and the pitch. A and B are the two harmonics, C closes a
+/// low-pass, D is the feedback; the sea is the speed of the LFO and the sun the detune of a second voice, in cents or, with lamp 1,
+/// in beats a second.
+fn firefly(l: Lane, g: Glob) -> FmP {
+    let lfo = g.lfo3
+    let p = FmP { pitch: l.pitch + (if g.lamp[5] { 0.35 * lfo } else { 0.0 }), twin_mix: 0.6, r1: 1.0, r2: 2.0 }
+    let f = 440.0 * kit.pow2((l.pitch - 69.0) / 12.0)
+    p.twin = if g.lamp[0] { 1200.0 * std.f32.log2(1.0 + g.sun * 6.0 / f) } else { g.sun * g.sun * 40.0 }
+    p.i1 = l.a * 1.5 * (1.0 + 0.4 * l.bright)
+    p.i2 = l.b * 1.5 * (1.0 + 0.4 * l.bright)
+    p.rich = 0.3
+    p.feed = l.d * 1.1 * (1.0 + (if g.lamp[4] { 0.5 * lfo } else { 0.0 }))
+    p.cut = corner(1.0 - l.c + (if g.lamp[3] { 0.25 * lfo } else { 0.0 }), 120.0, 14000.0, l, g)
+    p.res = 0.3
+    p.gain = l.env * l.level * 0.5
+    p
+}
+
+/// TRIPLE FROG: the three groups of keys are the three operators of an FM voice. The group of the highest keys is the carrier,
+/// and the others move its phase, each as loud as its own keys. Lamp 1 puts the first group through the second.
+fn frog(lane: [Lane; 16], g: Glob) -> FmP {
+    let e: [f32; 3] = [lane[0].env, lane[1].env, lane[2].env]
+    let lead: u64 = if e[2] > 0.001 { 2 } else if e[1] > e[0] { 1 } else { 0 }
+    let pitch: [f32; 3] = [0.0; 3]
+    for z in 0..3u64 { pitch[z] = lane[z].pitch + (if g.lamp[3 + z] { 0.6 * g.lfo } else { 0.0 }) }
+    let l = lane[lead]
+    let p = FmP { pitch: pitch[lead], r1: kit.pow2((pitch[0] - pitch[lead]) / 12.0), r2: kit.pow2((pitch[1] - pitch[lead]) / 12.0) }
+    let size: [f32; 4] = [0.2, 0.6, 1.2, 2.0]
+    let index = size[g.level()] * (1.0 + 0.4 * l.bright)
+    if g.lamp[0] { p.i12 = index * e[0]; p.i2 = index * e[1] } else { p.i1 = index * e[0]; p.i2 = index * e[1] }
+    p.rich1 = l.b
+    p.rich2 = l.c
+    p.rich = l.d
+    p.cut = corner(1.0 - l.a, 90.0, 16000.0, l, g)
+    p.res = g.sun
+    p.gain = l.level * std.f32.max(e[2], 0.3 * std.f32.max(e[0], e[1])) * 0.55
+    p
+}

@@ -1,0 +1,208 @@
+/// The second core: a triangle that leans into a saw, a pulse, a sub octave and noise, a twin that is a few cents off
+/// for the other side, a folder, two resonators, and a low-pass with a drive. Band-limited by its edges.
+namespace terrapin
+
+@derive(Copy) struct SubP {
+    pitch: f32 = 60.0
+    /// The wave that leans: its level, and where its peak is in the period, from 0.02 to 0.98. At a half it is a triangle, and
+    /// at the end a saw.
+    tri: f32 = 1.0, skew: f32 = 0.5
+    /// A pulse with its level and width, a sine an octave below, and noise.
+    pulse: f32 = 0.0, width: f32 = 0.5, sub: f32 = 0.0, noise: f32 = 0.0
+    /// The twin: cents away, its level, and whether the two go to different sides.
+    twin: f32 = 0.0, twin_mix: f32 = 0.0, wide: bool = false
+    /// The folder: how hard the wave is driven into it and how much of the fold is heard.
+    fold: f32 = 0.0, fold_mix: f32 = 0.0
+    /// Two resonators tuned to ratios of the note, how much they are excited, and the light that a high-pass adds.
+    tune1: f32 = 2.0, tune2: f32 = 3.0, excite: f32 = 0.0, shine: f32 = 0.0
+    /// The low-pass: corner in Hz or 0, resonance, how far noise moves the corner, and the drive before it.
+    cut: f32 = 0.0, res: f32 = 0.0, shake: f32 = 0.0, drive: f32 = 1.0
+    gain: f32 = 0.0
+}
+
+@derive(Copy) struct SubCore {
+    priv pa: simd<f32, 8>, priv pb: simd<f32, 8>, priv ps: simd<f32, 8>
+    priv step: kit.Ramp, priv rise: kit.Ramp, priv fall: kit.Ramp, priv lean: kit.Ramp, priv tri: kit.Ramp, priv pulse: kit.Ramp, priv width: kit.Ramp, priv sub: kit.Ramp, priv noise: kit.Ramp
+    priv twin: kit.Ramp, priv twin_mix: kit.Ramp, priv fold: kit.Ramp, priv fold_mix: kit.Ramp
+    priv g1: kit.Ramp, priv g2: kit.Ramp, priv excite: kit.Ramp, priv shine: kit.Ramp
+    priv g: kit.Ramp, priv k: kit.Ramp, priv shake: kit.Ramp, priv drive: kit.Ramp, priv gain: kit.Ramp
+    priv lp: Lowpass, priv lq: Lowpass, priv r1: Svf, priv r2: Svf, priv haze: simd<f32, 8>, priv bright: simd<f32, 8>
+    priv filtered: bool, priv twinned: bool, priv wide: bool, priv folded: bool, priv resonant: bool, priv under: bool, priv shiny: bool, priv shaken: bool
+}
+fn SubCore.new() -> SubCore {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    SubCore {
+        pa: lanes([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), pb: lanes([0.5, 0.12, 0.35, 0.91, 0.27, 0.72, 0.05, 0.64]), ps: z
+        step: kit.Ramp.new(0.001), rise: kit.Ramp.new(2.0), fall: kit.Ramp.new(2.0), lean: kit.Ramp.new(0.5), tri: kit.Ramp.new(1.0), pulse: r, width: kit.Ramp.new(0.5), sub: r, noise: r
+        twin: kit.Ramp.new(1.0), twin_mix: r, fold: r, fold_mix: r, g1: kit.Ramp.new(0.1), g2: kit.Ramp.new(0.1), excite: r, shine: r
+        g: kit.Ramp.new(0.1), k: kit.Ramp.new(1.0), shake: r, drive: kit.Ramp.new(1.0), gain: r
+        lp: Lowpass.new(), lq: Lowpass.new(), r1: Svf.new(), r2: Svf.new(), haze: z, bright: z
+        filtered: false, twinned: false, wide: false, folded: false, resonant: false, under: false, shiny: false, shaken: false
+    }
+}
+
+fn SubCore.aim(mut y: SubCore, p: [SubP; 8], fine: f32) {
+    let step: [f32; 8] = [0.001; 8]
+    let rise: [f32; 8] = [2.0; 8]
+    let fall: [f32; 8] = [2.0; 8]
+    let lean: [f32; 8] = [0.5; 8]
+    let tri: [f32; 8] = [1.0; 8]
+    let pulse: [f32; 8] = [0.0; 8]
+    let width: [f32; 8] = [0.5; 8]
+    let sub: [f32; 8] = [0.0; 8]
+    let noise: [f32; 8] = [0.0; 8]
+    let twin: [f32; 8] = [1.0; 8]
+    let mix: [f32; 8] = [0.0; 8]
+    let fold: [f32; 8] = [0.0; 8]
+    let fold_mix: [f32; 8] = [0.0; 8]
+    let g1: [f32; 8] = [0.1; 8]
+    let g2: [f32; 8] = [0.1; 8]
+    let excite: [f32; 8] = [0.0; 8]
+    let shine: [f32; 8] = [0.0; 8]
+    let g: [f32; 8] = [0.1; 8]
+    let k: [f32; 8] = [1.0; 8]
+    let shake: [f32; 8] = [0.0; 8]
+    let drive: [f32; 8] = [1.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    y.filtered = false
+    y.twinned = false
+    y.wide = false
+    y.folded = false
+    y.resonant = false
+    y.under = false
+    y.shiny = false
+    y.shaken = false
+    for i in 0..8u64 {
+        let q = p[i]
+        let hz = 440.0 * kit.pow2((q.pitch - 69.0) / 12.0)
+        let s = std.f32.clamp(hz / fine, 0.000002, 0.12)
+        step[i] = s
+        // The peak cannot come closer to an end than three samples, which is where the corner would alias.
+        let w = std.f32.clamp(q.skew, 3.0 * s, 1.0 - 3.0 * s)
+        lean[i] = w
+        rise[i] = 2.0 / w
+        fall[i] = 2.0 / (1.0 - w)
+        tri[i] = q.tri
+        pulse[i] = q.pulse
+        width[i] = std.f32.clamp(q.width, 0.04, 0.96)
+        sub[i] = q.sub
+        noise[i] = q.noise
+        twin[i] = kit.pow2(q.twin / 1200.0)
+        mix[i] = q.twin_mix
+        fold[i] = q.fold
+        fold_mix[i] = q.fold_mix
+        g1[i] = kit.warp(hz * std.f32.clamp(q.tune1, 0.25, 20.0), fine)
+        g2[i] = kit.warp(hz * std.f32.clamp(q.tune2, 0.25, 20.0), fine)
+        excite[i] = q.excite
+        shine[i] = q.shine
+        g[i] = kit.warp(std.f32.max(q.cut, 20.0), fine)
+        k[i] = damping(q.res)
+        shake[i] = q.shake
+        drive[i] = q.drive
+        gain[i] = q.gain
+        if q.twin_mix > 0.0 { y.twinned = true }
+        if q.wide { y.wide = true }
+        if q.fold_mix > 0.0 { y.folded = true }
+        if q.excite > 0.0 { y.resonant = true }
+        if q.sub > 0.0 { y.under = true }
+        if q.shine > 0.0 { y.shiny = true }
+        if q.shake > 0.0 { y.shaken = true }
+        if q.cut > 0.0 { y.filtered = true }
+    }
+    y.step.aim(lanes(step))
+    y.rise.aim(lanes(rise))
+    y.fall.aim(lanes(fall))
+    y.lean.aim(lanes(lean))
+    y.tri.aim(lanes(tri))
+    y.pulse.aim(lanes(pulse))
+    y.width.aim(lanes(width))
+    y.sub.aim(lanes(sub))
+    y.noise.aim(lanes(noise))
+    y.twin.aim(lanes(twin))
+    y.twin_mix.aim(lanes(mix))
+    y.fold.aim(lanes(fold))
+    y.fold_mix.aim(lanes(fold_mix))
+    y.g1.aim(lanes(g1))
+    y.g2.aim(lanes(g2))
+    y.excite.aim(lanes(excite))
+    y.shine.aim(lanes(shine))
+    y.g.aim(lanes(g))
+    y.k.aim(lanes(k))
+    y.shake.aim(lanes(shake))
+    y.drive.aim(lanes(drive))
+    y.gain.aim(lanes(gain))
+}
+
+/// The leaning triangle at phase `ph`: up to the peak `w`, and down again. `rise` and `fall` are 2/w and 2/(1-w).
+@inline fn leaning(ph: simd<f32, 8>, w: simd<f32, 8>, rise: simd<f32, 8>, fall: simd<f32, 8>) -> simd<f32, 8> {
+    let one = kit.all8(1.0)
+    kit.pick(ph < w, ph * rise - one, one - (ph - w) * fall)
+}
+
+/// One tick of the core. With a wide twin, the wave goes to the left and its twin to the right, and the folder, the resonators
+/// and the shine are left out, as they work on one signal.
+fn SubCore.play(mut state: SubCore, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let one = kit.all8(1.0)
+    let less = kit.all8(-1.0)
+    let two = kit.all8(2.0)
+    let half = kit.all8(0.5)
+    let near = one - side
+    let calm = kit.all8(0.02)
+    let tenth = kit.all8(0.1)
+    let rest = kit.all8(0.15)
+    let quarter = kit.all8(0.25)
+    for n in 0..kit.FINE {
+        let s = y.step.next()
+        y.pa = kit.wrap(y.pa + s)
+        let w = y.lean.next()
+        let rise = y.rise.next()
+        let fall = y.fall.next()
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        y.haze = lowered(y.haze, raw, calm)
+        let x = leaning(y.pa, w, rise, fall) * y.tri.next() + raw * y.noise.next() * tenth
+        if y.under { y.ps = advance(y.ps, s * half); x += sine(y.ps) * y.sub.next() }
+        let width = y.width.next()
+        let per = one / s
+        x += (kit.pick(y.pa < width, one, less) + kit.edge(y.pa, s, per) - kit.edge(kit.wrap(y.pa + one - width), s, per) - (width * two - one)) * y.pulse.next()
+        let twin = kit.all8(0.0)
+        if y.twinned {
+            y.pb = kit.wrap(y.pb + s * y.twin.next())
+            twin = leaning(y.pb, w, rise, fall) * y.tri.now * y.twin_mix.next()
+        }
+        let drive = y.drive.next()
+        let g = y.g.next()
+        let k = y.k.next()
+        if y.shaken { g = low8(g * (one + y.haze * y.shake.next() * kit.all8(8.0)), 0.001) }
+        if y.wide {
+            let a = if y.filtered { y.lp.run(squash(x * drive), g, k) } else { x * drive }
+            let b = if y.filtered { y.lq.run(squash(twin * drive), g, k) } else { twin * drive }
+            let gain = y.gain.next()
+            left[n] += std.simd.f32x8.reduce_add((a + b * quarter) * gain)
+            right[n] += std.simd.f32x8.reduce_add((b + a * quarter) * gain)
+            continue
+        }
+        let both = x + twin
+        if y.folded {
+            let f = y.fold.next()
+            both = both + (fold(both * (one + f * kit.all8(4.0))) - both) * y.fold_mix.next()
+        }
+        if y.resonant {
+            let k1 = kit.all8(0.09)
+            let (_a, b1, _b) = y.r1.run(both, y.g1.next(), k1)
+            let (_c, b2, _d) = y.r2.run(both, y.g2.next(), k1)
+            let e = y.excite.next()
+            both = both * (one - e * half) + (b1 + b2) * (e * k1 * kit.all8(1.6))
+        }
+        if y.shiny {
+            y.bright = lowered(y.bright, both, rest)
+            both = both + (both - y.bright) * y.shine.next() * two
+        }
+        let heard = if y.filtered { y.lp.run(squash(both * drive), g, k) } else { both * drive }
+        heard = heard * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}

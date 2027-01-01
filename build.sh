@@ -7,10 +7,10 @@
 set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
-version=0.2.0
+version=0.3.0
 # Each synth: its folder, which is also its name, its package, and the four letters that its Audio Unit has for
 # ever, because songs name it by them.
-synths="synth-80:synth80:Sy80 juniper:juniper:Jnpr dexter:dexter:Dxtr minnow:minnow:Mnnw sibyl:sibyl:Sbyl junebug:junebug:Jnbg"
+synths="synth-80:synth80:Sy80 juniper:juniper:Jnpr dexter:dexter:Dxtr minnow:minnow:Mnnw sibyl:sibyl:Sbyl junebug:junebug:Jnbg weasel:weasel:Wesl syrinx:syrinx:Srnx hecate:hecate:Hcte terrapin:terrapin:Trpn"
 
 # Writes the description that macOS wants in a bundle: file, name, kind, and lines for the end.
 plist() {

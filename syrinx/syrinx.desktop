@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=syrinx
+Comment=Patch-matrix synthesizer with three oscillators, a resonant filter, a ring modulator, a looping envelope and a joystick
+Exec=syrinx
+Icon=syrinx
+StartupWMClass=syrinx
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;matrix;patch;midi;push;

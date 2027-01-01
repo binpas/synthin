@@ -1,0 +1,38 @@
+/// A gold crescent and the key of Hecate on black, over the keys.
+namespace hecate
+
+/// A crescent that opens to the right: the points of its outer edge and its inner one, turned by `tilt`.
+fn crescent(x: f32, y: f32, r: f32, thick: f32, tilt: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let (s, o) = tilt.sin_cos()
+    for i in 0..25u64 {
+        let p = i.to_f32() / 24.0 * std.f32.PI
+        let (px, py) = (0.0 - r * p.sin(), 0.0 - r * p.cos())
+        out.push((x + px * o - py * s, y + px * s + py * o))
+    }
+    for i in 0..25u64 {
+        let p = (24 - i).to_f32() / 24.0 * std.f32.PI
+        let (px, py) = (0.0 - r * (1.0 - thick) * p.sin(), 0.0 - r * p.cos())
+        out.push((x + px * o - py * s, y + px * s + py * o))
+    }
+    out
+}
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x1D1D24, 0x060607, 1.0)
+    let k: f32 = if fine { 0.92 } else { 1.18 }
+    let (cx, cy): (f32, f32) = if fine { (158.0, 96.0) } else { (164.0, 128.0) }
+    c.glow(cx - 20.0, cy, cx - 20.0, cy, 120.0 * k, 0xE0A040, 0.3)
+    c.shape(crescent(cx, cy, 80.0 * k, if fine { 0.56 } else { 0.66 }, 0.0), 0xFFE9A8, 0xC08A2A, 1.0)
+    // The key stands in the bowl of the moon, and the moon holds it with its horns.
+    let kx = cx - 14.0 * k
+    let top = cy - 62.0 * k
+    let gold: u32 = 0xFFF1C8
+    let weight: f32 = if fine { 9.0 } else { 14.0 }
+    c.shadow(kit.Plate { x: kx - 20.0 * k, y: top - 4.0, w: 40.0 * k, h: 136.0 * k, r: 10.0 }, 10.0, 0.75)
+    c.arc(kx, top + 17.0 * k, 17.0 * k, weight, 0.0, 1.0, gold, 1.0)
+    c.line(kx, top + 34.0 * k, kx, top + 126.0 * k, weight, gold, 1.0)
+    c.line(kx, top + 102.0 * k, kx + 26.0 * k, top + 102.0 * k, weight, gold, 1.0)
+    c.line(kx, top + 122.0 * k, kx + 19.0 * k, top + 122.0 * k, weight, gold, 1.0)
+    if fine { c.icon_keys(0xC9C6BC, 0xF2EFE4) }
+}

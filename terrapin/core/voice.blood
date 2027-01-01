@@ -1,0 +1,167 @@
+/// The seventh and eighth cores: a voice of the throat, a saw that goes through three formants, for the choir; and the
+/// bank of ten band-pass filters of the old speaking machine, which the keys open one by one.
+namespace terrapin
+
+/// The formants of five vowels: three frequencies each, a man's. Two tables, for the variations of the lamps.
+priv const VOWELS: [[f32; 3]; 10] = [
+    [730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0]
+    [660.0, 1720.0, 2410.0], [490.0, 1350.0, 1690.0], [390.0, 1990.0, 2550.0], [360.0, 640.0, 2300.0], [440.0, 1020.0, 2240.0]
+]
+/// The three formants at position `at` of a table, between its vowels: `at` goes from 0 to 4, and `table` from 0 to 1.
+fn vowel(at: f32, table: u64) -> [f32; 3] {
+    let x = std.f32.clamp(at, 0.0, 4.0)
+    let i = std.num.min(std.f32.floor(x).to_u64(), 3)
+    let f = x - i.to_f32()
+    let out: [f32; 3] = [0.0; 3]
+    for j in 0..3u64 { out[j] = VOWELS[table * 5 + i][j] * std.f32.pow(VOWELS[table * 5 + i + 1][j] / VOWELS[table * 5 + i][j], f) }
+    out
+}
+
+@derive(Copy) struct VoiceP {
+    pitch: f32 = 60.0
+    /// The formants of the two vowels in Hz, and how loud the second is.
+    first: [f32; 3] = [730.0, 1090.0, 2440.0], second: [f32; 3] = [730.0, 1090.0, 2440.0], mix: f32 = 0.0
+    /// Breath, and the levels of the three doubling voices.
+    breath: f32 = 0.0, double: [f32; 3] = [0.0; 3]
+    gain: f32 = 0.0
+}
+@derive(Copy) struct VoiceCore {
+    priv pa: simd<f32, 8>, priv p1: simd<f32, 8>, priv p2: simd<f32, 8>, priv p3: simd<f32, 8>
+    priv step: kit.Ramp, priv breath: kit.Ramp, priv d1: kit.Ramp, priv d2: kit.Ramp, priv d3: kit.Ramp, priv gain: kit.Ramp, priv mix: kit.Ramp
+    priv f: [kit.Ramp; 6], priv a: [Svf; 6]
+}
+fn VoiceCore.new() -> VoiceCore {
+    let r = kit.Ramp.new(0.0)
+    VoiceCore {
+        pa: lanes([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), p1: lanes([0.5, 0.12, 0.35, 0.91, 0.27, 0.72, 0.05, 0.64]), p2: lanes([0.2, 0.62, 0.15, 0.8, 0.44, 0.09, 0.95, 0.33]), p3: lanes([0.7, 0.3, 0.88, 0.02, 0.56, 0.41, 0.2, 0.77])
+        step: kit.Ramp.new(0.001), breath: r, d1: r, d2: r, d3: r, gain: r, mix: r, f: [kit.Ramp.new(0.1); 6], a: [Svf.new(); 6]
+    }
+}
+fn VoiceCore.aim(mut y: VoiceCore, p: [VoiceP; 8], fine: f32) {
+    let step: [f32; 8] = [0.001; 8]
+    let breath: [f32; 8] = [0.0; 8]
+    let d1: [f32; 8] = [0.0; 8]
+    let d2: [f32; 8] = [0.0; 8]
+    let d3: [f32; 8] = [0.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    let mix: [f32; 8] = [0.0; 8]
+    let g: [[f32; 8]; 6] = [[0.1; 8]; 6]
+    for i in 0..8u64 {
+        let q = p[i]
+        step[i] = std.f32.clamp(hertz(q.pitch) / fine, 0.000002, 0.1)
+        breath[i] = q.breath
+        d1[i] = q.double[0]
+        d2[i] = q.double[1]
+        d3[i] = q.double[2]
+        gain[i] = q.gain
+        mix[i] = q.mix
+        for j in 0..3u64 { g[j][i] = kit.warp(q.first[j], fine); g[3 + j][i] = kit.warp(q.second[j], fine) }
+    }
+    y.step.aim(lanes(step))
+    y.breath.aim(lanes(breath))
+    y.d1.aim(lanes(d1))
+    y.d2.aim(lanes(d2))
+    y.d3.aim(lanes(d3))
+    y.gain.aim(lanes(gain))
+    y.mix.aim(lanes(mix))
+    for j in 0..6u64 { y.f[j].aim(lanes(g[j])) }
+}
+fn VoiceCore.play(mut state: VoiceCore, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let one = kit.all8(1.0)
+    let near = one - side
+    let w = kit.all8(0.93)
+    let rise = kit.all8(2.0 / 0.93)
+    let fall = kit.all8(2.0 / 0.07)
+    let k = kit.all8(0.16)
+    let top = kit.all8(0.5)
+    let amps: [simd<f32, 8>; 3] = [kit.all8(1.0), kit.all8(0.55), kit.all8(0.35)]
+    for n in 0..kit.FINE {
+        let s = y.step.next()
+        y.pa = kit.wrap(y.pa + s)
+        y.p1 = kit.wrap(y.p1 + s * kit.all8(1.0061))
+        y.p2 = kit.wrap(y.p2 + s * kit.all8(0.9935))
+        y.p3 = kit.wrap(y.p3 + s * kit.all8(1.0128))
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        let src = leaning(y.pa, w, rise, fall) + leaning(y.p1, w, rise, fall) * y.d1.next() + leaning(y.p2, w, rise, fall) * y.d2.next() + leaning(y.p3, w, rise, fall) * y.d3.next() + raw * y.breath.next() * top
+        let one_sum = kit.all8(0.0)
+        let two_sum = kit.all8(0.0)
+        for j in 0..3u64 {
+            let (_l, b, _h) = y.a[j].run(src, y.f[j].next(), k)
+            one_sum += b * k * amps[j]
+            let (_l2, b2, _h2) = y.a[3 + j].run(src, y.f[3 + j].next(), k)
+            two_sum += b2 * k * amps[j]
+        }
+        let heard = (one_sum + two_sum * y.mix.next()) * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}
+
+/// The speaking machine.
+@derive(Copy) struct VoderP {
+    pitch: f32 = 60.0
+    /// How far each of the ten bands is open, and the staccato and the trill that the first and the last key make.
+    bands: [f32; 10] = [0.0; 10], stac: f32 = 0.0, trill: f32 = 0.0
+    /// The wave of the source: the peak in the period. Hiss, the growl, a voice a fifth above, and the damping of the bands.
+    skew: f32 = 0.95, jitter: f32 = 0.0, hiss: f32 = 0.0, growl: f32 = 0.0, fifth: f32 = 0.0, damping: f32 = 0.3
+    gain: f32 = 0.0
+}
+priv const CENTRES: [f32; 10] = [112.0, 312.0, 575.0, 850.0, 1200.0, 1700.0, 2350.0, 3250.0, 4600.0, 6450.0]
+
+@derive(Copy) struct VoderCore {
+    priv phase: f32, priv upper: f32, priv roll: f32, priv growl: f32, priv wander: f32
+    priv a: Svf, priv b: Svf, priv ga: simd<f32, 8>, priv gb: simd<f32, 8>
+    priv open_a: kit.Ramp, priv open_b: kit.Ramp, priv k: kit.Ramp, priv gain: kit.Ramp, priv seed: u32
+    /// The loudness of the output, for the voices to know that the sound has died.
+    level: f32
+}
+fn VoderCore.new(fine: f32) -> VoderCore {
+    let a: [f32; 8] = [0.1; 8]
+    let b: [f32; 8] = [0.1; 8]
+    for i in 0..8u64 { a[i] = kit.warp(CENTRES[i], fine) }
+    for i in 0..2u64 { b[i] = kit.warp(CENTRES[8 + i], fine) }
+    let r = kit.Ramp.new(0.0)
+    VoderCore { phase: 0.0, upper: 0.3, roll: 0.0, growl: 0.0, wander: 0.0, a: Svf.new(), b: Svf.new(), ga: lanes(a), gb: lanes(b), open_a: r, open_b: r, k: kit.Ramp.new(0.3), gain: r, seed: 99, level: 0.0 }
+}
+fn VoderCore.aim(mut y: VoderCore, p: VoderP) {
+    let a: [f32; 8] = [0.0; 8]
+    let b: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { a[i] = p.bands[i] }
+    for i in 0..2u64 { b[i] = p.bands[8 + i] }
+    y.open_a.aim(lanes(a))
+    y.open_b.aim(lanes(b))
+    y.k.aim(kit.all8(p.damping))
+    y.gain.aim(kit.all8(p.gain))
+}
+fn VoderCore.play(mut state: VoderCore, p: VoderP, fine: f32, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let dt = 1.0 / fine
+    y.seed = kit.random(y.seed)
+    y.wander += (((y.seed >> 8).to_f32() / 8388608.0 - 1.0) - y.wander) * 0.06
+    let step = hertz(p.pitch + p.jitter * y.wander * 3.0) * dt
+    let w = std.f32.clamp(p.skew, 0.5, 1.0 - 3.0 * step)
+    let sum = 0.0f32
+    for n in 0..kit.FINE {
+        y.seed = kit.random(y.seed)
+        let noise = (y.seed >> 8).to_f32() / 8388608.0 - 1.0
+        y.phase = (y.phase + step).fract()
+        y.upper = (y.upper + step * 1.5).fract()
+        y.growl = (y.growl + 30.0 * dt).fract()
+        y.roll = (y.roll + 26.0 * dt).fract()
+        let src = (if y.phase < w { y.phase * 2.0 / w - 1.0 } else { 1.0 - (y.phase - w) * 2.0 / (1.0 - w) }) + p.fifth * 0.6 * (if y.upper < w { y.upper * 2.0 / w - 1.0 } else { 1.0 - (y.upper - w) * 2.0 / (1.0 - w) })
+        // The growl is a tremble of the voice, and the trill a train of short pulses of the tongue.
+        let am = (1.0 - p.growl * 0.5 * (1.0 + (y.growl * std.f32.TAU).sin())) * (1.0 - p.trill * 0.9 * (if y.roll < 0.4 { 0.0 } else { 1.0 }))
+        let x = kit.all8(src * am + noise * p.hiss * 0.6 + noise * p.trill * 0.3)
+        let k = y.k.next()
+        let (_l, b1, _h) = y.a.run(x, y.ga, k)
+        let (_l2, b2, _h2) = y.b.run(x, y.gb, k)
+        let heard = (std.simd.f32x8.reduce_add(b1 * k * y.open_a.next()) + std.simd.f32x8.reduce_add(b2 * k * y.open_b.next())) * at(y.gain.next(), 0)
+        left[n] += heard
+        right[n] += heard
+        sum = std.f32.max(sum, heard.abs())
+    }
+    y.level = sum
+    state = y
+}

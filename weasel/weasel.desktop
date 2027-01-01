@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=weasel
+Comment=Eight-key patch synthesizer with a complex oscillator, wavefolder, plucking low pass gates, pulser and sequencer, after a West Coast instrument of the seventies
+Exec=weasel
+Icon=weasel
+StartupWMClass=weasel
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;west coast;modular;pluck;sequencer;midi;push;

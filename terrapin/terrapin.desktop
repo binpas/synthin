@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=terrapin
+Comment=Thirty-two sound engines, four sensors and six lamps, with a gyroscope and a microtuning of every note
+Exec=terrapin
+Icon=terrapin
+StartupWMClass=terrapin
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;polyphonic;midi;push;

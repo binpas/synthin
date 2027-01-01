@@ -49,6 +49,7 @@ fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: b
                 c.lamp(left + k.long * 0.5, k.y + 13.0, if one { now == 1 } else { now == i })
             }
         }
+        .Pin | .Pad => {}
     }
 }
 

@@ -1,0 +1,212 @@
+namespace hecate
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+/// The middle of the place of a control.
+fn middle(p: kit.Panel<Face>, id: u64) -> (f32, f32) {
+    for k in p.controls { if k.id == id { return (k.x + k.w * 0.5, k.y + k.h * 0.5) } }
+    (0.0, 0.0)
+}
+fn disjoint(a: kit.Control, s: kit.Spot) -> bool { a.x + a.w <= s.x || s.x + s.w <= a.x || a.y + a.h <= s.y || s.y + s.h <= a.y }
+
+test "every control has a place of its own, inside the panel" {
+    let b = board()
+    let p = panel(b)
+    assert p.controls.len() == CONTROL_COUNT
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id { times += 1 } }; assert times == 1 }
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 20.0 && a.x + a.w <= SIZE.0 - 20.0 && a.y >= 0.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y + 0.01 || o.y + o.h <= a.y + 0.01 }
+        for s in [prev_button(), next_button(), HOLD_AT, PLACES.store, PLACES.memory, PLACES.push, PLACES.off, PLACES.glass, PLACES.ribbon, PLACES.wheel ?? PLACES.ribbon] { if !(a.id == HOLD && s.x == HOLD_AT.x) { assert disjoint(a, s) } }
+        // Nothing stands on the keys.
+        assert a.x + a.w <= PLACES.keys.x || a.y + a.h <= PLACES.keys.y
+    }
+}
+
+test "a knob follows the hand, a plate goes on to its next source, and a switch turns over" {
+    let b = board()
+    let p = panel(b)
+    for k in KNOBS {
+        b.set_param(k.0, 0.3)
+        p.press(b, k.1, k.2, .Left, false)
+        p.drag(b, k.1, k.2 - 130.0, false)
+        p.release(b)
+        assert b.param(k.0) == 1.0
+    }
+    for g in GATES {
+        let at = (g.1 + 10.0, g.2 + 10.0)
+        for step in 1..6u32 { p.press(b, at.0, at.1, .Left, false); p.release(b); assert b.plain(g.0) == step.to_f32() }
+        // After the last source comes OFF again, and Shift goes back.
+        p.press(b, at.0, at.1, .Left, false)
+        p.release(b)
+        assert b.plain(g.0) == 0.0
+        p.press(b, at.0, at.1, .Left, true)
+        p.release(b)
+        assert b.plain(g.0) == 5.0
+    }
+    for id in [AGIT_MODE, HOLD] {
+        let at = middle(p, id)
+        let before = b.param(id)
+        p.press(b, at.0, at.1, .Left, false)
+        p.release(b)
+        assert b.param(id) == 1.0 - before
+    }
+}
+
+fn tap(mut q: kit.Panel<Face>, b: kit.Board, x: kit.Spot) needs { std.sys.Env, std.sys.Fs } { q.press(b, x.x + 9.0, x.y + 9.0, .Left, false); q.release(b); q.tend(b) }
+test "the arrows step through the sounds, and the list on the tube loads one" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let b = board()
+        kit.load_factory(b, 0)
+        let p = panel(b)
+        tap(mut p, b, next_button())
+        assert b.name() == FACTORY[1].name
+        tap(mut p, b, next_button())
+        tap(mut p, b, prev_button())
+        assert b.name() == FACTORY[1].name
+        tap(mut p, b, prev_button())
+        tap(mut p, b, prev_button())
+        // Round the end of the list, which is where the sounds of the player come after INIT.
+        assert b.name() == FACTORY[FACTORY.len() - 1].name
+        for n in 0..3u32 { b.set_param(FILTER, n.to_f32() / 3.0); try { kit.save_preset(b, "MINE $n")? } catch { _ => assert false } }
+        kit.load_factory(b, FACTORY.len() - 1)
+        tap(mut p, b, next_button())
+        assert b.name() == "MINE 0"
+    }
+}
+
+test "the bender springs back, and the lever of the mod wheel stays" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + s.w * 0.5, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + s.w - 1.0, s.y + 1.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        b.set_word(.Sub, 0x80FF)
+        for id in [TONES, TIME, AGIT_ANGLE, GATE_ACT, GATE_FILTER, HOLD, AGIT_MODE] {
+            let at = middle(p, id)
+            p.drag(b, at.0, at.1, false)
+            b.set_param(id, 0.7)
+            p.draw(b, mut c, 0.016)
+        }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+/// The bounds of the pixels that two pictures do not share.
+fn differ(a: [u32], b: [u32], w: u64) -> (u64, u64, u64, u64) {
+    let box: (u64, u64, u64, u64) = (w, a.len() / w, 0, 0)
+    for i in 0..a.len() { if a[i] != b[i] { let (x, y) = (i % w, i / w); box = (std.num.min(box.0, x), std.num.min(box.1, y), std.num.max(box.2, x), std.num.max(box.3, y)) } }
+    box
+}
+test "the lamps, and only they, change by themselves" {
+    let b = board()
+    let p = panel(b)
+    let c = kit.Canvas.new(1600, 790, 1.0)
+    b.set_word(.Sub, 0)
+    p.draw(b, mut c, 0.016)
+    let one = c.px.clone()
+    b.set_word(.Sub, 0xFFFF)
+    p.draw(b, mut c, 0.016)
+    // The moon and the keyhole both moved, and no pixel outside the three areas did.
+    let count: u64 = 0
+    for i in 0..one.len() {
+        if one[i] == c.px[i] { continue }
+        let (x, y) = ((i % 1600).to_f32(), (i / 1600).to_f32())
+        let inside = false
+        for s in PLACES.lamps { if x >= s.x - 1.0 && x <= s.x + s.w + 1.0 && y >= s.y - 1.0 && y <= s.y + s.h + 1.0 { inside = true } }
+        assert inside
+        count += 1
+    }
+    assert count > 2000
+}
+
+test "a gateway that is patched draws its line, and the plate that gives glows" {
+    let b = board()
+    let p = panel(b)
+    let c = kit.Canvas.new(1600, 790, 1.0)
+    p.draw(b, mut c, 0.016)
+    let off = c.px.clone()
+    b.set_param(GATE_TIME, 4.0 / 5.0)
+    p.draw(b, mut c, 0.016)
+    // A line from the round plate of the agitation to the gate of the time, and not more than that.
+    let changed: u64 = 0
+    for i in 0..off.len() { if off[i] != c.px[i] { changed += 1 } }
+    assert changed > 1500 && changed < 120000
+    let (x0, y0, x1, y1) = differ(off, c.px, 1600)
+    assert x0.to_f32() < ROUNDS[3].0 + 20.0 && x1.to_f32() > GATES[3].1 && y0.to_f32() < GATES[3].2 + 20.0 && y1.to_f32() > ROUNDS[3].1 - 20.0
+}
+
+test "on the Push, every page belongs to the whole synth" {
+    let b = board()
+    let m = kit.Brain.new()
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 0..8u32 {
+        m.event(b, kit.midi(0xB0, 102 + page, 127))
+        for n in [20u32, 21, 22] { m.event(b, kit.midi(0xB0, n, 127)) }
+        for i in 0..8u32 {
+            let id = b.model.desk.pages[page.to_u64()][i.to_u64()]
+            b.set_param(id, 0.0)
+            m.event(b, kit.midi(0xB0, 71 + i, 40))
+            assert b.param(id) > 0.0
+        }
+        m.draw(b, mut c, 0.02)
+        for n in 20..23u64 { assert m.lights(b).buttons[n] == 0 }
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 0)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 346, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()); b.set_word(.Sub, 0x4080) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()); b.set_word(.Sub, 0xC020) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            23 => b.set_param(GATE_TONES, 0.6)
+            28 => { b.set_param(GATE_TONES, 0.0); b.set_param(AGIT_ANGLE, 0.2) }
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        q.whole = true
+        let d = kit.Canvas.new(700, 346, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

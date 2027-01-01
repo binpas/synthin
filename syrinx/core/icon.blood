@@ -1,0 +1,32 @@
+/// Pan pipes in bone white on black, bound with red thread: the reeds of the nymph who became the syrinx.
+namespace syrinx
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x232327, 0x08080A, 1.0)
+    c.sheen(128.0, 70.0, 150.0, 120.0, 0x3A3A42, 0.6)
+    let count: u64 = if fine { 6 } else { 3 }
+    let wide: f32 = if fine { 30.0 } else { 62.0 }
+    let gap: f32 = if fine { 5.0 } else { 10.0 }
+    let total = (wide + gap) * count.to_f32() - gap
+    let left = (256.0 - total) * 0.5
+    let base: f32 = if fine { 178.0 } else { 222.0 }
+    let step: f32 = if fine { 20.0 } else { 46.0 }
+    for i in 0..count {
+        let x = left + i.to_f32() * (wide + gap)
+        let top = base - (if fine { 150.0 } else { 178.0 }) + i.to_f32() * step
+        c.shadow(kit.Plate { x: x + 3.0, y: top + 4.0, w: wide, h: base - top, r: 7.0 }, 8.0, 0.8)
+        c.plate(kit.Plate { x, y: top, w: wide, h: base - top, r: 7.0 }, 0xFAF6EA, 0xB5AE9A, 1.0)
+        c.fade(x + 4.0, top + 7.0, wide * 0.22, base - top - 14.0, 0xFFFFFF, 0.6, 0.15)
+        c.fade(x + wide * 0.66, top + 7.0, wide * 0.3, base - top - 14.0, 0x000000, 0.05, 0.4)
+        c.plate(kit.Plate { x: x + wide * 0.16, y: top + 4.0, w: wide * 0.68, h: wide * 0.34, r: wide * 0.17 }, 0x050506, 0x2E2B26, 1.0)
+    }
+    // The thread: two bands of red.
+    for dy in [0.0f32, 46.0] {
+        if !fine && dy > 0.0 { continue }
+        let y = base - (if fine { 70.0 } else { 100.0 }) - dy
+        c.shadow(kit.Plate { x: left - 6.0, y: y + 3.0, w: total + 12.0, h: 13.0, r: 5.0 }, 5.0, 0.8)
+        c.plate(kit.Plate { x: left - 6.0, y, w: total + 12.0, h: 13.0, r: 5.0 }, 0xFF5644, 0xA01E16, 1.0)
+        c.rect(left - 2.0, y + 2.2, total + 4.0, 1.8, 0xFFFFFF, 0.38)
+    }
+    if fine { c.icon_keys(0x3A3A3F, 0x5A5A60) }
+}

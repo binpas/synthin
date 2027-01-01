@@ -1,0 +1,130 @@
+/// Where everything is on the panel of weasel. The upper part follows the patch instrument that it is
+/// named after: bat switches over a long bank of sliders, jacks under them, and cables that hang from one
+/// to the next. A strip of blue and copper holds the keys' habits, and a small plate what it never had.
+namespace weasel
+
+pub const SIZE: (f32, f32) = (1600.0, 800.0)
+/// Lines of the panel: the titles of the sections, the bat switches, the sliders, the levers of the cables,
+/// and the jacks.
+priv const TITLE_Y: f32 = 141.0
+priv const TOGGLE_A: f32 = 176.0
+priv const TOGGLE_B: f32 = 232.0
+priv const ROW: f32 = 13.0
+priv const SLIDER_Y: f32 = 276.0
+priv const SLOT_Y: f32 = 294.0
+priv const THROW: f32 = 86.0
+priv const NAME_Y: f32 = 400.0
+priv const LEVER_Y: f32 = 404.0
+priv const LEVER_SLOT: f32 = 422.0
+priv const LEVER_THROW: f32 = 28.0
+priv const PIN_Y: f32 = 456.0
+priv const JACK_Y: f32 = 482.0
+priv const STRIP_Y: f32 = 544.0
+
+priv const PLACES: kit.Places = kit.Places {
+    w: 1600.0, h: 800.0, keys: kit.Keybed { x: 206.0, y: 664.0, w: 1364.0, foot: 794.0, black: 84.0, rear: 0xD9D4C4, front: 0xF4F0E2 }
+    glass: kit.Spot { x: 358.0, y: 18.0, w: 246.0, h: 98.0 }, dot: 1.42, light: 0x8CCBFF
+    ribbon: kit.Spot { x: 44.0, y: 716.0, w: 104.0, h: 38.0 }, wheel: .Some(kit.Spot { x: 162.0, y: 694.0, w: 24.0, h: 80.0 })
+    lamps: [kit.Spot { x: 848.0, y: 44.0, w: 72.0, h: 36.0 }, kit.Spot { x: 44.0, y: 148.0, w: 680.0, h: 26.0 }, kit.Spot { x: 32.0, y: 690.0, w: 164.0, h: 90.0 }]
+    store: kit.Spot { x: 780.0, y: 84.0, w: 40.0, h: 26.0 }, memory: kit.Spot { x: 732.0, y: 84.0, w: 40.0, h: 26.0 }, push: kit.Spot { x: 860.0, y: 84.0, w: 40.0, h: 26.0 }, off: kit.Spot { x: 908.0, y: 84.0, w: 40.0, h: 26.0 }
+    mark: 0x2B5FA5
+}
+priv const PREVIOUS: kit.Spot = kit.Spot { x: 636.0, y: 84.0, w: 40.0, h: 26.0 }
+priv const NEXT: kit.Spot = kit.Spot { x: 684.0, y: 84.0, w: 40.0, h: 26.0 }
+
+/// A bat switch: its control, the middle of its lever, the top of its first place, and whether its places are named.
+@derive(Copy) struct Toggle { id: u64, x: f32, y: f32, named: bool }
+priv const TOGGLES: [Toggle; 26] = [
+    Toggle { id: PULSE_1, x: 84.0, y: 180.0, named: false }, Toggle { id: PULSE_1 + 1, x: 124.0, y: 180.0, named: false }, Toggle { id: PULSE_1 + 2, x: 164.0, y: 180.0, named: false }
+    Toggle { id: PULSE_1 + 3, x: 204.0, y: 180.0, named: false }, Toggle { id: PULSE_1 + 4, x: 244.0, y: 180.0, named: false }
+    Toggle { id: STAGES, x: 278.0, y: TOGGLE_A, named: true }, Toggle { id: SEQ_TRIGGER, x: 308.0, y: TOGGLE_A, named: true }
+    Toggle { id: RANDOM_TRIGGER, x: 376.0, y: TOGGLE_A, named: true }, Toggle { id: QUANTIZE, x: 376.0, y: TOGGLE_B + 6.0, named: true }
+    Toggle { id: ENV_TRIGGER, x: 482.0, y: TOGGLE_A, named: true }, Toggle { id: ENV_MODE, x: 566.0, y: TOGGLE_A, named: true }
+    Toggle { id: PULSE_TRIGGER, x: 658.0, y: TOGGLE_A, named: true }, Toggle { id: PULSE_MODE, x: 658.0, y: TOGGLE_B, named: true }
+    Toggle { id: M_RANGE, x: 786.0, y: TOGGLE_A, named: true }, Toggle { id: M_KEYS, x: 786.0, y: TOGGLE_B + 4.0, named: true }, Toggle { id: M_WAVE, x: 846.0, y: TOGGLE_A, named: true }, Toggle { id: M_KIND, x: 918.0, y: TOGGLE_A, named: true }
+    Toggle { id: C_KEYS, x: 1040.0, y: TOGGLE_A, named: true }, Toggle { id: SHAPE, x: 1040.0, y: TOGGLE_B, named: true }
+    Toggle { id: GATE_1, x: 1300.0, y: TOGGLE_A, named: true }, Toggle { id: GATE_2, x: 1384.0, y: TOGGLE_A, named: true }, Toggle { id: SOURCE_2, x: 1300.0, y: TOGGLE_B, named: true }
+    Toggle { id: ASSIGN, x: 100.0, y: 594.0, named: true }, Toggle { id: HOLD, x: 220.0, y: 594.0, named: true }, Toggle { id: ARP_MODE, x: 570.0, y: 578.0, named: true }, Toggle { id: ARP_RANGE, x: 720.0, y: 584.0, named: true }
+]
+/// The sliders: control, middle, and the colour of the cap.
+@derive(Copy) struct Slide { id: u64, x: f32, ink: u32 }
+priv const BLUE_CAP: u32 = 0x3F7FD8
+priv const RED_CAP: u32 = 0xD9453A
+priv const ORANGE_CAP: u32 = 0xF19A22
+priv const YELLOW_CAP: u32 = 0xF2CC2A
+priv const PURPLE_CAP: u32 = 0x8B56C8
+priv const CYAN_CAP: u32 = 0x2FA8C8
+priv const GREEN_CAP: u32 = 0x45B05A
+priv const SLIDERS: [Slide; 15] = [
+    Slide { id: SEQ_1, x: 84.0, ink: BLUE_CAP }, Slide { id: SEQ_1 + 1, x: 124.0, ink: BLUE_CAP }, Slide { id: SEQ_1 + 2, x: 164.0, ink: BLUE_CAP }, Slide { id: SEQ_1 + 3, x: 204.0, ink: BLUE_CAP }, Slide { id: SEQ_1 + 4, x: 244.0, ink: BLUE_CAP }
+    Slide { id: ATTACK, x: 506.0, ink: RED_CAP }, Slide { id: SUSTAIN, x: 550.0, ink: RED_CAP }, Slide { id: DECAY, x: 594.0, ink: RED_CAP }
+    Slide { id: PERIOD, x: 724.0, ink: ORANGE_CAP }
+    Slide { id: M_FREQ, x: 826.0, ink: YELLOW_CAP }, Slide { id: M_DEPTH, x: 930.0, ink: PURPLE_CAP }
+    Slide { id: C_PITCH, x: 1074.0, ink: ORANGE_CAP }, Slide { id: TIMBRE, x: 1190.0, ink: YELLOW_CAP }
+    Slide { id: LEVEL_1, x: 1338.0, ink: CYAN_CAP }, Slide { id: LEVEL_2, x: 1420.0, ink: GREEN_CAP }
+]
+/// The knobs: control, middle, radius.
+@derive(Copy) struct Dial { id: u64, x: f32, y: f32, r: f32 }
+priv const DIALS: [Dial; 9] = [
+    Dial { id: WAVESHAPE, x: 1170.0, y: 214.0, r: 19.0 }, Dial { id: C_FINE, x: 1246.0, y: 336.0, r: 11.0 }, Dial { id: M_FINE, x: 992.0, y: 336.0, r: 11.0 }
+    Dial { id: A_MIX, x: 1519.0, y: 197.0, r: 20.0 }, Dial { id: B_MIX, x: 1519.0, y: 280.0, r: 20.0 }, Dial { id: REVERB_MIX, x: 1519.0, y: 363.0, r: 20.0 }, Dial { id: VOLUME, x: 1519.0, y: 452.0, r: 26.0 }
+    Dial { id: PORTAMENTO, x: 390.0, y: 609.0, r: 23.0 }, Dial { id: ARP_RATE, x: 880.0, y: 606.0, r: 17.0 }
+]
+/// The columns that a cable can end in: the lever of the depth and the jack, under a slider.
+priv const COLUMNS: [(u64, f32); 7] = [(TO_PERIOD, 724.0), (TO_FREQ, 826.0), (TO_MODULATION, 930.0), (TO_PITCH, 1074.0), (TO_TIMBRE, 1190.0), (TO_LEVEL_1, 1338.0), (TO_LEVEL_2, 1420.0)]
+/// The jacks that the sources plug into, from the left: the order of the source positions from 1.
+priv const SOURCE_X: [f32; 7] = [64.0, 104.0, 144.0, 184.0, 224.0, 264.0, 304.0]
+/// The colours of the sources, as of the cables that leave them. Position 0 is no cable.
+priv const CABLE_INK: [u32; 8] = [0x303030, 0xD8382F, 0xF08A1C, 0x2F7FE0, 0x2FA850, 0x8A52C8, 0xF0C81E, 0x22B8C8]
+
+/// The small controls on the plate, by group.
+fn groups() -> Vec<kit.Group> { [
+    kit.Group { title: "PLAY", parts: [(TUNE, "TUNE"), (BEND, "BEND"), (SPREAD, "SPREAD"), (MPE, "MPE")] }
+    kit.Group { title: "HANDS", parts: [(VELOCITY, "VELOCITY"), (TOUCH, "PRESSURE")] }
+    kit.Group { title: "SPACE", parts: [(DRIVE, "DRIVE"), (DELAY_TIME, "DELAY"), (DELAY_FEED, "FEED"), (DELAY_MIX, "ECHO")] },
+] }
+priv const SMALL: kit.Annex = kit.Annex { x: 1066.0, y: 551.0, light: 0x58AEFF, ink: 0xB8DCFF }
+
+fn label_type(size: f32) -> kit.Type { kit.Type { size, align: .Left, bold: true, track: 0.05 } }
+/// The width of the places of a switch, as printed.
+fn Toggle.room(t: Toggle, b: kit.Board) -> f32 {
+    if !t.named { return 20.0 }
+    let most: f32 = 0.0
+    for i in 0..b.spec(t.id).steps.to_u64() + 1 { most = std.f32.max(most, kit.print_width(b.spec(t.id).choice(i), label_type(7.0))) }
+    24.0 + most
+}
+
+pub struct Face {}
+pub fn Face.new(b: kit.Board) -> Face { Face {} }
+
+impl kit.Face for Face {
+    fn places(f: Face) -> kit.Places { PLACES }
+    fn controls(f: Face, b: kit.Board) -> Vec<kit.Control> {
+        let out: Vec<kit.Control> = Vec.with_capacity(CONTROL_COUNT)
+        for s in SLIDERS { out.push(kit.Control { id: s.id, look: .Slider, x: s.x - 15.0, y: SLIDER_Y, w: 30.0, h: 116.0, slot: SLOT_Y - SLIDER_Y, long: THROW }) }
+        for t in TOGGLES {
+            let n = b.spec(t.id).steps.to_f32() + 1.0
+            // The first place is on top, for all switches.
+            out.push(kit.Control { id: t.id, look: .Choice, x: t.x - 10.0, y: t.y - 4.0, w: t.room(b), h: n * ROW + 8.0, slot: 4.0, long: ROW })
+        }
+        for d in DIALS { out.push(kit.Control { id: d.id, look: .Knob, x: d.x - d.r - 7.0, y: d.y - d.r - 7.0, w: d.r * 2.0 + 14.0, h: d.r * 2.0 + 14.0, slot: d.r + 7.0 }) }
+        for c in COLUMNS {
+            out.push(kit.Control { id: DEPTH_1 + c.0, look: .Lever, x: c.1 - 15.0, y: LEVER_Y, w: 30.0, h: 50.0, slot: LEVER_SLOT - LEVER_Y, long: LEVER_THROW })
+            out.push(kit.Control { id: SOURCE_1 + c.0, look: .Pin, x: c.1 - 22.0, y: PIN_Y, w: 44.0, h: 40.0 })
+        }
+        kit.place_small(b, groups(), SMALL, mut out)
+        out
+    }
+    fn press(mut f: Face, b: kit.Board, x: f32, y: f32) -> kit.Press {
+        if PREVIOUS.has(x, y) { kit.ask_preset(b, -1); return .Done }
+        if NEXT.has(x, y) { kit.ask_preset(b, 1); return .Done }
+        .Missed
+    }
+    fn option(mut f: Face, b: kit.Board, name: str, value: str) -> bool { false }
+    fn draw_base(f: Face, mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) { draw_base(mut c, b, controls) }
+    fn draw_control(f: Face, mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) { draw_control(mut c, b, k, at, hot) }
+    fn draw_extras(f: Face, mut c: kit.Canvas, b: kit.Board, seen: [f32]) { draw_cables(mut c, b, seen) }
+    fn draw_lamps(f: Face, mut c: kit.Canvas, b: kit.Board, time: f32) { draw_lamps(mut c, b, time) }
+    fn icon(f: Face, mut c: kit.Canvas, fine: bool) { draw_icon(mut c, fine) }
+    fn plot(f: Face, mut s: kit.Screen, b: kit.Board, id: u64) -> bool { draw_plot(mut s, b, id) }
+}

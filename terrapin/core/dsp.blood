@@ -1,0 +1,92 @@
+/// What the cores of terrapin are made of, beyond `kit.dsp`: a sine for any phase, waves made of a few partials,
+/// a state-variable filter, and a few shapers. Everything works on eight lanes at once.
+namespace terrapin
+
+@inline fn nearest(x: simd<f32, 8>) -> simd<f32, 8> {
+    // Adding and taking away this number leaves the nearest whole one.
+    let big = kit.all8(12582912.0)
+    (x + big) - big
+}
+/// Sine of a phase in cycles, for any phase that is not huge.
+@inline fn sine(x: simd<f32, 8>) -> simd<f32, 8> {
+    let r = x - nearest(x)
+    let f = kit.pick(r > kit.all8(0.25), kit.all8(0.5) - r, kit.pick(r < kit.all8(-0.25), kit.all8(-0.5) - r, r)) * kit.all8(std.f32.TAU)
+    let q = f * f
+    f * (kit.all8(0.9999966) + q * (kit.all8(-0.16664824) + q * (kit.all8(0.00830629) + q * kit.all8(-0.00018363))))
+}
+/// Moves a phase on by `step` and keeps it between -0.5 and 0.5.
+@inline fn advance(p: simd<f32, 8>, step: simd<f32, 8>) -> simd<f32, 8> { let x = p + step; x - nearest(x) }
+@inline fn lanes(a: [f32; 8]) -> simd<f32, 8> { std.simd.f32x8.from_array(a) }
+@inline fn low8(x: simd<f32, 8>, lo: f32) -> simd<f32, 8> { std.simd.f32x8.clamp(x, lo, 1.0e9) }
+
+/// A wave from the first four partials: `rich` brings in the higher ones, `odd` takes the even ones away, so that a
+/// saw becomes a square. With `rich` at zero it is a sine.
+@derive(Copy) struct Shape { a2: kit.Ramp, a3: kit.Ramp, a4: kit.Ramp, plain: bool }
+fn Shape.new() -> Shape { let r = kit.Ramp.new(0.0); Shape { a2: r, a3: r, a4: r, plain: true } }
+fn Shape.aim(mut s: Shape, rich: [f32; 8], odd: [f32; 8]) {
+    let a2: [f32; 8] = [0.0; 8]
+    let a3: [f32; 8] = [0.0; 8]
+    let a4: [f32; 8] = [0.0; 8]
+    let most: f32 = 0.0
+    for i in 0..8u64 {
+        let r = std.f32.clamp(rich[i], 0.0, 1.0)
+        let o = std.f32.clamp(odd[i], 0.0, 1.0)
+        a2[i] = -0.5 * r * (1.0 - o)
+        a3[i] = 0.3333 * r
+        a4[i] = -0.25 * r * (1.0 - o)
+        most = std.f32.max(most, r)
+    }
+    s.a2.aim(lanes(a2))
+    s.a3.aim(lanes(a3))
+    s.a4.aim(lanes(a4))
+    s.plain = most < 0.002
+}
+@inline fn Shape.wave(mut s: Shape, x: simd<f32, 8>) -> simd<f32, 8> {
+    let a2 = s.a2.next()
+    let a3 = s.a3.next()
+    let a4 = s.a4.next()
+    let s1 = sine(x)
+    if s.plain { return s1 }
+    let c1 = sine(x + kit.all8(0.25))
+    let s2 = (s1 + s1) * c1
+    let c2 = kit.all8(1.0) - (s1 * s1) * kit.all8(2.0)
+    s1 + s2 * a2 + (s2 * c1 + c2 * s1) * a3 + (s2 * c2 + s2 * c2) * a4
+}
+
+/// A two-pole filter with the states of eight lanes. `g` is the warp of the corner, and `k` the damping: 2 is
+/// flat, and the peak at the corner is 1/k.
+@derive(Copy) struct Svf { ic1: simd<f32, 8>, ic2: simd<f32, 8> }
+fn Svf.new() -> Svf { Svf { ic1: kit.all8(0.0), ic2: kit.all8(0.0) } }
+/// Low, band and high pass of one sample. Works for any positive `g` and `k`.
+@inline fn Svf.run(mut f: Svf, x: simd<f32, 8>, g: simd<f32, 8>, k: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let one = kit.all8(1.0)
+    let a1 = one / (one + g * (g + k))
+    let a2 = g * a1
+    let v3 = x - f.ic2
+    let v1 = f.ic1 * a1 + v3 * a2
+    let v2 = f.ic2 + f.ic1 * a2 + v3 * (g * a2)
+    f.ic1 = v1 + v1 - f.ic1
+    f.ic2 = v2 + v2 - f.ic2
+    (v2, v1, x - v1 * k - v2)
+}
+/// A filter of four poles in two steps, the second with the resonance. It stays inside its limits for every setting.
+@derive(Copy) struct Lowpass { one: Svf, two: Svf }
+fn Lowpass.new() -> Lowpass { Lowpass { one: Svf.new(), two: Svf.new() } }
+@inline fn Lowpass.run(mut f: Lowpass, x: simd<f32, 8>, g: simd<f32, 8>, k: simd<f32, 8>) -> simd<f32, 8> {
+    let (a, _b, _c) = f.one.run(x, g, kit.all8(1.4))
+    let (b, _d, _e) = f.two.run(a, g, k)
+    b
+}
+/// The damping for a resonance from 0 to 1: flat at 0, and at 1 a peak of 20 decibels.
+@inline fn damping(res: f32) -> f32 { 1.3 - 1.22 * std.f32.clamp(res, 0.0, 1.0) }
+
+/// Bends like a tube: a soft knee with an even part.
+@inline fn squash(x: simd<f32, 8>) -> simd<f32, 8> { kit.soften(x) }
+/// A wave that folds back on itself: the sine of the signal.
+@inline fn fold(x: simd<f32, 8>) -> simd<f32, 8> { sine(x * kit.all8(0.25)) }
+
+/// Smooth noise of one pole: each lane follows its own white noise.
+@inline fn lowered(state: simd<f32, 8>, x: simd<f32, 8>, k: simd<f32, 8>) -> simd<f32, 8> { state + (x - state) * k }
+
+/// Where one lane of a vector is.
+@inline fn at(x: simd<f32, 8>, i: u64) -> f32 { std.simd.f32x8.to_array(x)[i] }

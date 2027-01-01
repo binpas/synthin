@@ -1,0 +1,177 @@
+/// The first core: three oscillators that move each other's phase, with a carrier that may have a twin a few cents
+/// off, a sub octave, and then a drive and a low-pass. Lane `i` of every vector belongs to one voice.
+namespace terrapin
+
+/// What an engine asks of one voice of the FM core during the next tick.
+@derive(Copy) struct FmP {
+    /// Semitones of the carrier, and how far the oscillators slow down toward a stop, from 0 to 1.
+    pitch: f32 = 60.0, stop: f32 = 0.0
+    /// Frequencies of the two modulators as ratios of the carrier, and how far they move its phase, in cycles. `i12` is
+    /// how far the first moves the second.
+    r1: f32 = 1.0, r2: f32 = 2.0, i1: f32 = 0.0, i2: f32 = 0.0, i12: f32 = 0.0
+    /// How far the carrier moves the frequency of the modulators, and how much of what came out of the voice before, of
+    /// the sound that the effects sent back, and of noise, moves the carrier.
+    lyra: f32 = 0.0, feed: f32 = 0.0, fx: f32 = 0.0, noise: f32 = 0.0
+    /// Partials of the three waves, from 0 to 1, and how odd they are. The modulators are first and second.
+    rich1: f32 = 0.0, odd1: f32 = 0.0, rich2: f32 = 0.0, odd2: f32 = 0.0, rich: f32 = 0.0, odd: f32 = 0.0
+    /// A twin of the carrier, in cents away and in level, and a sine an octave below.
+    twin: f32 = 0.0, twin_mix: f32 = 0.0, sub: f32 = 0.0
+    /// The low-pass: its corner in Hz, or 0 for none, its resonance, and the gain before the bend.
+    cut: f32 = 0.0, res: f32 = 0.0, drive: f32 = 1.0
+    /// How much of the sound sent back by the effects goes into the bend before the filter, the speed of the low-pass
+    /// that the feedback goes through, from 0 to 1, and the same for noise.
+    fxin: f32 = 0.0, smooth: f32 = 0.6, color: f32 = 0.02
+    gain: f32 = 0.0
+}
+
+@derive(Copy) struct FmCore {
+    priv pc: simd<f32, 8>, priv p1: simd<f32, 8>, priv p2: simd<f32, 8>, priv pd: simd<f32, 8>, priv ps: simd<f32, 8>
+    priv step: kit.Ramp, priv r1: kit.Ramp, priv r2: kit.Ramp, priv i1: kit.Ramp, priv i2: kit.Ramp, priv i12: kit.Ramp
+    priv lyra: kit.Ramp, priv feed: kit.Ramp, priv fx: kit.Ramp, priv fxin: kit.Ramp, priv noise: kit.Ramp, priv twin: kit.Ramp, priv twin_mix: kit.Ramp, priv sub: kit.Ramp
+    priv g: kit.Ramp, priv k: kit.Ramp, priv drive: kit.Ramp, priv gain: kit.Ramp
+    priv s1: Shape, priv s2: Shape, priv sc: Shape, priv st: Shape
+    priv lp: Lowpass, priv before: simd<f32, 8>, priv smooth: simd<f32, 8>, priv haze: simd<f32, 8>, priv calm: simd<f32, 8>, priv coef: simd<f32, 8>
+    priv filtered: bool, priv twinned: bool, priv under: bool, priv bent: bool
+}
+fn FmCore.new() -> FmCore {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    FmCore {
+        pc: z, p1: kit.all8(0.13), p2: kit.all8(0.31), pd: kit.all8(0.5), ps: z, step: kit.Ramp.new(0.001), r1: kit.Ramp.new(1.0), r2: kit.Ramp.new(1.0), i1: r, i2: r, i12: r
+        lyra: r, feed: r, fx: r, fxin: r, noise: r, twin: kit.Ramp.new(1.0), twin_mix: r, sub: r, g: kit.Ramp.new(0.1), k: kit.Ramp.new(1.0), drive: kit.Ramp.new(1.0), gain: r
+        s1: Shape.new(), s2: Shape.new(), sc: Shape.new(), st: Shape.new(), lp: Lowpass.new(), before: z, smooth: z, haze: z, calm: kit.all8(0.02), coef: kit.all8(0.6), filtered: false, twinned: false, under: false, bent: false
+    }
+}
+
+/// Moves all ramps of the core to what `p` asks for. `fine` is the rate of the sound.
+fn FmCore.aim(mut y: FmCore, p: [FmP; 8], fine: f32) {
+    let step: [f32; 8] = [0.001; 8]
+    let r1: [f32; 8] = [1.0; 8]
+    let r2: [f32; 8] = [1.0; 8]
+    let i1: [f32; 8] = [0.0; 8]
+    let i2: [f32; 8] = [0.0; 8]
+    let i12: [f32; 8] = [0.0; 8]
+    let lyra: [f32; 8] = [0.0; 8]
+    let feed: [f32; 8] = [0.0; 8]
+    let fx: [f32; 8] = [0.0; 8]
+    let fxin: [f32; 8] = [0.0; 8]
+    let calm: [f32; 8] = [0.02; 8]
+    let coef: [f32; 8] = [0.6; 8]
+    let noise: [f32; 8] = [0.0; 8]
+    let twin: [f32; 8] = [1.0; 8]
+    let mix: [f32; 8] = [0.0; 8]
+    let sub: [f32; 8] = [0.0; 8]
+    let g: [f32; 8] = [0.1; 8]
+    let k: [f32; 8] = [1.0; 8]
+    let drive: [f32; 8] = [1.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    let rich1: [f32; 8] = [0.0; 8]
+    let odd1: [f32; 8] = [0.0; 8]
+    let rich2: [f32; 8] = [0.0; 8]
+    let odd2: [f32; 8] = [0.0; 8]
+    let rich: [f32; 8] = [0.0; 8]
+    let odd: [f32; 8] = [0.0; 8]
+    y.filtered = false
+    y.twinned = false
+    y.under = false
+    y.bent = false
+    for i in 0..8u64 {
+        let q = p[i]
+        // Far above the middle, big indices would fold back over the top.
+        let reach = std.f32.clamp(1.25 - (q.pitch - 60.0) / 60.0, 0.25, 1.0)
+        let left = 1.0 - std.f32.clamp(q.stop, 0.0, 1.0)
+        step[i] = std.f32.clamp(440.0 * kit.pow2((q.pitch - 69.0) / 12.0) * left * left * std.f32.sqrt(left) / fine, 0.000002, 0.18)
+        r1[i] = q.r1
+        r2[i] = q.r2
+        i1[i] = q.i1 * reach
+        i2[i] = q.i2 * reach
+        i12[i] = q.i12 * reach
+        lyra[i] = q.lyra
+        feed[i] = q.feed
+        fx[i] = q.fx
+        fxin[i] = q.fxin
+        calm[i] = std.f32.clamp(q.color, 0.0005, 0.9)
+        coef[i] = std.f32.clamp(q.smooth, 0.02, 1.0)
+        if q.drive > 1.001 || q.fxin > 0.0 { y.bent = true }
+        noise[i] = q.noise * reach
+        twin[i] = kit.pow2(q.twin / 1200.0)
+        mix[i] = q.twin_mix
+        sub[i] = q.sub
+        if q.twin_mix > 0.0 { y.twinned = true }
+        if q.sub > 0.0 { y.under = true }
+        if q.cut > 0.0 { y.filtered = true }
+        g[i] = kit.warp(std.f32.max(q.cut, 20.0), fine)
+        k[i] = damping(q.res)
+        drive[i] = q.drive
+        gain[i] = q.gain
+        rich1[i] = q.rich1
+        odd1[i] = q.odd1
+        rich2[i] = q.rich2
+        odd2[i] = q.odd2
+        rich[i] = q.rich
+        odd[i] = q.odd
+    }
+    y.step.aim(lanes(step))
+    y.r1.aim(lanes(r1))
+    y.r2.aim(lanes(r2))
+    y.i1.aim(lanes(i1))
+    y.i2.aim(lanes(i2))
+    y.i12.aim(lanes(i12))
+    y.lyra.aim(lanes(lyra))
+    y.feed.aim(lanes(feed))
+    y.fx.aim(lanes(fx))
+    y.fxin.aim(lanes(fxin))
+    y.calm = lanes(calm)
+    y.coef = lanes(coef)
+    y.noise.aim(lanes(noise))
+    y.twin.aim(lanes(twin))
+    y.twin_mix.aim(lanes(mix))
+    y.sub.aim(lanes(sub))
+    y.g.aim(lanes(g))
+    y.k.aim(lanes(k))
+    y.drive.aim(lanes(drive))
+    y.gain.aim(lanes(gain))
+    y.s1.aim(rich1, odd1)
+    y.s2.aim(rich2, odd2)
+    y.sc.aim(rich, odd)
+    y.st.aim(rich, odd)
+}
+
+/// One tick of the core: `fx` is what the effects sent back, and `hiss` white noise with room for every lane.
+fn FmCore.play(mut state: FmCore, fx: [f32; 32], hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let one = kit.all8(1.0)
+    let half = kit.all8(0.5)
+    let near = one - side
+    for n in 0..kit.FINE {
+        let sc = y.step.next()
+        let ly = y.lyra.next()
+        let about = one + ly * y.before
+        y.pc = advance(y.pc, sc)
+        y.p1 = advance(y.p1, sc * y.r1.next() * about)
+        y.p2 = advance(y.p2, sc * y.r2.next() * about)
+        let o1 = y.s1.wave(y.p1)
+        let o2 = y.s2.wave(y.p2 + o1 * y.i12.next())
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        y.haze = lowered(y.haze, raw, y.calm)
+        let swing = o1 * y.i1.next() + o2 * y.i2.next() + y.smooth * y.feed.next() + kit.all8(fx[n]) * y.fx.next() + y.haze * y.noise.next() * kit.all8(6.0)
+        let c = y.sc.wave(y.pc + swing)
+        y.before = c
+        y.smooth = lowered(y.smooth, c, y.coef)
+        let sum = c
+        if y.twinned {
+            y.pd = advance(y.pd, sc * y.twin.next())
+            sum = sum * (one - y.twin_mix.now * half) + y.st.wave(y.pd + swing) * y.twin_mix.next()
+        }
+        if y.under {
+            y.ps = advance(y.ps, sc * half)
+            sum += sine(y.ps) * y.sub.next()
+        }
+        if y.bent { sum += kit.all8(fx[n]) * y.fxin.next() }
+        let heard = if y.filtered { y.lp.run(squash(sum * y.drive.next()), y.g.next(), y.k.next()) } else if y.bent { squash(sum * y.drive.next()) } else { sum }
+        heard = heard * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}

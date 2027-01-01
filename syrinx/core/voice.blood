@@ -1,0 +1,126 @@
+/// How syrinx plays: eight lanes with a whole patch each, one delay that all lanes share, and a sequencer that
+/// runs while a key is held.
+namespace syrinx
+
+/// The sequencer: 16 steps that add to the pitch of the held notes, and strike the trapezoid.
+@derive(Copy) struct Steps {
+    /// Running, and how far the present step has come.
+    on: bool = false, at: f32 = 0.0
+    index: u64 = 0, way: i64 = 1, start: bool = true
+    /// Semitones added to the notes; a rest leaves what was before.
+    offset: f32 = 0.0, rest: bool = false
+    /// The gate of the step: open for the first part of it, unless it is a rest.
+    open: bool = true
+    /// A step began in this tick.
+    fired: bool = false
+}
+/// The step that comes after `i`.
+fn Steps.next(mut s: Steps, length: u64, direction: u64, seed: u32) -> u64 {
+    let i = s.index
+    match direction {
+        0 => (i + 1) % length
+        1 => (i + length - 1) % length
+        2 => {
+            // Up and down again; the ends sound once.
+            if length == 1 { return 0 }
+            if s.way > 0 && i + 1 >= length { s.way = -1 } else if s.way < 0 && i == 0 { s.way = 1 }
+            (i.to_i64() + s.way).to_u64()
+        }
+        _ => (seed >> 9).to_u64() % length
+    }
+}
+fn Steps.tick(mut s: Steps, v: [f32], dt: f32, held: bool, seed: u32) {
+    s.fired = false
+    if v[SEQ_ON] < 0.5 || !held { s.on = false; s.start = true; s.offset = 0.0; s.open = true; s.rest = false; return }
+    let length = std.num.clamp(std.f32.round(v[SEQ_LENGTH]).to_u64(), 1, 16)
+    let direction = v[SEQ_DIRECTION].to_u64()
+    if !s.on { s.on = true; s.at = 1.0; s.start = true; s.way = 1 }
+    s.at += v[SEQ_RATE] * dt
+    if s.at >= 1.0 {
+        s.at = s.at.fract()
+        s.index = if s.start { if direction == 1 { length - 1 } else { 0 } } else { s.next(length, direction, seed) % length }
+        s.start = false
+        let note = std.f32.round(v[STEP + s.index]).to_u64()
+        s.rest = note == 0
+        if !s.rest { s.offset = (note - 1).to_f32() }
+        s.fired = true
+    }
+    s.open = !s.rest && s.at < 0.6
+}
+
+pub struct Voices {
+    priv rate: f32, priv bank: Bank, priv hiss: Vec<f32>, priv echo: Echo, priv seq: Steps
+    /// The delay: what it sends back to the lanes, and what the lanes send into it.
+    priv back: [f32; 32] = [0.0; 32], priv into: [f32; 32] = [0.0; 32]
+    /// Seconds since the last key, and whether the delay still rings for the lanes.
+    priv quiet: f32 = 0.0, priv ringing: bool = false
+}
+pub fn Voices.new(rate: f32) -> Voices { Voices { rate, bank: Bank.new(), hiss: kit.white(65536, 77), echo: Echo.new(rate), seq: Steps {} } }
+pub fn engine(rate: f32) -> kit.Engine<Voices> { kit.engine(rate, Voices.new(rate), CONTROL_COUNT, 8) }
+
+fn lit(v: f32) -> bool { v > 0.5 }
+
+impl kit.Voices for Voices {
+    fn at_rate(v: Voices, rate: f32) -> Voices { Voices.new(rate) }
+    fn habits(v: Voices, value: [f32]) -> kit.Habits {
+        let climb = value[ARP_MODE].to_u64()
+        kit.Habits {
+            assign: if lit(value[ASSIGN]) { .Poly } else { .Solo }, turns: true
+            portamento: value[PORTAMENTO], mpe: lit(value[MPE]), bend_range: value[BEND], hold: lit(value[HOLD])
+            arpeggio: if climb == 0 { 0.0 } else { value[ARP_RATE] }, octaves: value[ARP_RANGE].to_u64() + 1
+            climb: match climb { 2 => .Down, 3 => .Both, 4 => .Random, _ => .Up }
+        }
+    }
+    fn settings(v: Voices, value: [f32]) -> kit.Settings {
+        kit.Settings {
+            drive: value[DRIVE], reverb_time: value[REVERB_TIME], reverb_damp: value[REVERB_DAMP], reverb_mix: value[REVERB_MIX], volume: value[VOLUME]
+            delay_mix: 0.0, delay_feed: 0.0
+        }
+    }
+    fn level(v: Voices, lane: u64) -> f32 { v.bank.life[lane] }
+    fn alive(v: Voices, lane: u64) -> bool { v.bank.alive(lane) }
+    fn pressed(mut v: Voices) {}
+    /// With the sequencer running, its own steps strike the trapezoid.
+    fn strike(mut v: Voices, lane: u64, value: [f32]) { if !lit(value[SEQ_ON]) { v.bank.strike(lane) } }
+    fn begin(mut v: Voices, b: kit.Board, value: [f32], mut keys: kit.Keys, dt: f32) {
+        let held = false
+        for i in 0..8u64 { if keys.key[i].gate() { held = true } }
+        keys.seed = kit.random(keys.seed)
+        v.seq.tick(value, dt, held, keys.seed)
+        // The panel lights the lamp over the step that plays.
+        b.set_word(.Sub, if v.seq.on { v.seq.index.to_u32() + 1 } else { 0 })
+    }
+    fn play(mut e: Voices, v: [f32], h: kit.Habits, mut keys: kit.Keys, mut left: [f32; 32], mut right: [f32; 32]) {
+        let dt = kit.TICK.to_f32() / e.rate
+        let mono = h.assign == .Solo
+        let a: Aim = Aim { wheel: keys.wheel, lanes: if mono { 1 } else { 8 } }
+        let held = false
+        for i in 0..8u64 {
+            let k = keys.key[i]
+            let fan = (i.to_f32() - 3.5) / 3.5 * (if i % 2 == 0 { 1.0 } else { -1.0 })
+            a.fan[i] = if mono { 0.0 } else { fan * v[SPREAD] * 0.8 }
+            a.pitch[i] = k.pitch + keys.bent(i, h) + v[TUNE] / 100.0 + e.seq.offset
+            a.velocity[i] = k.velocity
+            a.touch[i] = k.touch
+            a.down[i] = k.gate()
+            a.open[i] = k.gate() && e.seq.open
+            if k.gate() { held = true }
+        }
+        // The echo rings on for a while after the last key, and then the lanes let go of it.
+        e.bank.pins_read(v)
+        e.quiet = if held { 0.0 } else { e.quiet + dt }
+        let rings = e.bank.hears_effects() && e.echo.peak > 0.0003 && e.quiet < 9.0
+        if e.ringing && !rings { e.echo.clear(); e.back = [0.0; 32] }
+        e.ringing = rings
+        a.tail = rings
+        if e.seq.fired && !e.seq.rest { for i in 0..8u64 { if keys.key[i].gate() { e.bank.strike(i) } } }
+        e.bank.aim(v, a, e.rate)
+        keys.seed = kit.random(keys.seed)
+        let from = (keys.seed >> 12).to_u64() % 60000
+        e.into = [0.0; 32]
+        e.bank.play(v, e.hiss, from, e.back, mut e.into, mut left, mut right)
+        e.echo.run(v, e.rate, e.hiss, from, e.into, mut e.back)
+        if keys.expression != 1.0 { for n in 0..kit.FINE { left[n] *= keys.expression; right[n] *= keys.expression } }
+    }
+    fn after(mut v: Voices, value: [f32], mut left: [f32; 16], mut right: [f32; 16]) {}
+}

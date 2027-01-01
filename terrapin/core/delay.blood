@@ -1,0 +1,129 @@
+/// The fifth core: no oscillator at all. Three lines of delay, each as long as a few periods of its note, each feeding itself
+/// through a band-pass that is tuned to the note, so that the note grows out of a little noise, like a microphone that
+/// is held to a loudspeaker. Lane `z` of the vectors is the line of group `z`.
+namespace terrapin
+
+priv const LINE: u64 = 32768
+priv const LINES: u64 = 3
+
+@derive(Copy) struct DelayP {
+    pitch: f32 = 60.0
+    /// Periods of the note that the line is long.
+    periods: f32 = 1.0
+    /// What comes round again, from 0 to 1, and the corner and resonance of the band-pass.
+    feed: f32 = 0.9
+    /// A shaper and a low-pass in the loop: the drive before the shaper (1 for none) and the speed of the low-pass from 0 to 1.
+    drive: f32 = 1.0, smooth: f32 = 1.0
+    /// The seed: noise, a saw at this many times the note, its level, and what the sound of the effects and the body add.
+    noise: f32 = 0.0, saw: f32 = 0.0, saw_pitch: f32 = 1.0, fx: f32 = 0.0, body: f32 = 0.0
+    /// A burst of noise that the attack adds.
+    burst: f32 = 0.0
+    gain: f32 = 0.0
+}
+
+struct DelayCore {
+    priv data: Vec<f32>, priv at: u64 = 0
+    priv ic: Svf, priv low: simd<f32, 8>, priv saw: simd<f32, 8>, priv seen: simd<f32, 8>
+    priv length: kit.Ramp, priv g: kit.Ramp, priv feed: kit.Ramp, priv drive: kit.Ramp, priv unit: kit.Ramp, priv smooth: kit.Ramp, priv noise: kit.Ramp, priv step: kit.Ramp
+    priv saw_level: kit.Ramp, priv fx: kit.Ramp, priv body: kit.Ramp, priv burst: kit.Ramp, priv gain: kit.Ramp
+    priv bent: bool
+    /// How loud each line is, for the voices to know when it has died away.
+    level: [f32; 3] = [0.0; 3]
+}
+fn DelayCore.new() -> DelayCore {
+    let r = kit.Ramp.new(0.0)
+    DelayCore {
+        data: kit.zeros(LINE * LINES), ic: Svf.new(), low: kit.all8(0.0), saw: kit.all8(0.0), seen: kit.all8(0.0)
+        length: kit.Ramp.new(400.0), g: kit.Ramp.new(0.05), feed: r, drive: kit.Ramp.new(1.0), unit: kit.Ramp.new(1.0), smooth: kit.Ramp.new(1.0), noise: r, step: kit.Ramp.new(0.001)
+        saw_level: r, fx: r, body: r, burst: r, gain: r, bent: false
+    }
+}
+
+fn DelayCore.aim(mut y: DelayCore, p: [DelayP; 8], fine: f32) {
+    let length: [f32; 8] = [400.0; 8]
+    let g: [f32; 8] = [0.05; 8]
+    let feed: [f32; 8] = [0.0; 8]
+    let drive: [f32; 8] = [1.0; 8]
+    let unit: [f32; 8] = [1.0; 8]
+    let smooth: [f32; 8] = [1.0; 8]
+    let noise: [f32; 8] = [0.0; 8]
+    let step: [f32; 8] = [0.001; 8]
+    let saw: [f32; 8] = [0.0; 8]
+    let fx: [f32; 8] = [0.0; 8]
+    let body: [f32; 8] = [0.0; 8]
+    let burst: [f32; 8] = [0.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    y.bent = false
+    for i in 0..LINES {
+        let q = p[i]
+        let hz = std.f32.clamp(hertz(q.pitch), 20.0, 4000.0)
+        // A line cannot be longer than its memory, and the tone a little before it could.
+        length[i] = std.f32.clamp(fine / hz * q.periods - 1.0, 4.0, LINE.to_f32() - 8.0)
+        g[i] = kit.warp(hz, fine)
+        feed[i] = q.feed
+        drive[i] = q.drive
+        unit[i] = 1.0 / q.drive
+        smooth[i] = q.smooth
+        noise[i] = q.noise
+        step[i] = std.f32.clamp(hz * q.saw_pitch / fine, 0.000002, 0.2)
+        saw[i] = q.saw
+        fx[i] = q.fx
+        body[i] = q.body
+        burst[i] = q.burst
+        gain[i] = q.gain
+        if q.drive > 1.001 || q.smooth < 0.999 { y.bent = true }
+    }
+    y.length.aim(lanes(length))
+    y.g.aim(lanes(g))
+    y.feed.aim(lanes(feed))
+    y.drive.aim(lanes(drive))
+    y.unit.aim(lanes(unit))
+    y.smooth.aim(lanes(smooth))
+    y.noise.aim(lanes(noise))
+    y.step.aim(lanes(step))
+    y.saw_level.aim(lanes(saw))
+    y.fx.aim(lanes(fx))
+    y.body.aim(lanes(body))
+    y.burst.aim(lanes(burst))
+    y.gain.aim(lanes(gain))
+}
+
+fn DelayCore.play(mut y: DelayCore, fx: [f32; 32], hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let one = kit.all8(1.0)
+    let near = one - side
+    let peak = kit.all8(0.16)
+    let mask = LINE - 1
+    for n in 0..kit.FINE {
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        // The line of each group is read between two samples.
+        let back = std.simd.f32x8.to_array(y.length.next())
+        let heard: [f32; 8] = [0.0; 8]
+        for z in 0..LINES {
+            let i = back[z].to_u64()
+            let f = back[z] - i.to_f32()
+            let base = z * LINE
+            heard[z] = y.data[base + ((y.at + LINE - i) & mask)] * (1.0 - f) + y.data[base + ((y.at + LINE - i - 1) & mask)] * f
+        }
+        let x = lanes(heard)
+        let (_lp, bp, _hp) = y.ic.run(x, y.g.next(), peak)
+        // The band-pass has a gain of one at its middle once it is divided by the damping.
+        let around = bp * peak
+        if y.bent {
+            y.low = lowered(y.low, squash(around * y.drive.next()) * y.unit.next(), y.smooth.next())
+            around = y.low
+        }
+        y.saw = advance(y.saw, y.step.next())
+        let seed = raw * y.noise.next() * kit.all8(0.05) + y.saw * y.saw_level.next() * kit.all8(0.4) + raw * y.burst.next() + raw * y.body.next() * kit.all8(0.3) + kit.all8(fx[n]) * y.fx.next() * kit.all8(0.3)
+        let w = std.simd.f32x8.to_array(around * y.feed.next() + seed)
+        for z in 0..LINES { y.data[z * LINE + ((y.at + 1) & mask)] = std.f32.clamp(w[z], -8.0, 8.0) }
+        y.at = (y.at + 1) & mask
+        let out = x * y.gain.next() * kit.pick(y.drive.now > one, y.drive.now * kit.all8(0.5), one)
+        let mag = kit.pick(out < kit.all8(0.0), kit.all8(0.0) - out, out)
+        y.seen = kit.pick(mag > y.seen, mag, y.seen)
+        left[n] += std.simd.f32x8.reduce_add(out * near)
+        right[n] += std.simd.f32x8.reduce_add(out * side)
+    }
+    let seen = std.simd.f32x8.to_array(y.seen)
+    for z in 0..LINES { y.level[z] = seen[z] }
+    y.seen = kit.all8(0.0)
+}

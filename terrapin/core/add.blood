@@ -1,0 +1,144 @@
+/// The third core: up to sixteen sine partials at ratios of the note, each with its own level, for organs, wavetables and
+/// bowls, and then a shaper. The engines shape the spectrum with the levels; there is no filter in the loop.
+namespace terrapin
+
+priv const PARTIALS: u64 = 16
+
+@derive(Copy) struct AddP {
+    pitch: f32 = 60.0, stop: f32 = 0.0
+    /// The frequency of each partial as a ratio of the note, and its level.
+    ratio: [f32; 16] = [1.0; 16], amp: [f32; 16] = [0.0; 16]
+    /// How far the sound of the effects and noise move the phases, and how far noise moves the loudness.
+    fx: f32 = 0.0, noise: f32 = 0.0, flutter: f32 = 0.0
+    /// The shaper: 0 for none, 1 for a soft knee, 2 for a hard one, 3 for a lopsided one, 4 for a fold; its drive and its share.
+    kind: u64 = 0, drive: f32 = 1.0, mix: f32 = 1.0
+    /// Steps of the amplitude that a sound of low resolution has, or 0 for none.
+    crush: f32 = 0.0
+    gain: f32 = 0.0
+}
+/// The partials of an organ or a table laid on top of each other: the table itself at the ratios 1 to 8, a copy an octave
+/// lower, and one an octave higher. The ratios are 1 to 8, 0.5, 1.5, 2.5, 3.5, and 10, 12, 14, 16.
+fn stack(table: [f32; 8], down: f32, up: f32) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for j in 0..8u64 {
+        out[j] += table[j]
+        // The copy below: its partial j+1 has the ratio (j+1)/2.
+        if j % 2 == 1 { out[j / 2] += down * table[j] } else { out[8 + j / 2] += down * table[j] }
+        // The copy above: its partial j+1 has the ratio 2(j+1).
+        if j < 4 { out[j * 2 + 1] += up * table[j] } else { out[8 + j] += up * table[j] }
+    }
+    out
+}
+priv const STACK: [f32; 16] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 0.5, 1.5, 2.5, 3.5, 10.0, 12.0, 14.0, 16.0]
+
+/// How a low-pass with a peak, and a high-pass, treat a partial at `hz`: the levels that an engine multiplies into the spectrum.
+fn spectrum(hz: f32, cut: f32, peak: f32, high: f32) -> f32 {
+    let x = hz / std.f32.max(cut, 20.0)
+    let x2 = x * x
+    let low = 1.0 / std.f32.sqrt(1.0 + x2 * x2)
+    let bump = peak * std.f32.exp(0.0 - 14.0 * std.f32.pow(std.f32.log2(std.f32.max(x, 0.01)), 2.0))
+    let y = high / std.f32.max(hz, 1.0)
+    low * (1.0 + bump) / std.f32.sqrt(1.0 + y * y * y * y)
+}
+
+@derive(Copy) struct AddCore {
+    priv ph: [simd<f32, 8>; 16], priv st: [kit.Ramp; 16], priv am: [kit.Ramp; 16]
+    priv fx: kit.Ramp, priv noise: kit.Ramp, priv flutter: kit.Ramp, priv drive: kit.Ramp, priv mix: kit.Ramp, priv gain: kit.Ramp
+    priv haze: simd<f32, 8>, priv held: simd<f32, 8>
+    priv count: u64, priv kind: u64, priv crush: f32
+}
+fn AddCore.new() -> AddCore {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    let phases: [simd<f32, 8>; 16] = [z; 16]
+    for k in 0..PARTIALS { phases[k] = lanes([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]) * kit.all8(1.0 + k.to_f32() * 0.37) }
+    AddCore { ph: phases, st: [kit.Ramp.new(0.001); 16], am: [r; 16], fx: r, noise: r, flutter: r, drive: kit.Ramp.new(1.0), mix: r, gain: r, haze: z, held: z, count: 1, kind: 0, crush: 0.0 }
+}
+
+fn AddCore.aim(mut y: AddCore, p: [AddP; 8], fine: f32) {
+    let fx: [f32; 8] = [0.0; 8]
+    let noise: [f32; 8] = [0.0; 8]
+    let flutter: [f32; 8] = [0.0; 8]
+    let drive: [f32; 8] = [1.0; 8]
+    let mix: [f32; 8] = [0.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    y.count = 1
+    y.kind = 0
+    y.crush = 0.0
+    for k in 0..PARTIALS {
+        let step: [f32; 8] = [0.0; 8]
+        let amp: [f32; 8] = [0.0; 8]
+        for i in 0..8u64 {
+            let q = p[i]
+            let left = 1.0 - std.f32.clamp(q.stop, 0.0, 1.0)
+            let hz = 440.0 * kit.pow2((q.pitch - 69.0) / 12.0) * left * left * std.f32.sqrt(left) * q.ratio[k]
+            step[i] = std.f32.clamp(hz / fine, 0.0, 0.45)
+            // A partial above the top of the band is left out, so that nothing folds back.
+            amp[i] = if hz > fine * 0.42 { 0.0 } else { q.amp[k] }
+            if amp[i] > 0.0001 { y.count = std.num.max(y.count, k + 1) }
+        }
+        y.st[k].aim(lanes(step))
+        y.am[k].aim(lanes(amp))
+    }
+    for i in 0..8u64 {
+        let q = p[i]
+        fx[i] = q.fx
+        noise[i] = q.noise
+        flutter[i] = q.flutter
+        drive[i] = q.drive
+        mix[i] = if q.kind == 0 { 0.0 } else { q.mix }
+        gain[i] = q.gain
+        if q.kind > 0 { y.kind = q.kind }
+        if q.crush > 0.0 { y.crush = q.crush }
+    }
+    y.fx.aim(lanes(fx))
+    y.noise.aim(lanes(noise))
+    y.flutter.aim(lanes(flutter))
+    y.drive.aim(lanes(drive))
+    y.mix.aim(lanes(mix))
+    y.gain.aim(lanes(gain))
+}
+
+/// The shaper: a soft knee, a hard one, one that is not even on both sides, and a fold.
+@inline fn shaped(kind: u64, x: simd<f32, 8>) -> simd<f32, 8> {
+    match kind {
+        1 => squash(x * kit.all8(0.35)) * kit.all8(1.6)
+        2 => std.simd.f32x8.clamp(x, -1.0, 1.0)
+        3 => kit.pick(x > kit.all8(0.0), squash(x), squash(x * kit.all8(0.4)) * kit.all8(2.5))
+        _ => fold(x)
+    }
+}
+
+fn AddCore.play(mut state: AddCore, fx: [f32; 32], hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let one = kit.all8(1.0)
+    let near = one - side
+    let calm = kit.all8(0.01)
+    let levels = kit.all8(y.crush)
+    let per = if y.crush > 0.0 { 1.0 / y.crush } else { 1.0 }
+    for n in 0..kit.FINE {
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        y.haze = lowered(y.haze, raw, calm)
+        let swing = kit.all8(fx[n]) * y.fx.next() + y.haze * y.noise.next() * kit.all8(8.0)
+        let sum = kit.all8(0.0)
+        for k in 0..y.count {
+            y.ph[k] = advance(y.ph[k], y.st[k].next())
+            sum += sine(y.ph[k] + swing) * y.am[k].next()
+        }
+        sum = sum * (one + y.haze * y.flutter.next() * kit.all8(10.0))
+        if y.kind > 0 {
+            let d = y.drive.next()
+            let m = y.mix.next()
+            sum = sum + (shaped(y.kind, sum * d) / (one + (d - one) * kit.all8(0.35)) - sum) * m
+        }
+        if y.crush > 0.0 {
+            // A wave of few steps, held for three samples.
+            if n % 3 == 0 { y.held = nearest(sum * levels) * kit.all8(per) }
+            sum = y.held
+        }
+        let heard = sum * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}

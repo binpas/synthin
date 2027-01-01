@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=hecate
+Comment=Eight-key synthesizer with one oscillator that is activated into a worn time and filter experiment, after a Eurorack instrument
+Exec=hecate
+Icon=hecate
+StartupWMClass=hecate
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Music;
+Keywords=synth;synthesizer;delay;feedback;drone;midi;push;

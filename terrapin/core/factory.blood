@@ -1,0 +1,102 @@
+/// The sounds that come with terrapin: two for each of the 32 engines, in the order of the engines, and INIT.
+namespace terrapin
+
+pub const FACTORY: [kit.Factory; 65] = [
+    // WILLOW
+    kit.Factory { name: "WEEPING WILLOW", text: "engine 0;b .3;c .22;d .08;sea .35;sun .45;lamp2 1;note_release 1.8;attack .05;fx_time .55;fx_mix .32;spread .5;sensor_release .6;volume 0.4" },
+    kit.Factory { name: "DEW BELLS", text: "engine 0;lamp3 1;lamp6 1;b .55;c .45;d .15;sun .7;sea .4;note_release 2.6;fx_time .62;fx_mix .38;velocity .9;volume 0.35" },
+    // FURNACE
+    kit.Factory { name: "CHARCOAL LEAD", text: "engine 1;b .4;c .3;d .6;sea .4;sun .55;lamp6 1;note_release .5;attack .01;fx 1;fx_time .3;fx_mix .22;volume 0.47" },
+    kit.Factory { name: "EMBER DUO", text: "engine 1;a .45;b .3;c .5;d .7;sea .5;sun .7;lamp2 1;lamp3 1;lamp5 1;note_release .4;fx_mix .2;volume 0.54" },
+    // TOY SHOP
+    kit.Factory { name: "MUSIC BOX HOLLOW", text: "engine 2;a .35;b .15;c .6;d .25;sea .2;sun .2;lamp5 1;note_release 1.4;fx_time .5;fx_mix .3;volume 0.57" },
+    kit.Factory { name: "PLASTIC PARROT", text: "engine 2;a .7;b .45;c .5;d .1;sea .55;sun .62;lamp2 1;lamp4 1;note_release .5;volume 0.41" },
+    // PRISM
+    kit.Factory { name: "LIGHT THROUGH LEAVES", text: "engine 3;b .35;c .6;d .4;sea .4;sun .5;lamp2 1;lamp3 1;lamp4 1;note_release 1.6;attack .12;fx_time .6;fx_mix .4;volume 0.5" },
+    kit.Factory { name: "RAINBOW MOSS", text: "engine 3;a .35;b .55;c .7;d .8;sea .75;sun .8;lamp2 1;lamp6 1;note_release .8;fx 1;fx_time .5;fx_mix .3;volume 0.39" },
+    // BOWLS
+    kit.Factory { name: "SINGING STONE", text: "engine 4;b .15;c .2;d .15;sea .22;sun .15;note_release 5;attack .05;fx_time .7;fx_mix .5;volume 0.74" },
+    kit.Factory { name: "TEMPLE POND", text: "engine 4;b .4;c .4;d .7;sea .35;sun .3;lamp2 1;lamp3 1;lamp6 1;note_release 6;fx 1;fx_time .6;fx_mix .35;volume 0.82" },
+    // CATHEDRAL
+    kit.Factory { name: "CHURCH MOUSE", text: "engine 5;b .25;c .2;d .3;sun .15;lamp6 1;note_release .25;attack .01;fx_time .75;fx_mix .45;volume 0.57" },
+    kit.Factory { name: "PIPE FROG", text: "engine 5;a .5;sea .35;b .55;c .4;d .5;sun .35;lamp4 1;lamp5 1;lamp6 1;note_release .3;volume 0.76" },
+    // BRAMBLE
+    kit.Factory { name: "THORN HARP", text: "engine 6;b .45;c .3;d .4;sea .3;sun .2;lamp2 1;note_release .9;attack .006;fx 1;fx_time .35;fx_mix .3;volume 0.41" },
+    kit.Factory { name: "BRAMBLE CHORDS", text: "engine 6;b .6;c .55;d .55;sea .4;sun .3;lamp3 1;lamp4 1;lamp6 1;note_release 1.1;fx_time .5;fx_mix .3;volume 0.51" },
+    // DRIZZLE
+    kit.Factory { name: "SPRING RAIN", text: "engine 7;b .2;c .5;d .25;sea .3;sun .45;lamp2 1;lamp3 1;lamp6 1;note_release 1.2;fx 1;fx_time .4;fx_mix .3;volume 0.32" },
+    kit.Factory { name: "STORM DRIP", text: "engine 7;a .3;b .5;c .3;d .7;sea .6;sun .5;lamp4 1;note_release .4;fx_time .6;fx_mix .35;volume 0.41" },
+    // HOLLOW LOG
+    kit.Factory { name: "HOLLOW LOG", text: "engine 8;sea .2;sun .8;d .35;note_release 2;fx_time .55;fx_mix .4;volume 0.25" },
+    kit.Factory { name: "CAVE BREATH", text: "engine 8;b .5;c .35;d .5;sea .45;sun .85;lamp2 1;lamp4 1;lamp5 1;lamp6 1;sway .6;note_release 3;volume 0.26" },
+    // STORM KIT
+    kit.Factory { name: "PUDDLE STOMP", text: "engine 9;sun .25;sea .3;sensor_release .5;note_release .35;lamp2 1;fx_mix .2;volume 0.6" },
+    kit.Factory { name: "THUNDER TOMS", text: "engine 9;b .55;c .2;d .2;sea .55;sun .5;sensor_release 1.2;note_release .5;lamp1 1;lamp2 1;lamp4 1;lamp5 1;fx 1;fx_time .4;fx_mix .3;volume 0.69" },
+    // TRIPLE FROG
+    kit.Factory { name: "POND CHORUS", text: "engine 10;a .35;b .5;c .4;d .3;sun .3;sea .3;lamp2 1;lamp4 1;lamp5 1;lamp6 1;note_release .8;volume 0.55" },
+    kit.Factory { name: "BULLFROG BELL", text: "engine 10;a .2;b .2;c .6;d .5;sun .4;lamp1 1;lamp3 1;note_release 1.5;fx_time .5;fx_mix .3;volume 0.51" },
+    // THREE REEDS
+    kit.Factory { name: "MARSH REEDS", text: "engine 11;a .3;b .6;c .4;d .5;sun .3;sea .4;lamp2 1;lamp4 1;lamp6 1;note_release .6;volume 0.43" },
+    kit.Factory { name: "CATTAIL TRIO", text: "engine 11;a .5;b .3;c .7;d .3;sun .6;sea .5;lamp1 1;lamp2 1;lamp3 1;lamp5 1;note_release 1.2;fx 1;fx_time .4;fx_mix .3;volume 0.38" },
+    // CRICKET CLOCK
+    kit.Factory { name: "CRICKET CLOCK", text: "engine 12;a .3;b .3;c .3;d .8;sea .55;sun .35;lamp2 1;lamp4 1;note_release .2;fx 1;fx_time .25;fx_mix .25;volume 0.5" },
+    kit.Factory { name: "MIDNIGHT HEDGE", text: "engine 12;a .5;b .2;c .6;d .7;sea .4;sun .5;lamp1 1;lamp2 1;lamp3 1;lamp6 1;note_release .3;fx_time .5;fx_mix .3;volume 0.53" },
+    // DRAGONFLY
+    kit.Factory { name: "DRAGONFLY", text: "engine 13;b .45;c .35;d .2;sea .42;sun .58;lamp4 1;lamp6 1;note_release .6;fx 1;fx_time .3;fx_mix .25;volume 0.3" },
+    kit.Factory { name: "WATER STRIDER", text: "engine 13;b .4;c .5;d .4;sea .3;sun .7;lamp2 1;lamp3 1;note_release .5;fx_time .45;fx_mix .3;volume 0.33" },
+    // TILT POND
+    kit.Factory { name: "TILT POND", text: "engine 14;b .4;c .4;d .2;sea .35;sun .5;sway .5;sensitivity .7;note_release 1;fx 1;fx_time .35;fx_mix .25;volume 0.32" },
+    kit.Factory { name: "RIPPLE TANK", text: "engine 14;b .5;c .5;sea .2;sun .7;lamp2 1;lamp3 1;sway .8;note_release 1.6;fx_time .5;fx_mix .3;volume 0.34" },
+    // SUNDIAL
+    kit.Factory { name: "SUNDIAL", text: "engine 15;b .45;d .5;sea .25;sun .35;lamp5 1;note_release 1;attack .05;fx_time .5;fx_mix .3;volume 0.63" },
+    kit.Factory { name: "SUNFLOWER CHORD", text: "engine 15;a .3;b .6;c .12;d .7;sea .15;sun .4;lamp3 1;lamp6 1;note_release .7;volume 0.71" },
+    // MUDFLAT
+    kit.Factory { name: "MUDFLAT", text: "engine 16;b .4;c .3;d .55;sea .5;sun .5;note_release .3;tempo 100;volume 0.58" },
+    kit.Factory { name: "MARSH GAS", text: "engine 16;a .3;b .5;c .5;d .8;sea .4;sun .6;lamp1 1;lamp2 1;lamp6 1;note_release .4;tempo 100;volume 0.74" },
+    // RUST
+    kit.Factory { name: "RUSTY HINGE", text: "engine 17;a .4;b .5;c .35;d .4;sea .45;sun .6;note_release .25;tempo 110;volume 0.5" },
+    kit.Factory { name: "IRON FROG", text: "engine 17;a .7;b .3;c .6;d .7;sea .5;sun .4;lamp2 1;lamp3 1;lamp5 1;note_release .3;tempo 110;volume 0.71" },
+    // ROOTS
+    kit.Factory { name: "OLD ROOTS", text: "engine 18;b .3;c .2;d .2;sea .5;sun .3;note_release .5;fx_time .5;fx_mix .2;volume 0.56" },
+    kit.Factory { name: "ROOT CELLAR THUMP", text: "engine 18;b .2;c .3;sea .7;sun .2;lamp1 1;lamp4 1;note_release .35;volume 0.62" },
+    // WASP
+    kit.Factory { name: "WASP NEST", text: "engine 19;a .15;b .6;c .5;d .6;sea .5;sun .5;note_release .2;tempo 120;volume 0.64" },
+    kit.Factory { name: "HORNET", text: "engine 19;a .5;b .2;c .8;d .9;sea .6;sun .4;lamp1 1;lamp6 1;note_release .2;tempo 120;volume 0.77" },
+    // BOULDER
+    kit.Factory { name: "BOULDER", text: "engine 20;a .35;b .3;c .4;d .5;sea .45;sun .6;note_release .3;tempo 100;volume 0.52" },
+    kit.Factory { name: "RIVERBED KICK", text: "engine 20;a .8;b .5;c .2;d .8;sea .5;sun .9;lamp1 1;lamp2 1;note_release .25;tempo 100;volume 0.73" },
+    // GNARL
+    kit.Factory { name: "GNARLED OAK", text: "engine 21;a .15;b .4;c .45;d .5;sea .5;sun .6;note_release .3;tempo 110;volume 0.66" },
+    kit.Factory { name: "BARK ACID", text: "engine 21;a .6;b .7;c .3;d .8;sea .5;sun .8;lamp5 1;note_release .2;tempo 110;volume 0.74" },
+    // SWARM
+    kit.Factory { name: "BEE SWARM", text: "engine 22;a .35;b .6;c .5;d .4;sea .5;sun .4;note_release .3;tempo 100;volume 0.52" },
+    kit.Factory { name: "BEETLE FIELD", text: "engine 22;a .8;b .9;c .3;d .7;sea .5;sun .5;lamp6 1;note_release .25;tempo 100;volume 0.54" },
+    // BOG
+    kit.Factory { name: "PEAT BOG", text: "engine 23;a 0;b .3;c .5;d .4;sea .3;sun .5;lamp6 1;lamp3 1;note_release .5;volume 0.9" },
+    kit.Factory { name: "BUBBLING BOG", text: "engine 23;a .1;b .5;c .4;d .7;sea .6;sun .6;lamp1 1;lamp4 1;lamp5 1;lamp6 1;note_release .4;volume 0.66" },
+    // PIPES
+    kit.Factory { name: "REED PIPES", text: "engine 24;b .5;c .3;d .3;sea .5;sun .35;note_release .12;tempo 110;volume 0.62" },
+    kit.Factory { name: "HARVEST ARP", text: "engine 24;a .3;b .2;c .6;d .6;sea .4;sun .7;lamp2 1;note_release .2;tempo 120;fx 1;fx_time .3;fx_mix .3;volume 0.51" },
+    // SPROUT
+    kit.Factory { name: "SPROUT", text: "engine 25;a .2;b .4;c .4;d .5;sea .5;sun .2;note_release .15;tempo 110;volume 0.67" },
+    kit.Factory { name: "FERN UNFURLING", text: "engine 25;a .5;b .7;c .7;d .8;sea .4;sun .6;lamp6 1;note_release .3;tempo 90;fx_time .5;fx_mix .3;volume 0.66" },
+    // DEWDROP
+    kit.Factory { name: "DEWDROP", text: "engine 26;a .35;b .3;c .5;d .4;sea .55;sun .45;note_release .2;tempo 110;volume 0.73" },
+    kit.Factory { name: "MORNING MIST", text: "engine 26;a .7;b .6;c .3;d .2;sea .4;sun .8;lamp6 1;note_release .4;tempo 80;fx_time .6;volume 0.64" },
+    // COPPER
+    kit.Factory { name: "COPPER BEECH", text: "engine 27;a .3;b .3;c .3;d .5;sea .5;sun .3;note_release .15;tempo 110;volume 0.52" },
+    kit.Factory { name: "VERDIGRIS", text: "engine 27;a .7;b .6;c .7;d .8;sea .45;sun .65;lamp3 1;note_release .25;tempo 100;volume 0.8" },
+    // MOSS
+    kit.Factory { name: "SOFT MOSS", text: "engine 28;a .05;b .35;c .3;d .35;sea .3;sun .3;portamento .06;note_release .5;fx_time .5;fx_mix .3;volume 0.47" },
+    kit.Factory { name: "COSMIC LICHEN", text: "engine 28;a .3;b .5;c .5;d .5;sea .6;sun .5;lamp1 1;lamp2 1;lamp3 1;lamp5 1;portamento .12;note_release 1;fx 1;fx_time .5;fx_mix .35;volume 0.74" },
+    // FIREFLY
+    kit.Factory { name: "FIREFLY", text: "engine 29;a .3;b .3;c .45;d .2;sea .4;sun .5;lamp4 1;lamp6 1;note_release .4;volume 0.68" },
+    kit.Factory { name: "GLOWWORM LEAD", text: "engine 29;c .55;d .5;sea .3;sun .6;lamp1 1;lamp2 1;lamp3 1;lamp5 1;portamento .05;note_release .5;fx 1;fx_time .35;fx_mix .25;volume 0.75" },
+    // FROG CHOIR
+    kit.Factory { name: "FROG CHOIR", text: "engine 30;b .25;c .1;d .3;sea .3;sun .5;lamp4 1;lamp5 1;note_release .6;fx_time .55;fx_mix .35;volume 0.8" },
+    kit.Factory { name: "MARCHING FROGS", text: "engine 30;b .35;c .4;d .55;sea .5;sun .4;lamp1 1;lamp6 1;note_release .4;fx_time .5;fx_mix .3;volume 0.49" },
+    // MOCKINGBIRD
+    kit.Factory { name: "MOCKINGBIRD", text: "engine 31;a .3;sea .4;sun .5;lamp1 1;note_release .15;volume 0.71" },
+    kit.Factory { name: "SPEAKING POND", text: "engine 31;a .4;b .1;c .2;d .2;sea .3;sun .35;lamp2 1;lamp3 1;lamp5 1;note_release .3;fx_time .5;fx_mix .3;volume 0.79" },
+    kit.Factory { name: "INIT", text: "" },
+]

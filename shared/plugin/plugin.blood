@@ -4,7 +4,7 @@
 /// hands them over as `Roots`.
 namespace kit.plugin
 
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0"
 
 // Faces of the component.
 const F_COMPONENT: u64 = 0

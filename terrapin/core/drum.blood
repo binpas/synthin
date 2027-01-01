@@ -1,0 +1,85 @@
+/// The sixth core: a kick, a snare and a cymbal, all made of sine, noise and square waves, played by the three groups of
+/// keys. Each drum is one voice of its own, so the code goes one sample after the other.
+namespace terrapin
+
+@derive(Copy) struct DrumP {
+    /// 1 on the tick of a new hit, and how hard it is, and what the player does with the pitch of the drum, in semitones.
+    hit: bool = false, force: f32 = 0.0, tune: f32 = 0.0
+    gain: f32 = 0.0
+}
+/// What the sensors and lamps do to the drums, for all three together.
+@derive(Copy) struct DrumK {
+    /// Octaves of pitch for each drum, and the decay of each in seconds.
+    kick_octave: f32 = 0.0, snare_octave: f32 = 0.0, cymbal_octave: f32 = 0.0
+    kick_decay: f32 = 0.3, snare_decay: f32 = 0.2, cymbal_decay: f32 = 0.2
+    /// How far the kick falls in pitch (as a multiple of its tone), whether it clicks, whether the snare has a filter that moves,
+    /// a richer tone in the snare, the pitch of the cymbals in ratio, and the drive.
+    kick_fall: f32 = 1.6, click: bool = false, ringing: bool = false, tonal: bool = false, cymbal_ratio: f32 = 1.0, drive: f32 = 1.0
+}
+
+struct DrumCore {
+    priv kick_phase: f32 = 0.0, priv kick_t: f32 = 9.0, priv kick_force: f32 = 0.0, priv kick_tune: f32 = 0.0
+    priv snare_phase: f32 = 0.0, priv snare_t: f32 = 9.0, priv snare_force: f32 = 0.0, priv snare_tune: f32 = 0.0, priv snare_low: f32 = 0.0, priv snare_band: f32 = 0.0
+    priv cym_t: f32 = 9.0, priv cym_force: f32 = 0.0, priv cym_tune: f32 = 0.0, priv cym_phase: [f32; 6] = [0.0; 6], priv cym_low: f32 = 0.0, priv cym_band: f32 = 0.0, priv cym_high: f32 = 0.0
+    priv noise: f32 = 0.0, priv seed: u32 = 12345
+    /// How loud each of the three drums is.
+    level: [f32; 3] = [0.0; 3]
+}
+fn DrumCore.new() -> DrumCore { DrumCore {} }
+
+fn DrumCore.play(mut y: DrumCore, p: [DrumP; 3], k: DrumK, fine: f32, mut left: [f32; 32], mut right: [f32; 32], pan: [f32; 3]) {
+    if p[0].hit { y.kick_t = 0.0; y.kick_force = p[0].force; y.kick_tune = p[0].tune }
+    if p[1].hit { y.snare_t = 0.0; y.snare_force = p[1].force; y.snare_tune = p[1].tune }
+    if p[2].hit { y.cym_t = 0.0; y.cym_force = p[2].force; y.cym_tune = p[2].tune }
+    let dt = 1.0 / fine
+    let kick_hz = 52.0 * kit.pow2(k.kick_octave + y.kick_tune / 12.0)
+    let snare_hz = 190.0 * kit.pow2(k.snare_octave + y.snare_tune / 12.0)
+    let cym_hz = 205.3 * kit.pow2(k.cymbal_octave + y.cym_tune / 12.0) * k.cymbal_ratio
+    let ratios: [f32; 6] = [1.0, 1.4471, 1.617, 1.9265, 2.5028, 2.6637]
+    let top: [f32; 3] = [0.0; 3]
+    for n in 0..kit.FINE {
+        y.seed = kit.random(y.seed)
+        let noise = (y.seed >> 8).to_f32() / 8388608.0 - 1.0
+        // The kick: a sine that falls from above, and a click.
+        let a = std.f32.exp(0.0 - y.kick_t / (k.kick_decay * 0.3))
+        let fall = 1.0 + k.kick_fall * std.f32.exp(0.0 - y.kick_t / 0.03)
+        y.kick_phase = (y.kick_phase + kick_hz * fall * dt).fract()
+        let kick = std.f32.sin(y.kick_phase * std.f32.TAU) * a * y.kick_force * (if y.kick_t > 4.0 { 0.0 } else { 1.0 })
+        if k.click { kick += noise * std.f32.exp(0.0 - y.kick_t / 0.002) * 0.5 * y.kick_force }
+        y.kick_t += dt
+        // The snare: a tone and noise. The noise goes through a band-pass that closes, when lamp 1 is on.
+        let b = std.f32.exp(0.0 - y.snare_t / (k.snare_decay * 0.3))
+        y.snare_phase = (y.snare_phase + snare_hz * (1.0 + 0.5 * std.f32.exp(0.0 - y.snare_t / 0.02)) * dt).fract()
+        let tone = std.f32.sin(y.snare_phase * std.f32.TAU) * std.f32.exp(0.0 - y.snare_t / 0.06)
+        let sn = noise
+        if k.ringing {
+            let g = kit.warp(std.f32.min(900.0 + 5000.0 * b, 14000.0), fine)
+            let q = 0.18
+            let a1 = 1.0 / (1.0 + g * (g + q))
+            let v3 = noise - y.snare_low
+            let v1 = y.snare_band * a1 + v3 * g * a1
+            let v2 = y.snare_low + y.snare_band * g * a1 + v3 * g * g * a1
+            y.snare_band = v1 + v1 - y.snare_band
+            y.snare_low = v2 + v2 - y.snare_low
+            sn = v1 * q * 2.4
+        }
+        let snare = (tone * (if k.tonal { 0.8 } else { 0.35 }) + sn * (if k.tonal { 0.5 } else { 0.85 })) * b * y.snare_force * (if y.snare_t > 4.0 { 0.0 } else { 1.0 })
+        y.snare_t += dt
+        // The cymbal: six squares that do not fit together, high-passed.
+        let c = std.f32.exp(0.0 - y.cym_t / (k.cymbal_decay * 0.3))
+        let sq: f32 = 0.0
+        for i in 0..6u64 { y.cym_phase[i] = (y.cym_phase[i] + cym_hz * ratios[i] * dt).fract(); sq += if y.cym_phase[i] < 0.5 { 1.0 } else { -1.0 } }
+        let metal = sq * 0.3 + noise * 0.1
+        let hi = kit.warp(std.f32.min(30.0 * cym_hz, 18000.0), fine)
+        y.cym_low += (metal - y.cym_low) * std.f32.min(hi * 1.6, 0.9)
+        let cym = (metal - y.cym_low) * c * y.cym_force * (if y.cym_t > 4.0 { 0.0 } else { 1.0 }) * 0.8
+        y.cym_t += dt
+        let hard = std.f32.max(k.drive, 1.0)
+        let sum_k = kit.soften1(kick * hard) / (1.0 + (hard - 1.0) * 0.3)
+        let sum_s = kit.soften1(snare * hard) / (1.0 + (hard - 1.0) * 0.3)
+        let sum_c = kit.soften1(cym * hard) / (1.0 + (hard - 1.0) * 0.3)
+        let mono: [f32; 3] = [sum_k * p[0].gain, sum_s * p[1].gain, sum_c * p[2].gain]
+        for z in 0..3u64 { left[n] += mono[z] * (1.0 - pan[z]); right[n] += mono[z] * pan[z]; top[z] = std.f32.max(top[z], mono[z].abs()) }
+    }
+    for z in 0..3u64 { y.level[z] = top[z] }
+}

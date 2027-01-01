@@ -1,0 +1,60 @@
+/// What every engine is told about a voice (a `Lane`) and about the whole instrument (a `Glob`) in each tick. The
+/// engines turn it into what their core needs.
+namespace terrapin
+
+/// One voice, as the hands make it: the note with its tuning, how it was hit, and the four sensors as this note hears them.
+@derive(Copy) struct Lane {
+    /// Semitones, with tuning, bender, low rate and the tilt of the gyroscope in it.
+    pitch: f32 = 60.0
+    /// The note as played, in semitones, and its number on the keyboard counted from 0 to 11 within the octave.
+    note: f32 = 60.0
+    vel: f32 = 0.0, touch: f32 = 0.0
+    gate: bool = false, strike: bool = false
+    /// Loudness of the envelope, from 0 to 1, and the gain that velocity and pressure give.
+    env: f32 = 0.0, level: f32 = 1.0
+    /// Octaves of brightness that a hard hit and a pressing finger add, and the part of it that dies away after the
+    /// attack, from 0 to 1.
+    bright: f32 = 0.0, bite: f32 = 0.0
+    a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 0.0
+    tilt_x: f32 = 0.0, tilt_y: f32 = 0.0
+    /// The rhythmic LFO for this voice, from 0 to 1, and seconds since the note began.
+    lfo: f32 = 0.0, age: f32 = 0.0
+    /// A falling pitch: 1 at the start of the note, and 0 some time later.
+    fall: f32 = 0.0
+    /// Place between the speakers, 0 for left and 1 for right, and the number of the voice.
+    pan: f32 = 0.5, index: u64 = 0
+}
+
+/// The instrument as a whole.
+@derive(Copy) struct Glob {
+    sea: f32 = 0.5, sun: f32 = 0.5
+    lamp: [bool; 6] = [false; 6]
+    /// 1 at the normal rate and 0.5 in the low one: everything runs at this fraction of its speed.
+    slow: f32 = 1.0
+    /// The lowest and the highest pitch among the keys that are down.
+    lowest: f32 = 60.0, highest: f32 = 60.0
+    /// A sine from -1 to 1 for the engines with a slow LFO of their own, the same with the wave of lamps 2 and 3, and a second sine
+    /// that the sun sets the speed of.
+    lfo: f32 = 0.0, lfo3: f32 = 0.0, lfo2: f32 = 0.0
+    /// The phase of the first LFO, from 0 to 1.
+    phase: f32 = 0.0
+    /// Steps of the clock in a second.
+    clock: f32 = 4.0
+    tilt_x: f32 = 0.0, tilt_y: f32 = 0.0, tilt_z: f32 = 0.0
+    /// How fast the instrument is being moved, from 0 to 1.
+    motion: f32 = 0.0
+    /// The phase of a syllable, from 0 to 1, and the time of the release of the sensors in seconds.
+    syllable: f32 = 0.0, sensor: f32 = 0.4
+    /// How many keys are down.
+    held: u64 = 0
+    /// Seconds for the attack and the release of notes.
+    attack: f32 = 0.004, release: f32 = 0.5
+    /// The sensors, for engines that do not hold them with each note.
+    a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 0.0
+    /// The tempo of the rhythmic LFO of each of the three groups, as multiples of the clock, and the shape of the wave.
+    rhythm: [f32; 3] = [1.0; 3], wave: u64 = 0, sharp: bool = false
+}
+/// The lamps 2 and 3 as two digits: 0 to 3, the second lamp counting double.
+@inline fn Glob.level(g: Glob) -> u64 { (if g.lamp[1] { 1u64 } else { 0 }) + (if g.lamp[2] { 2u64 } else { 0 }) }
+/// The same as a number from 0 to 1.
+@inline fn Glob.part(g: Glob) -> f32 { g.level().to_f32() / 3.0 }

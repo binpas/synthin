@@ -1,0 +1,66 @@
+/// The parts that all keys share: the pulser, the sequencer and the random voltage. They move once in
+/// every tick, whether or not anything sounds, and tell the voices what happened.
+namespace weasel
+
+/// What happened during one tick: a finger went down, the pulser began a new run, or a step of the
+/// sequencer gave its pulse.
+@derive(Copy) struct Events { keys: bool = false, pulse: bool = false, stage: bool = false }
+
+@derive(Copy) struct Clock {
+    /// The falling saw of the pulser, from 1 to 0, and whether it runs.
+    ramp: f32 = 0.0, running: bool = false
+    /// The step that sounds now and the one that comes next.
+    now: u64 = 0, next: u64 = 0
+    random: f32 = 0.5, seed: u32 = 2463534242
+}
+
+/// Moves to the next step. True when that step gives a pulse.
+fn Clock.advance(mut c: Clock, v: [f32]) -> bool {
+    let n = v[STAGES].to_u64() + 3
+    c.now = c.next % n
+    c.next = (c.now + 1) % n
+    v[PULSE_1 + c.now] > 0.5
+}
+fn Clock.roll(mut c: Clock) {
+    c.seed = kit.random(c.seed)
+    c.random = (c.seed >> 8).to_f32() / 16777216.0
+}
+/// The level of the step that sounds, from 0 to 1 of the range of a pitch cable.
+fn Clock.level(c: Clock, v: [f32]) -> f32 { v[SEQ_1 + c.now % 5] / 24.0 }
+
+/// Runs one tick. `cable` is what the cable of the period brings, in units of six octaves.
+fn Clock.tick(mut c: Clock, v: [f32], fingers: bool, held: bool, cable: f32, dt: f32) -> Events {
+    let e = Events { keys: fingers }
+    let seq = v[SEQ_TRIGGER].to_u64()
+    if fingers && seq == 0 { e.stage = c.advance(v) }
+    let trigger = v[PULSE_TRIGGER].to_u64()
+    let mode = v[PULSE_MODE].to_u64()
+    if mode == 2 {
+        c.ramp = 0.0
+        c.running = false
+    } else if (trigger == 0 && fingers) || (trigger == 2 && e.stage) || (trigger == 1 && !c.running) {
+        c.ramp = 1.0
+        c.running = true
+        e.pulse = true
+    } else if c.running {
+        c.ramp -= dt / std.f32.clamp(v[PERIOD] * kit.pow2(-6.0 * cable), 0.0015, 30.0)
+        if c.ramp <= 0.0 {
+            // Free, or as long as a key is down, it begins again; else it ends with this run.
+            if trigger == 1 || (mode == 0 && held) {
+                c.ramp = std.f32.clamp(c.ramp + 1.0, 0.0, 1.0)
+                e.pulse = true
+            } else {
+                c.ramp = 0.0
+                c.running = false
+            }
+        }
+    }
+    // The sequencer can be clocked by the pulser, unless the pulser waits for the sequencer.
+    if e.pulse && seq == 1 && trigger != 2 { e.stage = c.advance(v) }
+    match v[RANDOM_TRIGGER].to_u64() {
+        0 => if fingers { c.roll() }
+        1 => if e.pulse { c.roll() }
+        _ => if e.stage { c.roll() }
+    }
+    e
+}

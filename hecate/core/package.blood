@@ -1,0 +1,6 @@
+/// hecate: its controls, voices, sounds and panel.
+Package {
+    name: "hecate"
+    version: "0.3.0"
+    deps: [Dep { name: "kit" }]
+}

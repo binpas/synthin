@@ -1,0 +1,118 @@
+/// The fourth core: an oscillator that a second one moves, a folder, and a high-pass that feeds the result back into the
+/// phase of the first. After the loop comes a low-pass. The loop stays inside its limits, as the fold is a sine.
+namespace terrapin
+
+@derive(Copy) struct FoldP {
+    pitch: f32 = 60.0, stop: f32 = 0.0
+    /// The modulator: ratio to the carrier, how far it moves the phase or, as `add`, how much of it is added before the folder.
+    r: f32 = 1.0, index: f32 = 0.0, add: f32 = 0.0
+    /// Partials of the carrier and of the modulator, and the noise that moves the carrier, and a sine an octave below.
+    rich: f32 = 0.0, odd: f32 = 0.0, rich_m: f32 = 0.0, noise: f32 = 0.0, sub: f32 = 0.0
+    /// The gain into the folder, the feedback through the high-pass, and the corner of that high-pass in Hz.
+    drive: f32 = 1.0, feed: f32 = 0.0, high: f32 = 20.0
+    /// The low-pass after it: corner in Hz or 0, and its resonance.
+    cut: f32 = 0.0, res: f32 = 0.0
+    gain: f32 = 0.0
+}
+
+@derive(Copy) struct FoldCore {
+    priv pc: simd<f32, 8>, priv pm: simd<f32, 8>, priv ps: simd<f32, 8>
+    priv step: kit.Ramp, priv r: kit.Ramp, priv index: kit.Ramp, priv add: kit.Ramp, priv noise: kit.Ramp, priv sub: kit.Ramp
+    priv drive: kit.Ramp, priv feed: kit.Ramp, priv high: kit.Ramp, priv g: kit.Ramp, priv k: kit.Ramp, priv gain: kit.Ramp
+    priv sc: Shape, priv sm: Shape, priv lp: Lowpass
+    priv haze: simd<f32, 8>, priv back: simd<f32, 8>, priv low: simd<f32, 8>
+    priv filtered: bool, priv under: bool
+}
+fn FoldCore.new() -> FoldCore {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    FoldCore {
+        pc: z, pm: kit.all8(0.27), ps: z, step: kit.Ramp.new(0.001), r: kit.Ramp.new(1.0), index: r, add: r, noise: r, sub: r
+        drive: kit.Ramp.new(1.0), feed: r, high: kit.Ramp.new(0.01), g: kit.Ramp.new(0.1), k: kit.Ramp.new(1.0), gain: r
+        sc: Shape.new(), sm: Shape.new(), lp: Lowpass.new(), haze: z, back: z, low: z, filtered: false, under: false
+    }
+}
+
+fn FoldCore.aim(mut y: FoldCore, p: [FoldP; 8], fine: f32) {
+    let step: [f32; 8] = [0.001; 8]
+    let r: [f32; 8] = [1.0; 8]
+    let index: [f32; 8] = [0.0; 8]
+    let add: [f32; 8] = [0.0; 8]
+    let noise: [f32; 8] = [0.0; 8]
+    let sub: [f32; 8] = [0.0; 8]
+    let drive: [f32; 8] = [1.0; 8]
+    let feed: [f32; 8] = [0.0; 8]
+    let high: [f32; 8] = [0.01; 8]
+    let g: [f32; 8] = [0.1; 8]
+    let k: [f32; 8] = [1.0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    let rich: [f32; 8] = [0.0; 8]
+    let odd: [f32; 8] = [0.0; 8]
+    let rich_m: [f32; 8] = [0.0; 8]
+    let none: [f32; 8] = [0.0; 8]
+    y.filtered = false
+    y.under = false
+    for i in 0..8u64 {
+        let q = p[i]
+        let left = 1.0 - std.f32.clamp(q.stop, 0.0, 1.0)
+        step[i] = std.f32.clamp(hertz(q.pitch) * left * left * std.f32.sqrt(left) / fine, 0.000002, 0.18)
+        r[i] = q.r
+        index[i] = q.index
+        add[i] = q.add
+        noise[i] = q.noise
+        sub[i] = q.sub
+        drive[i] = q.drive
+        feed[i] = q.feed
+        // The corner of a one-pole filter as a fraction of the way it goes in a sample.
+        high[i] = std.f32.clamp(std.f32.TAU * q.high / fine, 0.0005, 0.5)
+        g[i] = kit.warp(std.f32.max(q.cut, 20.0), fine)
+        k[i] = damping(q.res)
+        gain[i] = q.gain
+        rich[i] = q.rich
+        odd[i] = q.odd
+        rich_m[i] = q.rich_m
+        if q.sub > 0.0 { y.under = true }
+        if q.cut > 0.0 { y.filtered = true }
+    }
+    y.step.aim(lanes(step))
+    y.r.aim(lanes(r))
+    y.index.aim(lanes(index))
+    y.add.aim(lanes(add))
+    y.noise.aim(lanes(noise))
+    y.sub.aim(lanes(sub))
+    y.drive.aim(lanes(drive))
+    y.feed.aim(lanes(feed))
+    y.high.aim(lanes(high))
+    y.g.aim(lanes(g))
+    y.k.aim(lanes(k))
+    y.gain.aim(lanes(gain))
+    y.sc.aim(rich, odd)
+    y.sm.aim(rich_m, none)
+}
+
+fn FoldCore.play(mut state: FoldCore, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    let y = state
+    let one = kit.all8(1.0)
+    let half = kit.all8(0.5)
+    let near = one - side
+    let calm = kit.all8(0.02)
+    for n in 0..kit.FINE {
+        let s = y.step.next()
+        y.pc = advance(y.pc, s)
+        y.pm = advance(y.pm, s * y.r.next())
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        y.haze = lowered(y.haze, raw, calm)
+        let m = y.sm.wave(y.pm)
+        let x = y.sc.wave(y.pc + m * y.index.next() + y.back * y.feed.next() + y.haze * y.noise.next() * kit.all8(6.0)) + m * y.add.next()
+        if y.under { y.ps = advance(y.ps, s * half); x += sine(y.ps) * y.sub.next() }
+        let z = fold(x * y.drive.next())
+        // What the one-pole low-pass leaves of the fold is taken away: the rest goes around again.
+        y.low = lowered(y.low, z, y.high.next())
+        y.back = z - y.low
+        let heard = if y.filtered { y.lp.run(z, y.g.next(), y.k.next()) } else { z }
+        heard = heard * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}

@@ -1,0 +1,206 @@
+/// The time and filter experiment. One line of 32768 slots whose clock slows down when the time is long, so
+/// that long echoes are dark and dirty; six heads that read it at uneven places; a low-pass with resonance
+/// in the way back; a companding that makes the hiss breathe; and the hiss itself.
+namespace hecate
+
+priv const SLOTS: u64 = 32768
+priv const MASK: u64 = 32767
+/// The part of the line that the longest head may use. The rest keeps the heads away from the clock.
+priv const USABLE: f32 = 32700.0
+priv const HEADS: u64 = 6
+/// Where each head reads, as a part of the time; the last one is the time itself.
+priv const REACH: [f32; 8] = [0.173, 0.291, 0.437, 0.589, 0.764, 1.0, 0.0, 0.0]
+/// How much of each head goes back into the line. The longest one leads, so that the loop has one length and
+/// a sound can keep turning in it; the others stir it. The parts add up to one, so that the loop never gains.
+priv const BACK: [f32; 8] = [0.0, 0.01, 0.02, 0.04, 0.08, 0.85, 0.0, 0.0]
+/// Where each head stands between the sides when the width is full.
+priv const PAN: [f32; 8] = [-0.9, 0.6, -0.35, 0.85, -0.6, 0.3, 0.0, 0.0]
+/// A compander never lets its gain run away: the floor of both envelopes.
+priv const FLOOR: f32 = 0.06
+/// The mean place of the heads that feed the loop, as a part of the time.
+priv const MEAN: f32 = 0.946
+/// What the experiment keeps of a signal that it loses again in a second, in decibels.
+priv const DRAIN: f32 = 7.0
+
+/// A value that moves in a straight line during a tick.
+@derive(Copy) struct Fade { now: f32 = 0.0, step: f32 = 0.0 }
+fn Fade.at(x: f32) -> Fade { Fade { now: x, step: 0.0 } }
+@inline fn Fade.aim(mut f: Fade, to: f32) { f.step = (to - f.now) * 0.03125 }
+@inline fn Fade.next(mut f: Fade) -> f32 { f.now += f.step; f.now }
+/// Whether it stands still at zero, so that what it scales need not be worked out.
+fn Fade.idle(f: Fade) -> bool { f.now == 0.0 && f.step == 0.0 }
+
+/// The corner of the filter for a position of its knob, in hertz, and how much it is damped: the resonance
+/// grows toward the middle of the knob and falls away at both ends.
+fn corner(pos: f32) -> f32 { 35.0 * kit.pow2(pos * 9.2) }
+fn damping(pos: f32) -> f32 {
+    let off = (pos - 0.5) / 0.16
+    2.0 * (1.0 - (0.08 + 0.84 * std.f32.exp(-0.5 * off * off)))
+}
+/// How much of the loop comes back for a position of DECAY: a handful of turns, then for ever.
+fn returns(d: f32) -> f32 { if d < 0.93 { 0.15 + 0.85 * std.f32.pow(d / 0.93, 1.5) } else { 1.0 + 0.04 * (d - 0.93) / 0.07 } }
+
+@derive(Copy) struct Lab {
+    /// The slot that was written last, and how far the clock is to the next one.
+    at: u64 = 0, acc: f32 = 0.0
+    /// Slots written in one sample: 1 while the time is short, less when it is long.
+    clock: f32 = 1.0
+    /// The time as a power of two of seconds, which glides like tape does.
+    lt: f32 = -1.7, fresh: bool = true
+    delay: Fade = Fade.at(1000.0), wob: kit.Ramp = kit.Ramp.new(0.0)
+    /// The slow and the quick sway of each head, and what they move to.
+    wow: [f32; 8] = [0.0; 8], wow_to: [f32; 8] = [0.0; 8], flutter: [f32; 8] = [0.0; 8], flutter_to: [f32; 8] = [0.0; 8]
+    /// The poles before the line, and the poles after the heads; the same cut-off, which follows the clock.
+    cut: f32 = 0.5, p1: f32 = 0.0, p2: f32 = 0.0, r1: simd<f32, 8> = kit.all8(0.0), r2: simd<f32, 8> = kit.all8(0.0)
+    /// The envelopes of the compander: before the line, and after the heads.
+    ec: f32 = 0.0, ee: f32 = 0.0
+    /// The filter: the charges of its two integrators, its corner and its damping.
+    ic1: simd<f32, 8> = kit.all8(0.0), ic2: simd<f32, 8> = kit.all8(0.0), g: Fade = Fade.at(0.3), damp: Fade = Fade.at(1.0)
+    absorb: Fade = Fade {}, gain: Fade = Fade {}, noise: Fade = Fade {}, blend: Fade = Fade.at(0.5), level: Fade = Fade {}
+    /// How far the reading of the line is held from sample to sample, as in a bucket brigade.
+    grit: f32 = 0.0
+    /// What the sub harmonics and the interference add to the time, the filter and the absorb, in octaves.
+    tm1: Fade = Fade {}, tm2: Fade = Fade {}, tm3: Fade = Fade {}, fl1: Fade = Fade {}, fl2: Fade = Fade {}, fl3: Fade = Fade {}, ab1: Fade = Fade {}, ab2: Fade = Fade {}, ab3: Fade = Fade {}
+    msm: f32 = 0.0
+    /// Whether the time and the filter are moved at audio rate at all.
+    moves_time: bool = false, moves_filter: bool = false
+    left: simd<f32, 8> = kit.all8(0.0), right: simd<f32, 8> = kit.all8(0.0)
+    /// What comes back into the line, and what the oscillators hear of the experiment.
+    fbk: f32 = 0.0, mono: f32 = 0.0, loud: f32 = 0.0
+    /// 1 while a key is down, and the same but slower, so that the hiss runs down.
+    held: f32 = 0.0, run: f32 = 0.0, seed: u32 = 5381
+}
+
+/// Aims everything that the experiment needs for the next tick. `gated` says that a finger or HOLD is on.
+fn Lab.aim(mut z: Lab, v: [f32], b: Bridges, a: Aim, gated: bool, rate: f32) {
+    let fs = rate * 2.0
+    let dt = kit.TICK.to_f32() / rate
+    let goal = std.f32.clamp(std.f32.log2(v[TIME]) + v[TIME_FINE] * 0.5 + v[TIME_AGIT] * a.agit * 2.0 + b.time.slow, -7.4, 2.0)
+    // The tape does not stop or run back: the line may grow or shrink by three fifths of a second each second.
+    let room = 0.6 * dt / kit.pow2(z.lt)
+    z.lt = if z.fresh { goal } else { z.lt + std.f32.clamp((goal - z.lt) * kit.pace(0.18, dt), std.f32.log2(std.f32.max(1.0 - room, 0.05)), std.f32.log2(1.0 + room)) }
+    let seconds = kit.pow2(z.lt)
+    let wanted = seconds * fs
+    let r = std.f32.min(1.0, USABLE / wanted)
+    z.clock = r
+    let slow = 1.0 - r
+    z.delay.aim(wanted * r)
+    // Both sets of poles stand a little under the limit that the clock makes.
+    z.cut = kit.warp(std.f32.max(0.36 * r * fs, 60.0), fs)
+    z.cut = z.cut / (1.0 + z.cut)
+    let pos = std.f32.clamp(v[FILTER] + v[FILTER_AGIT] * a.agit * 0.6, 0.0, 1.0)
+    z.g.aim(kit.warp(corner(pos) * kit.pow2(b.filter.slow), fs))
+    let damp = damping(pos)
+    z.absorb.aim(std.f32.clamp(v[ABSORB] * 0.96 + b.absorb.slow, 0.0, 0.97))
+    // After the last key the loop may not turn back on itself: it must lose `DRAIN` decibels a second, and
+    // the resonance, which would make it sing at its peak, relaxes.
+    let around = kit.pow2(0.0 - DRAIN / 6.0206 * seconds * MEAN)
+    let want = returns(v[DECAY])
+    z.held += ((if gated { 1.0 } else { 0.0 }) - z.held) * kit.pace(if gated { 0.05 } else { 0.3 }, dt)
+    z.gain.aim(want + (std.f32.min(want, around) - want) * (1.0 - z.held))
+    z.damp.aim(damp + (std.f32.max(damp, 1.0) - damp) * (1.0 - z.held))
+    z.run += ((if gated { 1.0 } else { 0.0 }) - z.run) * kit.pace(if gated { 0.03 } else { 2.0 }, dt)
+    z.grit = 0.55 * slow
+    z.noise.aim((0.0004 + v[WEAR] * (0.001 + 0.02 * slow * slow)) * z.run)
+    z.blend.aim(v[BLEND])
+    let lev = v[LEVEL]
+    z.level.aim(lev * lev * 3.0)
+    let (l, rr): ([f32; 8], [f32; 8]) = ([0.0; 8], [0.0; 8])
+    for h in 0..HEADS {
+        let turn = (PAN[h] * v[WIDTH] + 1.0) * 0.7853982
+        l[h] = 0.5 * std.f32.cos(turn)
+        rr[h] = 0.5 * std.f32.sin(turn)
+    }
+    z.left = std.simd.f32x8.from_array(l)
+    z.right = std.simd.f32x8.from_array(rr)
+    // Each head wanders on its own, so that the same note never comes back quite the same.
+    z.seed = kit.random(z.seed)
+    if (z.seed >> 16) % 1024 == 0 { z.wow_to[((z.seed >> 8) % 6).to_u64()] = (z.seed & 0xFFFF).to_f32() / 32768.0 - 1.0 }
+    z.seed = kit.random(z.seed)
+    if (z.seed >> 16) % 24 == 0 { z.flutter_to[((z.seed >> 8) % 6).to_u64()] = (z.seed & 0xFFFF).to_f32() / 32768.0 - 1.0 }
+    let sway: [f32; 8] = [0.0; 8]
+    let reach = std.f32.min(1.0, seconds * 12.0) * fs * r
+    for h in 0..HEADS {
+        z.wow[h] += (z.wow_to[h] - z.wow[h]) * 0.0006
+        z.flutter[h] += (z.flutter_to[h] - z.flutter[h]) * 0.08
+        sway[h] = (z.wow[h] * (0.0004 + 0.0035 * v[WEAR]) + z.flutter[h] * (0.00003 + 0.0003 * v[WEAR])) * reach
+    }
+    z.wob.aim(std.simd.f32x8.from_array(sway))
+    let tm = v[TIME_MOD] * v[TIME_MOD] * 0.9
+    z.tm1.aim(b.time.sub1 + tm * 0.6)
+    z.tm2.aim(b.time.sub2 + tm * 0.4)
+    z.tm3.aim(b.time.int)
+    z.fl1.aim(b.filter.sub1)
+    z.fl2.aim(b.filter.sub2)
+    z.fl3.aim(b.filter.int)
+    z.ab1.aim(b.absorb.sub1)
+    z.ab2.aim(b.absorb.sub2)
+    z.ab3.aim(b.absorb.int)
+    z.moves_time = !(z.tm1.idle() && z.tm2.idle() && z.tm3.idle())
+    z.moves_filter = !(z.fl1.idle() && z.fl2.idle() && z.fl3.idle())
+    if z.fresh { z.fresh = false; z.delay.now = wanted * r; z.delay.step = 0.0 }
+}
+
+/// Whether anything of the experiment can still be heard.
+fn Lab.alive(z: Lab) -> bool { z.loud > 0.0001 }
+
+/// One sample. `dry` is the sum of the oscillators, `s1` and `s2` the sub harmonics of those that play, and
+/// `hiss` a sample of white noise. It gives the two channels: the tones and the experiment, blended.
+@inline fn Lab.sample(mut z: Lab, mut line: [f32], dry: f32, s1: f32, s2: f32, hiss: f32) -> (f32, f32) {
+    let long = z.delay.next()
+    if z.moves_time {
+        // Quick jumps of the time become rough, not a click.
+        z.msm += (z.tm1.next() * s1 + z.tm2.next() * s2 + z.tm3.next() * z.mono - z.msm) * 0.3
+        long *= kit.pow2(std.f32.clamp(z.msm, -3.0, 3.0))
+    }
+    let w = kit.soften1(dry * 0.9 + z.fbk)
+    let level = w.abs()
+    z.ec += (level - z.ec) * (if level > z.ec { 0.02 } else { 0.0002 })
+    z.p1 += (w / std.f32.sqrt(z.ec + FLOOR) + hiss * z.noise.next() - z.p1) * z.cut
+    z.p2 += (z.p1 - z.p2) * z.cut
+    z.acc += z.clock
+    if z.acc >= 1.0 {
+        z.acc -= 1.0
+        z.at = (z.at + 1) & MASK
+        line[z.at] = z.p2
+    }
+    let place = std.simd.f32x8.clamp(kit.all8(long) * std.simd.f32x8.from_array(REACH) + z.wob.next(), 2.0, USABLE)
+    let spot = std.simd.f32x8.to_array(place)
+    let heads: [f32; 8] = [0.0; 8]
+    for h in 0..HEADS {
+        let back = spot[h] - z.acc
+        let whole = back.to_u64()
+        let part = back - whole.to_f32()
+        // Half of the time a bucket brigade hands on what it took last, not what lies between.
+        let held = part + ((if part < 0.5 { 0.0 } else { 1.0 }) - part) * z.grit
+        let newer = line[(z.at + SLOTS - whole) & MASK]
+        heads[h] = newer + (line[(z.at + SLOTS - whole - 1) & MASK] - newer) * held
+    }
+    let smooth = kit.all8(z.cut)
+    z.r1 = z.r1 + (std.simd.f32x8.from_array(heads) - z.r1) * smooth
+    z.r2 = z.r2 + (z.r1 - z.r2) * smooth
+    let mix = std.simd.f32x8.from_array(BACK)
+    let heard = z.r2 * kit.all8(std.f32.sqrt(z.ee + FLOOR))
+    z.ee += (std.f32.abs(std.simd.f32x8.reduce_add(heard * mix)) - z.ee) * 0.002
+    // The filter: two integrators that bend what is loud, with the corner moved at audio rate.
+    let g = z.g.next()
+    if z.moves_filter { g = std.f32.min(g * kit.pow2(std.f32.clamp(z.fl1.next() * s1 + z.fl2.next() * s2 + z.fl3.next() * z.mono, -5.0, 5.0)), 3.0) }
+    let k = z.damp.next()
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    let v3 = heard - z.ic2
+    let v1 = kit.all8(a1) * z.ic1 + kit.all8(a2) * v3
+    let v2 = z.ic2 + kit.all8(a2) * z.ic1 + kit.all8(a3) * v3
+    z.ic1 = kit.soften(kit.all8(2.0) * v1 - z.ic1)
+    z.ic2 = kit.soften(kit.all8(2.0) * v2 - z.ic2)
+    let shut = std.f32.clamp(z.absorb.next() + z.ab1.next() * s1 + z.ab2.next() * s2 + z.ab3.next() * z.mono, 0.0, 0.97)
+    let shown = v2 * kit.all8(1.0 - shut)
+    z.fbk = kit.soften1(std.simd.f32x8.reduce_add(shown * mix) * z.gain.next())
+    let (wl, wr) = (std.simd.f32x8.reduce_add(shown * z.left), std.simd.f32x8.reduce_add(shown * z.right))
+    z.mono = kit.soften1((wl + wr) * 1.2)
+    let top = std.f32.max(wl.abs(), wr.abs())
+    z.loud += (top - z.loud) * (if top > z.loud { 0.01 } else { 0.0003 })
+    let (blend, out) = (z.blend.next(), z.level.next())
+    ((dry * (1.0 - blend) + wl * blend) * out, (dry * (1.0 - blend) + wr * blend) * out)
+}

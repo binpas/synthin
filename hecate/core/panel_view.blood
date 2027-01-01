@@ -1,0 +1,650 @@
+/// How hecate looks: black matte metal, thin lines of white and gold that run between the controls, big round
+/// knobs with caps of brushed gold, and gold plates that glow where a finger would touch them.
+namespace hecate
+
+priv const BLACK: u32 = 0x0D0D10
+priv const WHITE: u32 = 0xEAE6DA
+priv const GOLD: u32 = 0xD8AC50
+priv const GOLD_HI: u32 = 0xFFE7A6
+priv const GOLD_LO: u32 = 0x6F4F16
+priv const MOON: u32 = 0xF4EBC8
+
+fn label(size: f32) -> kit.Type { kit.Type { size, ink: WHITE, a: 1.0, align: .Middle, bold: true, track: 0.06 } }
+fn gold_label(size: f32) -> kit.Type { kit.Type { size, ink: GOLD_HI, align: .Middle, bold: true, track: 0.06 } }
+/// The letters of the big words, cut in angles with a chisel: each one is strokes on a grid of 8 by 12, two
+/// digits for a point (10 to 12 are a, b and c), a space between strokes.
+fn rune_code(ch: u8) -> str {
+    match ch {
+        'A' => "0c408c 2868", 'B' => "000c 0060826606 66896c0c", 'C' => "82602003092c6c8a", 'D' => "000c 006084886c0c", 'E' => "80000c8c 0666", 'F' => "80000c 0666"
+        'G' => "82602003092c6c8a8747", 'H' => "000c 808c 0686", 'I' => "202c 0040 0c4c", 'L' => "000c8c", 'M' => "0c0047808c", 'N' => "0c008c80", 'O' => "206083896c2c090320"
+        'R' => "0c006082846606 468c", 'S' => "82602002042666888a6c2c0a", 'T' => "0080 404c", 'V' => "004c80", _ => ""
+    }
+}
+/// The width of a letter in units of a sixth of the height.
+fn rune_wide(ch: u8) -> f32 { if ch == 'I' { 2.0 } else { 4.0 } }
+fn rune_width(text: str, size: f32) -> f32 {
+    let bytes: [u8] = text
+    let w: f32 = 0.0
+    for ch in bytes { w += rune_wide(ch) + 1.6 }
+    (w - 1.6) * size / 6.0
+}
+fn rune_digit(d: u8) -> f32 { if d >= 'a' { (d - 'a').to_f32() + 10.0 } else { (d - '0').to_f32() } }
+/// Letters inlaid in the metal: a dark groove, gold in it, and a thin light on the upper edge. No two points are
+/// quite where the grid says, and every stroke runs a little past its end.
+fn runes(mut c: kit.Canvas, x: f32, y: f32, text: str, size: f32, align: kit.Align, ink: u32) {
+    let u = size / 6.0
+    let width = rune_width(text, size)
+    let at = match align { .Left => x, .Middle => x - width * 0.5, .Right => x - width }
+    let weight = std.f32.max(size * 0.11, 1.3)
+    let seed: u32 = 7
+    let bytes: [u8] = text
+    for ch in bytes {
+        let code: [u8] = rune_code(ch)
+        // The points of the strokes, and where each stroke ends.
+        let points: Vec<(f32, f32)> = []
+        let ends: Vec<u64> = []
+        let i: u64 = 0
+        while i < code.len() {
+            if code[i] == ' ' { ends.push(points.len()); i += 1; continue }
+            seed = kit.random(seed + code[i].to_u32() * 31 + code[i + 1].to_u32())
+            points.push((rune_digit(code[i]) + ((seed >> 24).to_f32() / 255.0 - 0.5) * 0.7, rune_digit(code[i + 1]) + (((seed >> 16) & 255).to_f32() / 255.0 - 0.5) * 0.7))
+            i += 2
+        }
+        ends.push(points.len())
+        for pass in 0..3u64 {
+            let from: u64 = 0
+            for end in ends {
+                for k in from..end - 1 {
+                    let (p, q) = (points[k], points[k + 1])
+                    let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+                    let len = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+                    // The ends of a stroke overshoot a little.
+                    let (s0, s1): (f32, f32) = (if k == from { 0.5 } else { 0.0 }, if k + 2 == end { 0.5 } else { 0.0 })
+                    let (x0, y0) = (at + (p.0 - dx / len * s0) * u * 0.5, y + (p.1 - dy / len * s0) * u * 0.5)
+                    let (x1, y1) = (at + (q.0 + dx / len * s1) * u * 0.5, y + (q.1 + dy / len * s1) * u * 0.5)
+                    if pass == 0 { c.line(x0, y0, x1, y1, weight + 1.8, 0x050302, 0.85) }
+                    else if pass == 1 { c.line(x0, y0, x1, y1, weight, kit.between(ink, GOLD_LO, 0.2), 1.0) }
+                    else { c.line(x0 - 0.35, y0 - 0.35, x1 - 0.35, y1 - 0.35, weight * 0.36, GOLD_HI, 0.75) }
+                }
+                from = end
+            }
+        }
+        at += (rune_wide(ch) + 1.6) * u
+    }
+}
+
+/// Brushed metal that was turned on a lathe, in gold: light comes back in two opposite fans.
+fn gold_disc(mut c: kit.Canvas, x: f32, y: f32, r: f32, hot: bool, lit: bool) {
+    c.disc(x, y, r + 0.9, 0x0A0703, 1.0)
+    let box = c.area(x - r, y - r, r * 2.0, r * 2.0)
+    for py in box.y..box.y + box.h {
+        for px in box.x..box.x + box.w {
+            let dx = (px.to_f32() + 0.5) / c.scale - x
+            let dy = (py.to_f32() + 0.5) / c.scale - y
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let inside = std.f32.clamp((r - far) * c.scale + 0.5, 0.0, 1.0)
+            if inside <= 0.0 { continue }
+            let q = if far > 0.01 { ((dx * 0.5 - dy * 0.866) * (dx * 0.5 - dy * 0.866) * 2.0 / (far * far) - 1.0) } else { 0.0 }
+            let ring = kit.grain(far * 2.6, 0.0, 7) - 0.5
+            let edge = std.f32.clamp((far / r - 0.84) * 6.0, 0.0, 1.0)
+            let tone = std.f32.clamp(0.50 + 0.36 * q * q * q + 0.13 * ring - 0.24 * edge * (dy / r) + (if hot { 0.14 } else { 0.0 }), 0.0, 1.0)
+            let i = py * c.w + px
+            c.px[i] = kit.between(c.px[i], kit.between(0x1A1206, GOLD_HI, tone * (if lit { 1.0 } else { 0.78 })), inside)
+        }
+    }
+}
+/// A rounded plate of brushed gold. Hairlines run along it; `lit` makes it shine.
+fn gold_plate(mut c: kit.Canvas, p: kit.Plate, lit: bool, hot: bool) {
+    let (top, foot): (u32, u32) = if lit { (0xFFEDB8, 0xD9A23A) } else { (0xB38932, 0x5E4214) }
+    c.plate(kit.Plate { x: p.x - 1.2, y: p.y - 1.2, w: p.w + 2.4, h: p.h + 2.4, r: p.r + 1.0 }, 0x040302, 0x1A1205, 1.0)
+    c.plate(p, if hot { kit.between(top, 0xFFFFFF, 0.2) } else { top }, foot, 1.0)
+    let seed = (p.x * 7.0 + p.y * 13.0).to_u32()
+    let n = (p.h * 0.7).to_u64()
+    for i in 0..n {
+        seed = kit.random(seed)
+        let y = p.y + 1.0 + (i.to_f32() + 0.5) / n.to_f32() * (p.h - 2.0)
+        let a = 0.03 + (seed >> 24).to_f32() / 255.0 * 0.07
+        c.rect(p.x + p.r * 0.5, y, p.w - p.r, 0.6, if (seed >> 8) & 1 == 0 { 0xFFFFFF } else { 0x000000 }, a)
+    }
+    c.rect(p.x + p.r, p.y + 0.6, p.w - p.r * 2.0, 0.9, 0xFFFFFF, if lit { 0.5 } else { 0.22 })
+}
+
+/// A knob: a black skirt with a grip, a ring of gold, a cap of brushed gold and a pointer. The numbers and the
+/// lines round it are printed in the base.
+fn draw_knob(mut c: kit.Canvas, x: f32, y: f32, r: f32, at: f32, hot: bool) {
+    let (s, o) = kit.aim(at)
+    c.shadow(kit.Plate { x: x - r, y: y - r + r * 0.12, w: r * 2.0, h: r * 2.0, r }, r * 0.22, 0.95)
+    c.plate(kit.Plate { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, r }, 0x3B3B40, 0x08080A, 1.0)
+    c.plate(kit.Plate { x: x - r + 1.5, y: y - r + 1.5, w: r * 2.0 - 3.0, h: r * 2.0 - 3.0, r: r - 1.5 }, 0x232327, 0x0E0E10, 1.0)
+    let grip = if r > 30.0 { 36u64 } else { 24 }
+    for i in 0..grip { let (a, b) = ((i.to_f32() / grip.to_f32()) * std.f32.TAU).sin_cos(); c.line(x + a * r * 0.66, y - b * r * 0.66, x + a * r * 0.92, y - b * r * 0.92, 1.0, 0x3C3C41, 0.85) }
+    c.arc(x, y, r - 0.7, 1.3, 0.0, 1.0, if hot { GOLD_HI } else { GOLD }, 0.95)
+    gold_disc(mut c, x, y, r * 0.6, hot, true)
+    // A groove with a pointer of light.
+    c.line(x + s * r * 0.2, y - o * r * 0.2, x + s * r * 0.96, y - o * r * 0.96, r * 0.16 + 1.2, 0x120C03, 1.0)
+    c.line(x + s * r * 0.26, y - o * r * 0.26, x + s * r * 0.94, y - o * r * 0.94, std.f32.max(r * 0.07, 1.0), GOLD_HI, 1.0)
+}
+
+/// What each round plate gives, drawn small in a square of `k` points around (x, y).
+fn glyph(mut c: kit.Canvas, kind: u64, x: f32, y: f32, k: f32, ink: u32, a: f32) {
+    let w = std.f32.max(k * 0.16, 1.0)
+    match kind {
+        // Two turns of a square wave, and one: the octaves below.
+        0 => { let p: [(f32, f32); 9] = [(-1.0, 0.5), (-1.0, -0.5), (-0.5, -0.5), (-0.5, 0.5), (0.0, 0.5), (0.0, -0.5), (0.5, -0.5), (0.5, 0.5), (1.0, 0.5)]; for i in 0..8u64 { c.line(x + p[i].0 * k, y + p[i].1 * k * 0.8, x + p[i + 1].0 * k, y + p[i + 1].1 * k * 0.8, w, ink, a) } }
+        1 => { let p: [(f32, f32); 5] = [(-1.0, 0.5), (-1.0, -0.5), (0.0, -0.5), (0.0, 0.5), (1.0, 0.5)]; for i in 0..4u64 { c.line(x + p[i].0 * k, y + p[i].1 * k * 0.8, x + p[i + 1].0 * k, y + p[i + 1].1 * k * 0.8, w, ink, a) } }
+        // A ring that turns back on itself.
+        2 => {
+            c.arc(x, y, k * 0.62, w, 0.08, 0.92, ink, a)
+            c.line(x - k * 0.2, y - k * 0.62, x + k * 0.1, y - k * 0.95, w, ink, a)
+            c.line(x - k * 0.2, y - k * 0.62, x + k * 0.1, y - k * 0.3, w, ink, a)
+        }
+        // Rise and fall.
+        3 => { c.line(x - k, y + k * 0.5, x - k * 0.2, y - k * 0.55, w, ink, a); c.line(x - k * 0.2, y - k * 0.55, x + k, y + k * 0.5, w, ink, a) }
+        // A walk that does not know where it goes.
+        _ => { let p: [(f32, f32); 6] = [(-1.0, 0.1), (-0.6, -0.5), (-0.2, 0.3), (0.2, -0.2), (0.55, 0.55), (1.0, -0.3)]; for i in 0..5u64 { c.line(x + p[i].0 * k, y + p[i].1 * k, x + p[i + 1].0 * k, y + p[i + 1].1 * k, w, ink, a) } }
+    }
+}
+
+/// The waxing and waning moon: `lit` is how much of it shines, from 0 to 1, on the right side.
+fn draw_moon(mut c: kit.Canvas, x: f32, y: f32, r: f32, lit: f32, glow: bool) {
+    let box = c.area(x - r - 1.0, y - r - 1.0, r * 2.0 + 2.0, r * 2.0 + 2.0)
+    for py in box.y..box.y + box.h {
+        for px in box.x..box.x + box.w {
+            let dx = ((px.to_f32() + 0.5) / c.scale - x) / r
+            let dy = ((py.to_f32() + 0.5) / c.scale - y) / r
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let inside = std.f32.clamp((1.0 - far) * r * c.scale + 0.5, 0.0, 1.0)
+            if inside <= 0.0 { continue }
+            // The edge of the shadow is a half ellipse; a little light from the earth keeps the dark side visible.
+            let wall = std.f32.sqrt(std.f32.max(1.0 - dy * dy, 0.0)) * (1.0 - 2.0 * lit)
+            let shine = std.f32.clamp((dx - wall) * r * c.scale * 0.5 + 0.5, 0.0, 1.0)
+            let bump = std.f32.clamp(1.0 - far * far * 0.5, 0.3, 1.0)
+            let dark = kit.between(0x08080D, 0x1E1E2A, bump)
+            let light = kit.between(0xC8BE98, MOON, bump)
+            let crater = kit.grain(dx * 5.0 + 3.0, dy * 5.0, 11) - 0.5
+            let i = py * c.w + px
+            c.px[i] = kit.between(c.px[i], kit.between(dark, kit.between(light, 0xFFFFFF, 0.5 * lit * lit) , shine * (0.9 + 0.2 * crater)), inside)
+        }
+    }
+    if glow && lit > 0.02 { c.glow(x, y, x, y, r * 1.15, 0xFFE9B0, 0.55 * lit) }
+}
+
+/// Three phases of the moon in a row, for Hecate with her three faces.
+fn triple_moon(mut c: kit.Canvas, x: f32, y: f32, r: f32) {
+    draw_moon(mut c, x - r * 3.0, y, r, 0.22, false)
+    draw_moon(mut c, x, y, r * 1.35, 1.0, false)
+    // The waning one is the waxing one turned over.
+    let (cx, cy) = (x + r * 3.0, y)
+    draw_moon(mut c, cx, cy, r, 0.22, false)
+    let box = c.area(cx - r - 1.0, cy - r - 1.0, r * 2.0 + 2.0, r * 2.0 + 2.0)
+    for py in box.y..box.y + box.h {
+        for i in 0..box.w / 2 {
+            let a = py * c.w + box.x + i
+            let b = py * c.w + box.x + box.w - 1 - i
+            let t = c.px[a]
+            c.px[a] = c.px[b]
+            c.px[b] = t
+        }
+    }
+}
+
+/// A line of the alchemical drawings: white, thin, with its corners cut.
+fn wire(mut c: kit.Canvas, points: [(f32, f32)], ink: u32, a: f32, width: f32) {
+    for i in 0..points.len() - 1 { c.line(points[i].0, points[i].1, points[i + 1].0, points[i + 1].1, width, ink, a) }
+}
+/// A small arrowhead at `to`, coming from `from`.
+fn arrow(mut c: kit.Canvas, from: (f32, f32), to: (f32, f32), ink: u32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let len = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+    let (ux, uy) = (dx / len, dy / len)
+    c.line(to.0, to.1, to.0 - ux * 7.0 - uy * 3.6, to.1 - uy * 7.0 + ux * 3.6, 1.3, ink, 1.0)
+    c.line(to.0, to.1, to.0 - ux * 7.0 + uy * 3.6, to.1 - uy * 7.0 - ux * 3.6, 1.3, ink, 1.0)
+}
+/// A line of white from one knob to another, stopping at their rims.
+fn link(mut c: kit.Canvas, a: (f32, f32, f32), b: (f32, f32, f32), ink: u32, alpha: f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    let (ux, uy) = (dx / len, dy / len)
+    c.line(a.0 + ux * (a.2 + 6.0), a.1 + uy * (a.2 + 6.0), b.0 - ux * (b.2 + 6.0), b.1 - uy * (b.2 + 6.0), 1.0, ink, alpha)
+}
+fn knob_at(id: u64) -> (f32, f32, f32) {
+    for k in KNOBS { if k.0 == id { return (k.1, k.2, k.3) } }
+    (0.0, 0.0, 0.0)
+}
+
+/// The frame of a module: a thin line with cut corners, and its name in runes.
+fn module(mut c: kit.Canvas, x: f32, y: f32, w: f32, h: f32, title: str, ink: u32) {
+    let cut: f32 = 9.0
+    let p: [(f32, f32); 9] = [(x + cut, y), (x + w - cut, y), (x + w, y + cut), (x + w, y + h - cut), (x + w - cut, y + h), (x + cut, y + h), (x, y + h - cut), (x, y + cut), (x + cut, y)]
+    wire(mut c, p, WHITE, 0.42, 1.0)
+    let half = rune_width(title, 13.0) * 0.5
+    c.rect(x + w * 0.5 - half - 9.0, y - 1.0, half * 2.0 + 18.0, 3.0, BLACK, 1.0)
+    runes(mut c, x + w * 0.5, y - 6.5, title, 13.0, .Middle, ink)
+}
+/// The ticks round a knob, with a notch on top for those that go both ways.
+fn scale(mut c: kit.Canvas, x: f32, y: f32, r: f32, both: bool) {
+    for i in 0..11u64 {
+        let (s, o) = kit.aim(i.to_f32() / 10.0)
+        let long = i % 5 == 0
+        c.line(x + s * (r + 3.0), y - o * (r + 3.0), x + s * (r + if long { 7.5 } else { 5.5 }), y - o * (r + if long { 7.5 } else { 5.5 }), if long { 1.2 } else { 0.8 }, WHITE, if long { 0.9 } else { 0.55 })
+    }
+    if both { c.disc(x, y - r - 10.5, 1.4, GOLD_HI, 1.0) }
+}
+/// The name under a knob.
+fn name(mut c: kit.Canvas, id: u64, text: str) {
+    let k = knob_at(id)
+    c.print(k.0, k.1 + k.2 + 16.0, text, label(8.4))
+}
+
+/// Black metal that was brushed along its length, with a soft light from above.
+fn paint_metal(mut c: kit.Canvas) {
+    for py in 0..c.h {
+        let v = (py.to_f32() + 0.5) / c.scale
+        for px in 0..c.w {
+            let u = (px.to_f32() + 0.5) / c.scale
+            let streak = kit.grain(u * 0.018, v * 1.6, 5) - 0.5
+            let fine = kit.grain(u * 0.6, v * 0.8, 9) - 0.5
+            let lum = std.f32.clamp(15.0 + 8.0 * streak + 4.0 * fine, 0.0, 40.0).to_u32()
+            c.px[py * c.w + px] = (lum << 16) | (lum << 8) | (lum + 3)
+        }
+    }
+    c.sheen(520.0, 40.0, 720.0, 200.0, 0x2C2C34, 0.55)
+    c.sheen(1250.0, 380.0, 500.0, 120.0, 0x1E1E24, 0.5)
+}
+
+priv const MODULES: [(f32, f32, f32, f32, str); 5] = [
+    (316.0, 128.0, 240.0, 306.0, "ACTIVATE"), (572.0, 128.0, 312.0, 306.0, "TONIC"), (900.0, 128.0, 300.0, 306.0, "TIME"), (1216.0, 128.0, 356.0, 306.0, "FILTER"), (28.0, 266.0, 272.0, 316.0, "AGITATION")
+]
+/// The lines that join the knobs: signals that go on by themselves.
+priv const JOINS: [(u64, u64); 12] = [
+    (ACT_CONST, ACT_KEYS), (ACT_INT, ACT_KEYS), (ACT_AGIT, ACT_KEYS), (KEY_RELEASE, ACT_KEYS), (TONIC, FINE), (TONIC, TONIC_INT), (TIME, TIME_FINE), (TIME, TIME_MOD), (TIME, DECAY), (FILTER, FILTER_AGIT), (AGIT_SPEED, AGIT_ANGLE), (BLEND, LEVEL)
+]
+
+/// Three roads that meet, for the goddess at the crossing, with a moon at the end of each.
+fn crossroads(mut c: kit.Canvas, x: f32, y: f32, reach: f32) {
+    for i in 0..3u64 {
+        let (s, o) = (i.to_f32() * std.f32.TAU / 3.0).sin_cos()
+        let (ex, ey) = (x + s * reach, y - o * reach)
+        c.line(x + s * 6.0, y - o * 6.0, ex, ey, 1.0, WHITE, 0.55)
+        c.line(x + s * 6.0 - o * 3.0, y - o * 6.0 - s * 3.0, ex - o * 3.0, ey - s * 3.0, 0.7, WHITE, 0.25)
+        c.line(x + s * 6.0 + o * 3.0, y - o * 6.0 + s * 3.0, ex + o * 3.0, ey + s * 3.0, 0.7, WHITE, 0.25)
+        draw_moon(mut c, ex + s * 9.0, ey - o * 9.0, 5.0, [0.25f32, 1.0, 0.25][i], false)
+    }
+    c.arc(x, y, 6.0, 1.0, 0.0, 1.0, GOLD, 0.9)
+    c.disc(x, y, 2.0, GOLD_HI, 1.0)
+}
+/// The name over a square plate, in gold when the plate is in use. The one at the edge of its module leans inward.
+fn gate_name(mut c: kit.Canvas, g: (u64, f32, f32), text: str, lit: bool) {
+    let t = if lit { kit.Type { ink: GOLD_HI, ..label(7.8) } } else { label(7.8) }
+    if g.0 == GATE_ACT { c.print(g.1 + PLATE, g.2 - 7.0, text, kit.Type { align: .Right, ..t }) } else { c.print(g.1 + PLATE * 0.5, g.2 - 7.0, text, t) }
+}
+fn small_button(mut c: kit.Canvas, s: kit.Spot, word: str) {
+    c.shadow(kit.Plate { x: s.x, y: s.y + 2.0, w: s.w, h: s.h, r: 3.0 }, 4.0, 0.8)
+    c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 3.0 }, 0x2A2A2E, 0x0A0A0C, 1.0)
+    c.outline(kit.Plate { x: s.x + 0.5, y: s.y + 0.5, w: s.w - 1.0, h: s.h - 1.0, r: 3.0 }, 1.0, GOLD, 0.8)
+    c.print(s.x + s.w * 0.5, s.y + s.h + 12.0, word, label(7.6))
+}
+
+/// All that never moves. It is drawn once for each size of the window.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    paint_metal(mut c)
+    // The case of the keyboard, black, with a rail of gold and the phases of the moon on it.
+    c.fade(0.0, 570.0, 1600.0, 16.0, 0x000000, 0.0, 0.55)
+    c.plate(kit.Plate { x: 0.0, y: 586.0, w: 1600.0, h: 204.0, r: 0.0 }, 0x0B0B0D, 0x030304, 1.0)
+    c.fade(0.0, 586.0, 1600.0, 18.0, 0x000000, 0.75, 0.0)
+    c.rect(0.0, 586.0, 1600.0, 1.4, GOLD, 0.9)
+    c.rect(0.0, 589.0, 1600.0, 0.6, GOLD_LO, 0.9)
+    for i in 0..13u64 { draw_moon(mut c, 560.0 + i.to_f32() * 40.0, 602.0, 5.5, (1.0 - (i.to_f32() * std.f32.TAU / 12.0).cos()) * 0.5, false) }
+    for x in [0.0f32, 1582.0] { c.plate(kit.Plate { x, y: 0.0, w: 18.0, h: 790.0, r: 0.0 }, 0x040405, 0x010101, 1.0); c.rect(if x == 0.0 { 17.0 } else { 1582.0 }, 0.0, 1.0, 790.0, GOLD_LO, 0.9) }
+
+    // The block of the left hand, and the keys.
+    c.plate(kit.Plate { x: 28.0, y: 598.0, w: 170.0, h: 184.0, r: 4.0 }, 0x1A1A1D, 0x0A0A0C, 1.0)
+    c.outline(kit.Plate { x: 28.5, y: 598.5, w: 169.0, h: 183.0, r: 4.0 }, 1.0, GOLD, 0.6)
+    let r = PLACES.ribbon
+    c.plate(kit.Plate { x: r.x, y: r.y, w: r.w, h: r.h, r: 4.0 }, 0x030303, 0x121214, 1.0)
+    c.print(r.x + r.w * 0.5, r.y - 6.0, "BEND", label(7.6))
+    if PLACES.wheel is .Some(w) { c.plate(kit.Plate { x: w.x + 3.0, y: w.y, w: w.w - 6.0, h: w.h, r: 3.0 }, 0x030303, 0x121214, 1.0); c.print(w.x + w.w * 0.5, w.y - 6.0, "MOD", label(7.6)) }
+    PLACES.keys.draw(mut c)
+
+    // The name has a band of its own over the modules, between two lines of gold.
+    let mid: f32 = 944.0
+    runes(mut c, mid, 20.0, "HECATE", 46.0, .Middle, GOLD)
+    c.print(mid, 90.0, "TIME  AND  FILTER  EXPERIMENT", gold_label(8.4))
+    for s in [-1.0f32, 1.0] { triple_moon(mut c, mid + s * 230.0, 44.0, 6.0) }
+    for x in [316.0f32, mid + 14.0] {
+        c.rect(x, 104.0, mid - 14.0 - 316.0, 1.0, GOLD, 0.8)
+        c.rect(x, 107.0, mid - 14.0 - 316.0, 0.6, GOLD_LO, 0.9)
+    }
+    c.shape([(mid, 99.0), (mid + 7.0, 105.5), (mid, 112.0), (mid - 7.0, 105.5)], GOLD_HI, GOLD, 1.0)
+    for m in MODULES { module(mut c, m.0, m.1, m.2, m.3, m.4, GOLD_HI) }
+    module(mut c, 316.0, 458.0, 384.0, 124.0, "BRIDGES", GOLD_HI)
+
+    // Lines between the knobs of a module.
+    for j in JOINS { link(mut c, knob_at(j.0), knob_at(j.1), WHITE, 0.5) }
+    // Where one module hands its sound on: tones into time, time into the filter, and on to the blend.
+    let hand: [[(f32, f32); 4]; 3] = [
+        [(836.0, 246.0), (876.0, 246.0), (894.0, 282.0), (948.0, 282.0)]
+        [(1046.0, 282.0), (1240.0, 282.0), (1250.0, 282.0), (1268.0, 282.0)]
+        [(1366.0, 282.0), (1400.0, 282.0), (1418.0, 222.0), (1426.0, 222.0)]
+    ]
+    for h in hand { wire(mut c, h, GOLD, 0.9, 1.2); arrow(mut c, h[2], h[3], GOLD_HI) }
+    
+    // The knobs: ticks, and their names.
+    for k in KNOBS {
+        if k.0 != VOLUME { scale(mut c, k.1, k.2, k.3, b.spec(k.0).unit == .Signed) }
+        name(mut c, k.0, k.4)
+    }
+    // The round plates' sockets and names, and the square ones'.
+    for i in 0..5u64 {
+        let r = ROUNDS[i]
+        c.disc(r.0, r.1, r.2 + 3.0, 0x050506, 1.0)
+        c.arc(r.0, r.1, r.2 + 3.0, 1.0, 0.0, 1.0, WHITE, 0.5)
+        // The lines of the sub harmonics leave downward, so their names stand above.
+        c.print(r.0, if i < 3 { r.1 - r.2 - 11.0 } else { r.1 + r.2 + 15.0 }, r.3, label(7.8))
+    }
+    for g in GATES { c.plate(kit.Plate { x: g.1 - 3.0, y: g.2 - 3.0, w: PLATE + 6.0, h: PLATE + 6.0, r: 6.0 }, 0x040405, 0x0B0B0D, 1.0); c.outline(kit.Plate { x: g.1 - 3.0, y: g.2 - 3.0, w: PLATE + 6.0, h: PLATE + 6.0, r: 6.0 }, 1.0, WHITE, 0.4) }
+    for g in GATES { gate_name(mut c, g, b.spec(g.0).name, false) }
+    crossroads(mut c, 592.0, 526.0, 46.0)
+    crossroads(mut c, 163.0, 52.0, 28.0)
+    let g = PLACES.glass
+    c.plate(kit.Plate { x: g.x - 6.0, y: g.y - 6.0, w: g.w + 12.0, h: g.h + 12.0, r: 5.0 }, 0x2A2A2E, 0x0A0A0C, 1.0)
+    c.outline(kit.Plate { x: g.x - 5.0, y: g.y - 5.0, w: g.w + 10.0, h: g.h + 10.0, r: 4.0 }, 1.2, GOLD, 0.9)
+    c.plate(kit.Plate { x: g.x, y: g.y, w: g.w, h: g.h, r: 2.5 }, 0x0A0703, 0x100B05, 1.0)
+    for (s, word) in [(prev_button(), "PREV"), (next_button(), "NEXT"), (PLACES.memory, "MEMORY"), (PLACES.store, "WRITE"), (PLACES.off, "ALL OFF"), (PLACES.push, "PUSH 2")] { small_button(mut c, s, word) }
+    c.print(HOLD_AT.x + HOLD_AT.w * 0.5, HOLD_AT.y + HOLD_AT.h + 12.0, "HOLD", label(7.6))
+    for (s, flip) in [(prev_button(), true), (next_button(), false)] {
+        let (cx, cy) = (s.x + s.w * 0.5, s.y + s.h * 0.5)
+        let d: f32 = if flip { -1.0 } else { 1.0 }
+        c.shape([(cx + d * 5.0, cy), (cx - d * 3.0, cy - 5.5), (cx - d * 3.0, cy + 5.5)], GOLD_HI, GOLD, 1.0)
+    }
+    let end = kit.draw_annex(mut c, b, controls, groups(), SMALL)
+    c.outline(kit.Plate { x: SMALL.x + 0.5, y: SMALL.y + 0.5, w: end - SMALL.x - 1.0, h: 97.0, r: 4.0 }, 1.0, GOLD, 0.55)
+    draw_texts(mut c)
+
+}
+
+/// The printed words that belong to no single knob.
+fn draw_texts(mut c: kit.Canvas) {
+    c.print(MODE_AT.0 + 21.0, MODE_AT.1 + 7.0, "CYCLE", kit.Type { align: .Left, ..label(7.4) })
+    c.print(MODE_AT.0 + 21.0, MODE_AT.1 + 31.0, "KEYS", kit.Type { align: .Left, ..label(7.4) })
+    c.print(508.0, 574.0, "THE ROUND PLATES GIVE.  THE SQUARE PLATES TAKE.", gold_label(7.8))
+    c.print(1494.0, 424.0, "THE EXPERIMENT", label(7.8))
+}
+
+/// From a round plate to a square one, in straight runs with cut corners that keep to the empty lanes: the road
+/// between the rows, the columns at the plates, and for the agitation the gap beside its column.
+fn route(source: u64, to: (f32, f32)) -> Vec<(f32, f32)> {
+    let r = ROUNDS[source]
+    let from = (r.0, r.1)
+    if (from.0 - to.0).abs() < 1.0 { return [from, to] }
+    let road: f32 = 446.0
+    let way: Vec<(f32, f32)> = if source == 3 { [from, (308.0, from.1), (308.0, road), (to.0, road), to] } else { [from, (from.0, road), (to.0, road), to] }
+    let out: Vec<(f32, f32)> = [from]
+    for i in 1..way.len() - 1 {
+        let (a, p, q) = (way[i - 1], way[i], way[i + 1])
+        let (ax, ay) = (p.0 - a.0, p.1 - a.1)
+        let (bx, by) = (q.0 - p.0, q.1 - p.1)
+        let (la, lb) = (std.f32.max(std.f32.sqrt(ax * ax + ay * ay), 0.001), std.f32.max(std.f32.sqrt(bx * bx + by * by), 0.001))
+        let cut = std.f32.min(7.0, std.f32.min(la, lb) * 0.5)
+        out.push((p.0 - ax / la * cut, p.1 - ay / la * cut))
+        out.push((p.0 + bx / lb * cut, p.1 + by / lb * cut))
+    }
+    out.push(to)
+    out
+}
+/// What is drawn under the controls and changes with them: the round plates, the lines that patched gateways
+/// draw to them, and the shape of the agitation.
+fn draw_extras(mut c: kit.Canvas, b: kit.Board, seen: [f32]) {
+    let used: [bool; 5] = [false; 5]
+    for g in GATES {
+        let from = std.f32.round(seen[g.0] * 5.0).to_u64()
+        if from == 0 { continue }
+        used[from - 1] = true
+        let (to_x, to_y) = (g.1 + PLATE * 0.5, g.2 + PLATE * 0.5)
+        let way = route(from - 1, (to_x, to_y))
+        wire(mut c, way, 0xFFD070, 0.22, 4.0)
+        wire(mut c, way, GOLD_HI, 0.95, 1.1)
+        c.disc(to_x, to_y, 2.2, GOLD_HI, 1.0)
+    }
+    for i in 0..5u64 {
+        let r = ROUNDS[i]
+        if used[i] { c.glow(r.0, r.1, r.0, r.1, r.2 * 2.2, 0xFFD070, 0.7) }
+        gold_disc(mut c, r.0, r.1, r.2, used[i], used[i])
+        c.arc(r.0, r.1, r.2 - 1.2, 0.9, 0.0, 1.0, 0x120C03, 0.6)
+        glyph(mut c, i, r.0, r.1, r.2 * 0.42, 0x1C1204, 0.95)
+        if used[i] { c.print(r.0, if i < 3 { r.1 - r.2 - 11.0 } else { r.1 + r.2 + 15.0 }, r.3, kit.Type { ink: GOLD_HI, ..label(7.8) }) }
+    }
+    draw_function(mut c, b, seen)
+}
+/// Two turns of the rise and fall that the agitation makes, in the frame on the left.
+fn draw_function(mut c: kit.Canvas, b: kit.Board, seen: [f32]) {
+    let (x, y, w, h) = (44.0f32, 306.0f32, 150.0f32, 56.0f32)
+    c.plate(kit.Plate { x: x - 4.0, y: y - 6.0, w: w + 8.0, h: h + 12.0, r: 3.0 }, 0x050506, 0x0A0A0C, 1.0)
+    c.rect(x, y + h, w, 0.8, WHITE, 0.35)
+    let lean = std.f32.clamp(seen[AGIT_ANGLE], 0.02, 0.98)
+    let keys = seen[AGIT_MODE] > 0.5
+    let pts: Vec<(f32, f32)> = []
+    if keys {
+        // It rises, stays while the finger is down, and falls.
+        pts.push((x, y + h))
+        pts.push((x + w * 0.5 * lean * 0.8, y))
+        pts.push((x + w * 0.62, y))
+        pts.push((x + w * 0.62 + w * 0.36 * (1.0 - lean), y + h))
+        pts.push((x + w, y + h))
+    } else {
+        let half = w * 0.5
+        pts.push((x, y + h))
+        for k in 0..2u64 {
+            let x0 = x + half * k.to_f32()
+            pts.push((x0 + half * lean, y))
+            pts.push((x0 + half, y + h))
+        }
+    }
+    let a = std.f32.clamp(b.param(AGIT_SPEED), 0.0, 1.0)
+    for i in 0..pts.len() - 1 { c.line(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1, 1.4, GOLD_HI, 0.5 + 0.5 * (1.0 - a * 0.4)) }
+}
+
+/// A switch with two places that leans to the one it is on.
+fn draw_toggle(mut c: kit.Canvas, k: kit.Control, at: f32, hot: bool) {
+    let x = k.x + k.w * 0.5
+    let (top, foot) = (k.y + k.slot + k.long * 0.5, k.y + k.slot + k.long * 1.5)
+    c.plate(kit.Plate { x: x - 5.0, y: top - 8.0, w: 10.0, h: foot - top + 16.0, r: 4.0 }, 0x020202, 0x0D0D0F, 1.0)
+    c.outline(kit.Plate { x: x - 5.0, y: top - 8.0, w: 10.0, h: foot - top + 16.0, r: 4.0 }, 0.8, WHITE, 0.35)
+    let y = top + (foot - top) * std.f32.round(at)
+    gold_plate(mut c, kit.Plate { x: x - 8.0, y: y - 7.0, w: 16.0, h: 14.0, r: 3.0 }, at < 0.5, hot)
+    c.disc(x + 15.0, top, 2.0, if at < 0.5 { GOLD_HI } else { 0x3A2A0C }, 1.0)
+    c.disc(x + 15.0, foot, 2.0, if at > 0.5 { GOLD_HI } else { 0x3A2A0C }, 1.0)
+    if at < 0.5 { c.glow(x + 15.0, top, x + 15.0, top, 8.0, 0xFFD070, 0.7) } else { c.glow(x + 15.0, foot, x + 15.0, foot, 8.0, 0xFFD070, 0.7) }
+}
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    match k.look {
+        .Knob => {
+            for n in KNOBS { if n.0 == k.id { draw_knob(mut c, n.1, n.2, n.3, at, hot); return } }
+            kit.draw_small(mut c, b, k, at, hot, SMALL)
+        }
+        .Pin => {
+            let n = std.f32.round(at * 5.0).to_u64()
+            let (x, y) = (k.x + k.w * 0.5, k.y + k.h * 0.5)
+            if n > 0 { c.glow(k.x + 7.0, y, k.x + k.w - 7.0, y, k.w * 0.85, 0xFFD070, 0.55) }
+            gold_plate(mut c, kit.Plate { x: k.x, y: k.y, w: k.w, h: k.h, r: 4.0 }, n > 0, hot)
+            if n > 0 { gate_name(mut c, (k.id, k.x, k.y), b.spec(k.id).name, true) }
+            if n > 0 { glyph(mut c, n - 1, x, y + 1.0, 8.0, 0x1C1204, 0.95) } else { c.disc(x, y, 1.8, 0x2A1E08, 0.9) }
+        }
+        .Choice => if k.id == AGIT_MODE { draw_toggle(mut c, k, at, hot) } else { kit.draw_small(mut c, b, k, at, hot, SMALL) }
+        .Row => {
+            let on = at > 0.5
+            let s = kit.Spot { x: k.x, y: k.y + 4.0, w: k.w, h: k.h - 8.0 }
+            c.shadow(kit.Plate { x: s.x, y: s.y + 2.0, w: s.w, h: s.h, r: 3.0 }, 4.0, 0.8)
+            c.plate(kit.Plate { x: s.x, y: s.y, w: s.w, h: s.h, r: 3.0 }, if on { 0x6A4C12 } else { 0x2A2A2E }, if on { 0xC8962E } else { 0x0A0A0C }, 1.0)
+            c.outline(kit.Plate { x: s.x + 0.5, y: s.y + 0.5, w: s.w - 1.0, h: s.h - 1.0, r: 3.0 }, 1.0, if hot { GOLD_HI } else { GOLD }, 0.85)
+            if on { c.glow(s.x + 6.0, s.y + s.h * 0.5, s.x + s.w - 6.0, s.y + s.h * 0.5, 16.0, 0xFFD070, 0.6) }
+        }
+        _ => {}
+    }
+}
+
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32) {
+    let word = b.word(.Sub)
+    let agit = (word & 255).to_f32() / 255.0
+    let glow = ((word >> 8) & 255).to_f32() / 255.0
+    // The lamp of the Push 2, in its button.
+    let p = PLACES.push
+    let lit = kit.push_lamp(b, time)
+    c.disc(p.x + p.w * 0.5, p.y + p.h * 0.5, 3.2, if lit { GOLD_HI } else { 0x2A1E08 }, 1.0)
+    if lit { c.glow(p.x + p.w * 0.5, p.y + p.h * 0.5, p.x + p.w * 0.5, p.y + p.h * 0.5, 11.0, 0xFFD070, 0.9) }
+    // The moon takes light from the agitation.
+    let (mx, my) = (236.0f32, 328.0f32)
+    c.disc(mx, my, 37.0, 0x030304, 1.0)
+    c.arc(mx, my, 36.0, 1.2, 0.0, 1.0, GOLD, 0.85)
+    c.arc(mx, my, 31.0, 0.8, 0.0, 1.0, MOON, 0.16)
+    draw_moon(mut c, mx, my, 31.0, agit, true)
+    keyhole(mut c, 1494.0, 366.0, glow)
+    draw_wheel(mut c, PLACES.ribbon, 0.5 + b.level(.Bend) * 0.5, false)
+    if PLACES.wheel is .Some(w) { draw_wheel(mut c, w, b.level(.Wheel), true) }
+}
+/// The key of Hecate: a hole that shines when the experiment sounds.
+fn keyhole(mut c: kit.Canvas, x: f32, y: f32, glow: f32) {
+    c.plate(kit.Plate { x: x - 52.0, y: y - 34.0, w: 104.0, h: 68.0, r: 5.0 }, 0x1A1A1D, 0x050506, 1.0)
+    c.outline(kit.Plate { x: x - 51.5, y: y - 33.5, w: 103.0, h: 67.0, r: 5.0 }, 1.0, GOLD, 0.6)
+    let ink = kit.between(0x2A1606, 0xFFB450, std.f32.sqrt(glow))
+    c.disc(x, y - 7.0, 13.0, ink, 1.0)
+    c.shape([(x - 5.0, y - 2.0), (x + 5.0, y - 2.0), (x + 9.0, y + 24.0), (x - 9.0, y + 24.0)], ink, kit.between(ink, 0x000000, 0.2), 1.0)
+    c.disc(x - 3.5, y - 10.0, 3.5, 0xFFFFFF, 0.25 * glow)
+    if glow > 0.02 { c.glow(x, y - 7.0, x, y + 16.0, 20.0, 0xFF9A30, glow) }
+}
+/// A wheel that stands out of its slot, in black with a gold rim.
+fn draw_wheel(mut c: kit.Canvas, s: kit.Spot, at: f32, upright: bool) {
+    if upright {
+        let y = s.y + s.h - 12.0 - at * (s.h - 24.0)
+        c.shadow(kit.Plate { x: s.x, y: y - 8.0 + 3.0, w: s.w, h: 16.0, r: 3.0 }, 5.0, 0.9)
+        c.plate(kit.Plate { x: s.x, y: y - 9.0, w: s.w, h: 18.0, r: 3.0 }, 0x48484E, 0x111113, 1.0)
+        for i in 0..5u64 { c.rect(s.x + 2.0, y - 6.0 + i.to_f32() * 3.0, s.w - 4.0, 1.0, 0x000000, 0.6) }
+        c.rect(s.x + 1.0, y - 9.0, s.w - 2.0, 1.2, GOLD_HI, 0.9)
+    } else {
+        let x = s.x + s.w * at
+        c.shadow(kit.Plate { x: x - 16.0, y: s.y + 6.0, w: 32.0, h: s.h - 4.0, r: 4.0 }, 6.0, 0.9)
+        c.plate(kit.Plate { x: x - 16.0, y: s.y + 1.0, w: 32.0, h: s.h - 2.0, r: 4.0 }, 0x48484E, 0x111113, 1.0)
+        for i in 0..6u64 { c.rect(x - 11.0 + i.to_f32() * 4.4, s.y + 4.0, 1.0, s.h - 8.0, 0x000000, 0.6) }
+        c.rect(x - 15.0, s.y + 1.0, 30.0, 1.2, GOLD_HI, 0.9)
+    }
+}
+
+/// The picture on the tube that belongs to a control.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let t = kit.trace(1.0)
+    match id {
+        TONIC | FINE | TONIC_INT | TONES | TONES_AGIT | TUNE => graph_tones(mut s.beam, t, b)
+        ACT_KEYS | ACT_CONST | KEY_ATTACK | KEY_RELEASE | ACT_INT | ACT_AGIT | VELOCITY => kit.graph_env(mut s.beam, t, [b.param(KEY_ATTACK), 0.2, 1.0, b.param(KEY_RELEASE)], false)
+        TIME | TIME_FINE | TIME_MOD | TIME_AGIT | DECAY | ABSORB | BLEND | WIDTH | WEAR => graph_heads(mut s.beam, t, b)
+        FILTER | FILTER_AGIT => graph_filter(mut s.beam, t, b)
+        AGIT_SPEED | AGIT_ANGLE | AGIT_MODE => graph_agitation(mut s.beam, t, b)
+        GATE_ACT | GATE_TONIC | GATE_TONES | GATE_TIME | GATE_FILTER | GATE_ABSORB | BRIDGE => graph_touch(mut s.beam, t, b, id)
+        _ => { return false }
+    }
+    true
+}
+/// A triangle that reaches past the top and bottom comes back.
+fn folded(x: f32) -> f32 {
+    let up = if x > 1.0 { 2.0 - x } else { x }
+    if up < -1.0 { -2.0 - up } else { up }
+}
+/// The waves of the tones, as they are mixed at the place of the knob: two turns of the main one.
+fn graph_tones(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let m = shape(b.param(TONES))
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0 * 1.999
+        let ph = u.fract()
+        let (p1, p2) = ((u * 0.5).fract(), (u * 0.25).fract())
+        let tri = if ph < m.skew { ph * m.rise - 1.0 } else { 1.0 - (ph - m.skew) * m.fall }
+        let sum = m.fold * folded(tri * m.gain) + m.saw * (ph * 2.0 - 1.0) + m.pulse * (if ph < m.width { 1.0 } else { -1.0 }) + m.sub1 * (if p1 < 0.5 { 1.0 } else { -1.0 }) + m.sub2 * (if p2 < 0.5 { 1.0 } else { -1.0 }) + m.ramp * (p1 * 2.0 - 1.0)
+        let y = kit.soften1(sum * m.fat) * m.norm * 1.9
+        t.to(mut c, g.x + g.w * i.to_f32() / 159.0, g.y + g.h * (0.5 - 0.44 * std.f32.clamp(y, -1.0, 1.0)))
+    }
+}
+/// The echoes of the heads for one burst: the first round, and what comes back of it.
+fn graph_heads(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let wet = b.param(BLEND)
+    let keep = returns(b.param(DECAY)) * (1.0 - b.param(ABSORB) * 0.9)
+    let unit = g.w * 0.46
+    // The burst itself, and then each head's echo in its turn.
+    let base = g.y + g.h
+    t.to(mut c, g.x, base)
+    t.to(mut c, g.x, g.y + g.h * (1.0 - (1.0 - wet)))
+    t.to(mut c, g.x + 1.5, base)
+    let round: f32 = 0.0
+    let amount = 1.0
+    for turn in 0..3u64 {
+        for h in 0..6u64 {
+            let x = g.x + unit * (round + REACH[h])
+            if x > g.x + g.w { continue }
+            let tall = std.f32.clamp(amount * (0.35 + 0.65 * BACK[h] * 1.0), 0.0, 1.0) * wet * (1.0 - b.param(ABSORB) * 0.8)
+            t.to(mut c, x - 1.0, base)
+            t.to(mut c, x, base - g.h * std.f32.min(tall * 1.4 + 0.04, 1.0))
+            t.to(mut c, x + 1.0, base)
+        }
+        round += 1.0
+        amount *= keep
+    }
+    t.to(mut c, g.x + g.w, base)
+}
+/// How a filter of two poles with a peak treats the pitches, for the place of its knob.
+fn graph_filter(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let pos = b.param(FILTER)
+    let (fc, k) = (corner(pos), damping(pos))
+    for i in 0..107u64 {
+        let w = 20.0 * kit.pow2(i.to_f32() / 106.0 * 9.97) / fc
+        let (r2, i2) = (1.0 - w * w, k * w)
+        let db = -10.0 * std.f32.log10(r2 * r2 + i2 * i2)
+        t.to(mut c, g.x + g.w * i.to_f32() / 106.0, g.y + g.h * (1.0 - std.f32.clamp((db + 42.0) / 66.0, 0.0, 1.0)))
+    }
+}
+/// Two turns of the function of agitation, or its one rise and fall with the keys.
+fn graph_agitation(mut c: kit.Canvas, line: kit.Trail, b: kit.Board) {
+    let t = line
+    let g = kit.PLOT
+    let lean = std.f32.clamp(b.param(AGIT_ANGLE), 0.02, 0.98)
+    let base = g.y + g.h
+    if b.param(AGIT_MODE) > 0.5 {
+        t.to(mut c, g.x, base)
+        t.to(mut c, g.x + g.w * 0.4 * lean, g.y)
+        t.to(mut c, g.x + g.w * 0.6, g.y)
+        t.to(mut c, g.x + g.w * (0.6 + 0.4 * (1.0 - lean)), base)
+        t.to(mut c, g.x + g.w, base)
+        return
+    }
+    t.to(mut c, g.x, base)
+    for k in 0..2u64 {
+        let x0 = g.x + g.w * 0.5 * k.to_f32()
+        t.to(mut c, x0 + g.w * 0.5 * lean, g.y)
+        t.to(mut c, x0 + g.w * 0.5, base)
+    }
+}
+/// What a finger takes from a round plate: the shape of the signal, as tall as the fingers press.
+fn graph_touch(mut c: kit.Canvas, line: kit.Trail, b: kit.Board, id: u64) {
+    let t = line
+    let g = kit.PLOT
+    let from = if id == BRIDGE { 1u64 } else { b.plain(id).to_u64() }
+    let mid = g.y + g.h * 0.5
+    let tall = g.h * 0.44 * (0.15 + 0.85 * b.param(BRIDGE))
+    let walk: f32 = 0.0
+    for i in 0..160u64 {
+        let u = i.to_f32() / 159.0
+        let y = match from {
+            0 => 0.0
+            1 => if (u * 4.0).fract() < 0.5 { 1.0 } else { -1.0 }
+            2 => if (u * 2.0).fract() < 0.5 { 1.0 } else { -1.0 }
+            // The echo going back into the oscillator: a tone that is never quite the same.
+            3 => 0.6 * (u * 90.0).sin() + 0.4 * (u * 53.0 + (u * 7.0).sin() * 2.0).sin()
+            4 => 1.0 - ((u * 2.0).fract() * 2.0 - 1.0).abs() * 2.0
+            _ => { walk = walk * 0.92 + (kit.grain(u * 9.0, 1.0, 21) - 0.5) * 0.7; std.f32.clamp(walk * 1.6, -1.0, 1.0) }
+        }
+        t.to(mut c, g.x + g.w * u, mid - tall * y)
+    }
+}

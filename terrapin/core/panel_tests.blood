@@ -1,0 +1,174 @@
+namespace terrapin
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+fn apart_from(a: kit.Control, x: f32, y: f32, w: f32, h: f32) -> bool { a.x + a.w <= x || x + w <= a.x || a.y + a.h <= y || y + h <= a.y }
+
+test "every control has a place of its own, inside the panel, and nothing lies over anything else" {
+    let b = board()
+    let p = panel(b)
+    // The pad holds two controls in one place.
+    assert p.controls.len() == CONTROL_COUNT - 1
+    let wrong = ""
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id || (k.look == .Pad && k.id + 1 == id) { times += 1 } }; if times != 1 { wrong = "$wrong $id" } }
+    assert wrong == ""
+    let spots = [PLACES.glass, PLACES.store, PLACES.memory, PLACES.push, PLACES.off, PLACES.ribbon, PLACES.wheel ?? PLACES.ribbon, group_button(0), group_button(1), group_button(2), group_button(3), PLACES.lamps[1], PLACES.lamps[2]]
+    let crossing = ""
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 20.0 && a.x + a.w <= SIZE.0 - 20.0 && a.y >= 0.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert apart_from(a, o.x, o.y, o.w, o.h) }
+        for n in 0..spots.len() { if !apart_from(a, spots[n].x, spots[n].y, spots[n].w, spots[n].h) { crossing = "$crossing ${a.id}/$n" } }
+        assert apart_from(a, PLACES.keys.x - 2.0, PLACES.keys.y - 7.0, PLACES.keys.w + 4.0, PLACES.keys.foot - PLACES.keys.y + 8.0)
+    }
+    assert crossing == ""
+    for i in 0..spots.len() - 2 { for j in 0..i { let (a, c) = (spots[i], spots[j]); assert a.x + a.w <= c.x || c.x + c.w <= a.x || a.y + a.h <= c.y || c.y + c.h <= a.y } }
+    for s in spots { assert s.x >= 20.0 && s.x + s.w <= SIZE.0 - 20.0 }
+    assert PLACES.glass.w >= 240.0 && PLACES.glass.h >= 98.0
+}
+
+test "every engine tells what each sensor, knob and lamp does, in words that fit on the glass and beside the domes, and that are not cut off" {
+    let wrong = ""
+    for i in 0..32u64 {
+        let b = board()
+        b.set_param(ENGINE, i.to_f32() / 31.0)
+        let words = HINTS[i].split("|")
+        if words.len() != 12 { wrong = "$wrong $i" }
+        for slot in 0..12u64 {
+            let most = if slot < 4 { 12u64 } else if slot < 6 { 14 } else if slot < 9 { 12 } else { 9 }
+            let short = job(b, slot)
+            let last = short.split(" ")[short.split(" ").len() - 1].clone()
+            if short.len() > most || words[slot].split("=")[0].len() > 25 { wrong = "$wrong $i:$slot" }
+            for small in ["OF", "THE", "INTO", "TO", "AND", "BY", "IN", "ON", "FOR", "AS", "+", "A"] { if last == small { wrong = "$wrong $i:$slot" } }
+        }
+    }
+    assert wrong == ""
+}
+
+test "a dome follows the hand, a lamp turns over, a pin goes on by one, and the pad moves two controls" {
+    let b = board()
+    let p = panel(b)
+    let all = p.controls.clone()
+    for k in all {
+        if k.look != .Knob { continue }
+        let x = k.x + k.w * 0.5
+        let y = k.y + k.slot
+        b.set_param(k.id, 0.0)
+        p.press(b, x, y, .Left, false)
+        p.drag(b, x, y - 130.0, false)
+        p.release(b)
+        assert b.param(k.id) == 1.0
+    }
+    for i in 0..6u64 { let before = b.param(LAMP + i); for c in all { if c.id == LAMP + i { p.press(b, c.x + c.w * 0.5, c.y + c.h * 0.5, .Left, false); p.release(b) } }; assert b.param(LAMP + i) == 1.0 - before }
+    for pin in PINS {
+        for c in all {
+            if c.id != pin.0 { continue }
+            let steps = b.spec(pin.0).steps
+            let before = std.f32.round(b.param(pin.0) * steps.to_f32()).to_u32()
+            p.press(b, c.x + c.w * 0.5, c.y + c.h * 0.5, .Left, false)
+            p.release(b)
+            assert std.f32.round(b.param(pin.0) * steps.to_f32()).to_u32() == (before + 1) % (steps + 1)
+        }
+    }
+    for c in all {
+        if c.look != .Pad { continue }
+        p.press(b, c.x + c.w * 0.75, c.y + c.h * 0.25, .Left, false)
+        p.release(b)
+        assert b.param(TILT_X) > 0.7 && b.param(TILT_Y) > 0.7
+    }
+    for c in all {
+        if c.id != TOUCH_TO { continue }
+        for i in 0..5u64 { p.press(b, c.x + i.to_f32() * c.long + 6.0, c.y + 20.0, .Left, false); p.release(b); assert b.plain(TOUCH_TO) == i.to_f32() }
+    }
+}
+
+test "the four groups of engines have a button each, that goes to the first engine of the group" {
+    let b = board()
+    let p = panel(b)
+    for i in 0..4u64 { let s = group_button(i); p.press(b, s.x + 5.0, s.y + 5.0, .Left, false); p.release(b); assert std.f32.round(b.plain(ENGINE)).to_u64() == i * 8 }
+}
+
+test "the bender springs back, and the wheel stays" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + s.w * 0.5, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + s.w - 1.0, s.y + 1.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the panel draws at any size without leaving its picture, with all engines and all lamps" {
+    let b = board()
+    let p = panel(b)
+    for w in [1u64, 90, 701] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        let all = p.controls.clone()
+        for id in [ENGINE, A, SEA, NOTE + 4, LAMP + 2, LOW, FX, TOUCH_TO, TUNING, SENSITIVITY] { for k in all { if k.id == id { p.drag(b, k.x + 4.0, k.y + 4.0, false) } }; p.draw(b, mut c, 0.016) }
+        b.set_param(ENGINE, 1.0)
+        p.draw(b, mut c, 0.016)
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+test "on the Push, every page belongs to the whole synth" {
+    let b = board()
+    let m = kit.Brain.new()
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 0..8u32 {
+        m.event(b, kit.midi(0xB0, 102 + page, 127))
+        for i in 0..8u32 {
+            let id = b.model.desk.pages[page.to_u64()][i.to_u64()]
+            b.set_param(id, 0.0)
+            m.event(b, kit.midi(0xB0, 71 + i, 40))
+            assert b.param(id) > 0.0
+        }
+        m.draw(b, mut c, 0.02)
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 3)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 350, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 30)
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        p.draw(b, mut c, 0.02)
+        q.whole = true
+        let d = kit.Canvas.new(700, 350, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}

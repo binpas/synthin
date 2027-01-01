@@ -1,0 +1,559 @@
+namespace terrapin
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn hear_both(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> (Vec<f32>, Vec<f32>) {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    (l, r)
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+fn mean_square(xs: [f32]) -> f32 {
+    let s: f64 = 0.0
+    for x in xs { s += x.to_f64() * x.to_f64() }
+    (s / std.f64.max(xs.len().to_f64(), 1.0)).to_f32()
+}
+/// How much of the frequency `hz` is in the sound, by a Goertzel filter and a Hann window.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let n = xs.len()
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    let k = 2.0 * w.cos()
+    let (s1, s2): (f64, f64) = (0.0, 0.0)
+    for i in 0..n {
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / n.to_f64()).cos()
+        let s0 = xs[i].to_f64() * window + k * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    let p = s1 * s1 + s2 * s2 - k * s1 * s2
+    (p.sqrt() * 4.0 / n.to_f64()).to_f32()
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+fn hertz_of(note: f32) -> f32 { 440.0 * kit.pow2((note - 69.0) / 12.0) }
+
+/// A board with the controls where `text` says, and no effects.
+fn dry(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "fx_mix 0;$text", false)
+    b
+}
+fn press(mut e: kit.Engine<Voices>, b: kit.Board, notes: str) { for n in notes.split(",") { e.midi(b, on(std.num.parse_u32(n) ?? 60)) } }
+fn lift(mut e: kit.Engine<Voices>, b: kit.Board, notes: str) { for n in notes.split(",") { e.midi(b, off(std.num.parse_u32(n) ?? 60)) } }
+/// What the keys, held for `frames`, sound like, after `skip` frames.
+fn heard(text: str, notes: str, skip: u64, frames: u64) -> Vec<f32> {
+    let b = dry(text)
+    let e = engine(48000.0)
+    press(mut e, b, notes)
+    let _ = hear(mut e, b, skip)
+    hear(mut e, b, frames)
+}
+/// The pitch, in semitones of the keyboard, that has the most sound within 60 cents of `note`: in steps of one cent.
+fn pitch_near(xs: [f32], note: f32) -> f32 {
+    let best = note
+    let most: f32 = 0.0
+    for i in 0..121u32 {
+        let at = note + (i.to_f32() - 60.0) / 100.0
+        let t = tone(xs, hertz_of(at))
+        if t > most { most = t; best = at }
+    }
+    best
+}
+
+priv const SLICE: u64 = 4096
+/// The sound as eight slices of the spectrum of 23 bands each, in decibels: the bands are a third of an octave wide from 60 Hz.
+fn spectrogram(xs: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(8 * 23)
+    let re = kit.zeros(SLICE)
+    let im = kit.zeros(SLICE)
+    for s in 0..8u64 {
+        for i in 0..SLICE {
+            re[i] = xs[s * SLICE + i] * (0.5 - 0.5 * (std.f32.TAU * i.to_f32() / SLICE.to_f32()).cos())
+            im[i] = 0.0
+        }
+        fourier(mut re, mut im)
+        for band in 0..23u64 {
+            let lo = 60.0 * std.f32.pow(1.3, band.to_f32())
+            let hi = lo * 1.3
+            let sum: f32 = 0.0
+            let first = (lo / 48000.0 * SLICE.to_f32()).to_u64()
+            let last = (hi / 48000.0 * SLICE.to_f32()).to_u64()
+            for k in first..last { sum += re[k] * re[k] + im[k] * im[k] }
+            out.push(10.0 * std.f32.log10(sum + 1.0e-9))
+        }
+    }
+    out
+}
+/// The fast Fourier transform, in place, for a length that is a power of two.
+fn fourier(mut re: Vec<f32>, mut im: Vec<f32>) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 { j ^= bit; bit >>= 1 }
+        j ^= bit
+        if i < j { let (a, b) = (re[i], im[i]); re[i] = re[j]; im[i] = im[j]; re[j] = a; im[j] = b }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let angle = -std.f32.TAU / len.to_f32()
+        let start: u64 = 0
+        while start < n {
+            for k in 0..len / 2 {
+                let (c, s) = ((angle * k.to_f32()).cos(), (angle * k.to_f32()).sin())
+                let (a, b) = (start + k, start + k + len / 2)
+                let (xr, xi) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c)
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] += xr
+                im[a] += xi
+            }
+            start += len
+        }
+        len *= 2
+    }
+}
+/// How far apart two spectrograms are: the root of the mean square of the differences in decibels, over the bands where either one has sound, or the
+/// difference of the loudness when that is more.
+fn apart(a: [f32], b: [f32]) -> f32 {
+    let (sum, count): (f32, u64) = (0.0, 0)
+    let (la, lb): (f32, f32) = (0.0, 0.0)
+    for i in 0..a.len() {
+        la += std.f32.pow(10.0, a[i] / 10.0)
+        lb += std.f32.pow(10.0, b[i] / 10.0)
+        if a[i] > -60.0 || b[i] > -60.0 { sum += (a[i] - b[i]) * (a[i] - b[i]); count += 1 }
+    }
+    let level = (10.0 * std.f32.log10(la + 1.0e-12) - 10.0 * std.f32.log10(lb + 1.0e-12)).abs()
+    std.f32.max(if count == 0 { 0.0 } else { (sum / count.to_f32()).sqrt() }, level)
+}
+/// The spectrogram of what the keys do, starting 20 ms after they go down, or at once for the drums.
+fn picture(text: str, notes: str, drums: bool) -> Vec<f32> { spectrogram(heard(text, notes, if drums { 0 } else { 960 }, 8 * SLICE)) }
+/// The notes that each engine is tried with.
+fn notes_of(which: u64) -> str {
+    match which { 8 => "40,52,64", 9 => "36,48,60", 10 | 11 | 12 => "46,58,70", 24 | 25 | 26 | 27 => "48,55,60", 28 | 29 | 30 => "52", 31 => "38,42,44", n if n >= 16 && n < 24 => "40", _ => "48,55,60,64" }
+}
+fn engine_text(i: u64) -> str { "engine $i" }
+
+test "every engine sounds at velocity 100 with its controls as they start, and all of them end in silence" {
+    for i in 0..32u64 {
+        let b = dry(engine_text(i))
+        let e = engine(48000.0)
+        press(mut e, b, notes_of(i))
+        let _ = hear(mut e, b, 2400)
+        let xs = hear(mut e, b, 48000)
+        assert mean_square(xs) > 0.00035 && loudest(xs) < 0.95
+        lift(mut e, b, notes_of(i))
+        let _ = hear(mut e, b, 48000 * 9)
+        assert e.sounding() == 0
+        assert loudest(hear(mut e, b, 24000)) < 0.0001
+    }
+}
+
+test "the sounds of the factory are different from each other" {
+    let all: Vec<Vec<f32>> = []
+    for i in 0..FACTORY.len() - 1 {
+        let b = board()
+        kit.load_factory(b, i)
+        let which = std.f32.round(b.plain(ENGINE)).to_u64()
+        let e = engine(48000.0)
+        press(mut e, b, notes_of(which))
+        let _ = hear(mut e, b, 960)
+        all.push(spectrogram(hear(mut e, b, 8 * SLICE)))
+    }
+    for i in 0..all.len() { for j in 0..i { assert apart(all[i], all[j]) > 2.0 } }
+}
+
+test "every factory sound is silent within twenty seconds after its keys are up" {
+    for i in 0..FACTORY.len() {
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        let which = std.f32.round(b.plain(ENGINE)).to_u64()
+        press(mut e, b, notes_of(which))
+        let _ = hear(mut e, b, 14400)
+        lift(mut e, b, notes_of(which))
+        let _ = hear(mut e, b, 48000 * 19)
+        assert loudest(hear(mut e, b, 48000)) < 0.001
+    }
+}
+
+test "the pitched engines play the notes they are told to, within a few cents" {
+    let wrong = ""
+    for (which, notes) in [(0u64, "48"), (0, "72"), (1, "48"), (2, "60"), (3, "60"), (13, "60"), (14, "60"), (16, "36"), (18, "36"), (19, "40"), (20, "40"), (21, "40"), (22, "40"), (23, "40"), (28, "52"), (29, "52")] {
+        let note = std.num.parse_u32(notes) ?? 60
+        let xs = heard("engine $which", notes, 9600, 24000)
+        let off_by = pitch_near(xs, note.to_f32()) - note.to_f32()
+        if off_by.abs() > 0.08 { wrong = "$wrong $which@$notes:$off_by" }
+    }
+    assert wrong == ""
+}
+
+test "the tunings move each note by the cents of their tables, and the twelve sensors add to them" {
+    // A sine: engine WILLOW with nothing on.
+    for (tuning, note, cents) in [(0u32, 64u32, 0.0f32), (1, 64, -13.69), (1, 61, 11.73), (2, 64, 7.82), (3, 64, -13.69), (4, 62, 40.0), (5, 64, -130.0), (6, 59, -71.4), (7, 61, 38.57)] {
+        let xs = heard("engine 0;tuning $tuning", "$note", 9600, 24000)
+        assert (pitch_near(xs, note.to_f32() + cents / 100.0) - note.to_f32() - cents / 100.0).abs() < 0.03
+    }
+    // The sensor of E moves only the E, and the master tune every note.
+    let xs = heard("engine 0;n5 50", "64", 9600, 24000)
+    assert (pitch_near(xs, 64.5) - 64.5).abs() < 0.03
+    let ys = heard("engine 0;n5 50", "60", 9600, 24000)
+    assert (pitch_near(ys, 60.0) - 60.0).abs() < 0.03
+    let zs = heard("engine 0;tune 40", "60", 9600, 24000)
+    assert (pitch_near(zs, 60.4) - 60.4).abs() < 0.03
+}
+
+/// Seconds after the key went up until the sound has fallen to a hundredth of what it was.
+fn fall_time(text: str, held: u64) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, held)
+    e.midi(b, off(60))
+    let xs = hear(mut e, b, 48000 * 9)
+    let top = loudest(xs[0..2400])
+    let at: u64 = 0
+    for i in 0..xs.len() { if xs[i].abs() > top * 0.01 { at = i } }
+    at.to_f32() / 48000.0
+}
+/// Seconds until the sound first goes over half of its later height.
+fn rise_time(text: str, velocity: u32) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, kit.midi(0x90, 60, velocity))
+    let xs = hear(mut e, b, 48000 * 3)
+    let top = loudest(xs[96000..144000])
+    let at: u64 = 0
+    for i in 0..xs.len() { if xs[i].abs() > top * 0.5 { at = i; break } }
+    at.to_f32() / 48000.0
+}
+
+test "the low rate is an octave lower, and slower in everything that takes time" {
+    let normal = heard("engine 0", "69", 9600, 24000)
+    let low = heard("engine 0;low 1", "69", 9600, 24000)
+    assert tone(normal, 440.0) > 20.0 * tone(normal, 220.0)
+    assert tone(low, 220.0) > 20.0 * tone(low, 440.0)
+    let a = fall_time("engine 0;note_release .4", 9600)
+    let c = fall_time("engine 0;note_release .4;low 1", 9600)
+    assert c > 1.7 * a && c < 2.4 * a
+}
+
+test "the release of the notes sets how long they fade, and the attack how long they rise" {
+    let quick = fall_time("engine 0;note_release .3", 48000)
+    let slow = fall_time("engine 0;note_release 1.2", 48000)
+    assert slow > 3.3 * quick && slow < 4.8 * quick
+    assert rise_time("engine 0;attack .01", 100) < 0.05
+    assert rise_time("engine 0;attack 1.0", 100) > 0.1 && rise_time("engine 0;attack 1.0", 100) > 8.0 * rise_time("engine 0;attack .01", 100)
+}
+
+test "a hard hit is quicker and brighter than a soft one" {
+    let soft_time = rise_time("engine 0;b .4;attack 1.0", 25)
+    let hard_time = rise_time("engine 0;b .4;attack 1.0", 127)
+    assert hard_time < soft_time * 0.85
+    let soft = heard_at("engine 0;b .4", 25)
+    let hard = heard_at("engine 0;b .4", 127)
+    assert tone(hard, 1046.0) / tone(hard, 261.6) > 1.15 * tone(soft, 1046.0) / tone(soft, 261.6)
+}
+fn heard_at(text: str, velocity: u32) -> Vec<f32> {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, kit.midi(0x90, 60, velocity))
+    let _ = hear(mut e, b, 9600)
+    hear(mut e, b, 24000)
+}
+
+test "each sensor, knob and lamp changes the sound of the engines where the manual gives it a job" {
+    let failed = ""
+    for line in CASES {
+        let part = line.split("|")
+        let i = std.num.parse_u64(part[0]) ?? 0
+        let key = part[1].clone()
+        let drums = i == 9
+        let low = picture("engine $i;${part[3]};$key 0", part[2].clone(), drums)
+        let high = picture("engine $i;${part[3]};$key 1", part[2].clone(), drums)
+        if apart(low, high) < 1.0 { failed = "$failed $i:$key" }
+    }
+    assert failed == ""
+}
+
+/// The strength of the harmonic at 785 Hz to that at 262 Hz in the tail of a note, after its key went up and the sensors moved.
+fn tail_of(which: u64, text: str, lamp: u32) -> f32 {
+    let b = dry("engine $which;$text;lamp1 $lamp;note_release 3")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, 24000)
+    e.midi(b, off(60))
+    b.set_param(B, 0.0)
+    b.set_param(D, 0.0)
+    let _ = hear(mut e, b, 24000)
+    let xs = hear(mut e, b, 24000)
+    tone(xs, 784.8) / tone(xs, 261.6)
+}
+test "the first lamp holds the timbre that each note had when its key went up" {
+    for (which, text) in [(0u64, "b .8"), (5, "d 1"), (13, "b .8")] { assert tail_of(which, text, 1) > 2.0 * tail_of(which, text, 0) }
+}
+
+/// How bright a note is after pressure or the wheel: the second harmonic to the first.
+fn brightness(touch: u32, pressure: u32, release: f32, wheel: bool) -> f32 {
+    let b = dry("engine 0;touch_to $touch;sensor_release $release")
+    let e = engine(48000.0)
+    if wheel { e.midi(b, kit.midi(0xB0, 1, 127)) }
+    e.midi(b, on(60))
+    e.midi(b, kit.midi(0xD0, pressure, 0))
+    let _ = hear(mut e, b, 24000)
+    if wheel { let xs = hear(mut e, b, 24000); return tone(xs, 523.2) / tone(xs, 261.6) }
+    e.midi(b, kit.midi(0xD0, 0, 0))
+    let _ = hear(mut e, b, 19200)
+    let xs = hear(mut e, b, 9600)
+    tone(xs, 523.2) / tone(xs, 261.6)
+}
+test "pressure and the wheel add to the sensor they are sent to, and fall back with the release of the sensors" {
+    let none = brightness(1, 0, 0.05, false)
+    assert brightness(1, 127, 5.0, false) > none * 3.0 + 0.02
+    assert brightness(1, 127, 0.05, false) < brightness(1, 127, 5.0, false) * 0.5
+    assert brightness(1, 0, 5.0, true) > none * 3.0 + 0.02
+    assert brightness(3, 0, 5.0, true) < none * 1.5 + 0.02
+}
+
+fn loudness_with(pressure: u32) -> f32 {
+    let b = dry("engine 0;touch_to 4")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    e.midi(b, kit.midi(0xD0, pressure, 0))
+    let _ = hear(mut e, b, 24000)
+    loudest(hear(mut e, b, 9600))
+}
+test "the level takes pressure when it is chosen" { assert loudness_with(127) > loudness_with(0) * 1.4 }
+
+test "the three groups of keys are three voices, each with one note" {
+    let three = heard("engine 11;a 0", "46,58,70", 14400, 24000)
+    for n in [46.0f32, 58.0, 70.0] { assert tone(three, hertz_of(n)) > 0.01 }
+    // Two keys in a group: the newer one wins.
+    let one = heard("engine 11;a 0", "50,57", 14400, 24000)
+    assert tone(one, hertz_of(57.0)) > 10.0 * tone(one, hertz_of(50.0))
+    // The groups end at C3 and at C4: 47 and 48, 59 and 60 are in different groups.
+    let edge = heard("engine 11;a 0", "47,48,59,60", 14400, 24000)
+    for n in [47.0f32, 59.0, 60.0] { assert tone(edge, hertz_of(n)) > 0.008 }
+    assert tone(edge, hertz_of(48.0)) < 0.2 * tone(edge, hertz_of(59.0))
+}
+
+test "the bass and solo engines play one note at a time, the newest" {
+    for (which, low, high) in [(19u64, 43u32, 50u32), (21, 43, 50), (22, 43, 50), (28, 55, 62), (29, 55, 62)] {
+        let b = dry("engine $which")
+        let e = engine(48000.0)
+        e.midi(b, on(low))
+        let _ = hear(mut e, b, 9600)
+        e.midi(b, on(high))
+        let _ = hear(mut e, b, 9600)
+        let xs = hear(mut e, b, 24000)
+        assert e.sounding() == 1
+        assert tone(xs, hertz_of(high.to_f32())) > 8.0 * tone(xs, hertz_of(low.to_f32()))
+    }
+}
+
+test "with the second lamp, the furnace plays the lowest key and the newest of the others" {
+    let b = dry("engine 1;d 1;lamp2 1")
+    let e = engine(48000.0)
+    for n in [48u32, 52, 55] { e.midi(b, on(n)); let _ = hear(mut e, b, 4800) }
+    let xs = hear(mut e, b, 24000)
+    assert tone(xs, hertz_of(48.0)) > 0.01 && tone(xs, hertz_of(55.0)) > 0.01
+    assert tone(xs, hertz_of(52.0)) < 0.2 * tone(xs, hertz_of(55.0))
+}
+
+/// Where the loudest sample of the first repeat of the echo is, in seconds, for a tilt upward of `y`.
+fn echo_at(y: f32) -> f32 {
+    let b = dry("engine 0;fx 1;fx_time .5;fx_mix 1;tilt_y $y;sensitivity 1;note_release .02;attack .0015")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, 2400)
+    e.midi(b, off(60))
+    let xs = hear(mut e, b, 48000 * 2)
+    let best: u64 = 0
+    let top: f32 = 0.0
+    for i in 9600..xs.len() { if xs[i].abs() > top { top = xs[i].abs(); best = i } }
+    best.to_f32() / 48000.0
+}
+test "the gyroscope at rest changes nothing, a tilt to the side bends the pitch, and a tilt upward moves the echo" {
+    let calm = heard("engine 0;sensitivity 0;tilt_x 1;tilt_y 1", "60", 0, 24000)
+    let centre = heard("engine 0;sensitivity 1", "60", 0, 24000)
+    let base = heard("engine 0;sensitivity 0", "60", 0, 24000)
+    for i in 0..base.len() { assert calm[i] == base[i] && centre[i] == base[i] }
+    let tilted = heard("engine 0;tilt_x 1;sensitivity 1", "60", 9600, 24000)
+    assert (pitch_near(tilted, 60.7) - 60.7).abs() < 0.04
+    assert echo_at(1.0) > echo_at(-1.0) + 0.1
+}
+
+test "the sway moves the gyroscope by itself and never stops" {
+    let calm = heard("engine 0;sensitivity 1", "60", 9600, 48000)
+    let swaying = heard("engine 0;sensitivity 1;sway 1", "60", 9600, 48000)
+    let moved = false
+    for i in 0..calm.len() { if (calm[i] - swaying[i]).abs() > 0.01 { moved = true; break } }
+    assert moved
+}
+
+/// How many times a sound swells: the number of times that its envelope goes up through 60% of its height, after it fell below a quarter.
+fn count_pulses(xs: [f32]) -> u64 {
+    let envelope: Vec<f32> = []
+    let hold: f32 = 0.0
+    for i in 0..xs.len() {
+        hold = std.f32.max(xs[i].abs(), hold * 0.9996)
+        if i % 100 == 0 { envelope.push(hold) }
+    }
+    let top = loudest(envelope)
+    let (pulses, high): (u64, bool) = (0, false)
+    for v in envelope {
+        if !high && v > top * 0.6 { high = true; pulses += 1 }
+        if high && v < top * 0.25 { high = false }
+    }
+    pulses
+}
+fn beats(sea: f32) -> u64 { count_pulses(heard("engine 24;sea $sea;note_release .08;b .3", "48,55,60", 4800, 96000)) }
+test "an arpeggio has the speed of its tempo, and all the notes of the chord in it" {
+    let slow = beats(0.5)
+    let fast = beats(0.75)
+    assert slow >= 6 && slow <= 10
+    assert fast > slow * 3 / 2 && fast < slow * 5 / 2
+    let xs = heard("engine 24;note_release .08;b .3;sun .3", "48,55,60", 4800, 96000)
+    for n in [48.0f32, 55.0, 60.0] { assert tone(xs, hertz_of(n)) > 0.0008 }
+}
+
+fn chops(text: str) -> u64 { count_pulses(heard("engine 16;d 1;b .2;tempo 120;$text", "52", 4800, 96000)) }
+test "the rhythmic LFO of the basses chops the notes at the tempo, twice as fast with the sixth lamp, half as fast in the low rate" {
+    let plain = chops("")
+    assert plain >= 6 && plain <= 10
+    assert chops("lamp6 1") > plain * 3 / 2
+    assert chops("low 1") < plain * 3 / 4
+    assert apart(picture("engine 16;d 1;tempo 120", "40", false), picture("engine 16;d 1;tempo 120;lamp2 1;lamp3 1", "40", false)) > 1.0
+}
+
+fn restarted(lamp: u32) -> Vec<f32> {
+    let b = dry("engine 16;d 1;b .2;tempo 120;lamp4 $lamp")
+    let e = engine(48000.0)
+    e.midi(b, on(40))
+    let _ = hear(mut e, b, 5800)
+    e.midi(b, on(43))
+    let _ = hear(mut e, b, 960)
+    spectrogram(hear(mut e, b, 8 * SLICE))
+}
+test "the fourth lamp begins the rhythm again with every key, also when it only changes the note" { assert apart(restarted(0), restarted(1)) > 1.0 }
+
+fn drum_level(text: str, notes: str) -> f32 { mean_square(heard("engine 9;$text", notes, 0, 24000)) }
+test "the drums are hit by the three groups of keys, and the mute takes them away" {
+    for notes in ["36", "48", "60"] { assert drum_level("", notes) > 0.0001 }
+    assert drum_level("a 1", "36,48,60") < 0.001 * drum_level("", "36,48,60")
+}
+
+test "hold keeps the notes, and without it they die, and All Off silences what is held" {
+    for hold in [0u32, 1] {
+        let b = dry("engine 0;hold $hold;note_release .2")
+        let e = engine(48000.0)
+        e.midi(b, on(60))
+        let _ = hear(mut e, b, 9600)
+        e.midi(b, off(60))
+        let _ = hear(mut e, b, 48000)
+        assert (loudest(hear(mut e, b, 9600)) > 0.01) == (hold == 1)
+    }
+    let b = dry("engine 0;hold 1;note_release .2")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    e.midi(b, off(60))
+    let _ = hear(mut e, b, 9600)
+    e.midi(b, kit.midi(0xB0, 123, 0))
+    let _ = hear(mut e, b, 48000 * 3)
+    assert loudest(hear(mut e, b, 9600)) < 0.0001
+}
+
+fn side_of(spread: f32) -> f32 {
+    let b = dry("engine 0;spread $spread")
+    let e = engine(48000.0)
+    press(mut e, b, "36,48,60,72,84")
+    let _ = hear(mut e, b, 9600)
+    let (l, r) = hear_both(mut e, b, 24000)
+    let s: f32 = 0.0
+    for i in 0..l.len() { s += (l[i] - r[i]).abs() }
+    s / l.len().to_f32()
+}
+test "spread puts the voices apart on the two sides" { assert side_of(0.0) < 0.0001 && side_of(1.0) > 0.002 }
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        b.set_param(ENGINE, (round * 5 % 32).to_f32() / 31.0)
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+
+test "every engine gives a finite sound at the extremes of its sensors and lamps" {
+    for i in 0..32u64 {
+        for extreme in [0u32, 1] {
+            let b = dry("engine $i;a $extreme;b $extreme;c $extreme;d $extreme;sea $extreme;sun $extreme;lamp1 $extreme;lamp2 $extreme;lamp3 $extreme;lamp4 $extreme;lamp5 $extreme;lamp6 $extreme;drive 1;low $extreme")
+            let e = engine(48000.0)
+            press(mut e, b, notes_of(i))
+            let xs = hear(mut e, b, 24000)
+            for x in xs { assert x.abs() <= 1.0 }
+            assert loudest(xs) == loudest(xs)
+        }
+    }
+}
+
+test "the audio thread never allocates" {
+    let b = board()
+    kit.load_text(b, "engine 1;lamp2 1;arp_mode 3;fx 1", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(SUN, n.to_f32() / 60.0)
+        if n % 7 == 0 { b.set_param(ENGINE, (n % 32).to_f32() / 31.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "presets come back as they were saved, and the factory sounds name real controls" {
+    let b = board()
+    kit.load_factory(b, 13)
+    let text = kit.save_text(b, false)
+    let c = board()
+    kit.load_text(c, text, true)
+    for i in 0..CONTROL_COUNT { assert (b.param(i) - c.param(i)).abs() < 0.0002 }
+    let table = model()
+    for i in 0..FACTORY.len() { for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } } }
+    assert FACTORY.len() == 65 && FACTORY[64].name == "INIT"
+    for i in 0..32u64 { let b = board(); kit.load_factory(b, i * 2); assert std.f32.round(b.plain(ENGINE)).to_u64() == i; kit.load_factory(b, i * 2 + 1); assert std.f32.round(b.plain(ENGINE)).to_u64() == i }
+}
+
+pub fn bench_sixteen_voices(mut t: std.perf.Bencher) -> u64 {
+    let b = board()
+    kit.load_text(b, "engine 2;b .4;lamp5 1", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..16u32 { e.midi(b, on(36 + n * 4)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

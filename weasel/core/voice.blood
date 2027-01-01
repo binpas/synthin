@@ -1,0 +1,325 @@
+/// Eight voices: a complex oscillator with a wavefolder, a modulation oscillator that rings, beats or
+/// bends it, and two low pass gates whose light cells make the plucks. Lane `i` of every vector belongs
+/// to key `i`.
+namespace weasel
+
+/// What moves the voices during the next tick, lane by lane.
+@derive(Copy) struct Aim {
+    /// The note as it glides, and what the bender and the tuning add to it, in semitones.
+    pitch: [f32; 8] = [60.0; 8], bend: [f32; 8] = [0.0; 8]
+    touch: [f32; 8] = [0.0; 8], velocity: [f32; 8] = [0.0; 8]
+    /// How far a finger or a wheel opens the gates.
+    bright: [f32; 8] = [0.0; 8]
+    gain: [f32; 8] = [0.0; 8]
+    gate: [bool; 8] = [false; 8]
+    wheel: f32 = 0.0
+    /// What all lanes share, each from 0 to 1: the falling saw of the pulser, the step of the sequencer, and the
+    /// random voltage.
+    ramp: f32 = 0.0, step: f32 = 0.0, random: f32 = 0.0
+}
+
+/// The envelope: up in the attack, a time on top, down in the decay. Stage 1 is the rise, 2 the top, 0 the fall.
+@derive(Copy) struct Contour { level: [f32; 8] = [0.0; 8], stage: [u64; 8] = [0; 8], wait: [f32; 8] = [0.0; 8] }
+fn Contour.strike(mut e: Contour, lane: u64) { e.stage[lane] = 1 }
+fn Contour.step(mut e: Contour, v: [f32], gate: [bool; 8], dt: f32) {
+    let rise = kit.pace(v[ATTACK] * 0.62, dt)
+    // Down to a thousandth in a little less than the time of the knob.
+    let fall = kit.pace(v[DECAY] * 0.16, dt)
+    let mode = v[ENV_MODE].to_u64()
+    for i in 0..8u64 {
+        if e.stage[i] == 1 {
+            // It aims above the top and stops there: the curve of a charging capacitor.
+            e.level[i] += (1.25 - e.level[i]) * rise
+            if e.level[i] >= 1.0 { e.level[i] = 1.0; e.stage[i] = 2; e.wait[i] = v[SUSTAIN] }
+        } else if e.stage[i] == 2 {
+            // Sustained, it stays while the key does; else it stays for the time.
+            e.wait[i] -= dt
+            if (mode == 0 && !gate[i]) || (mode != 0 && e.wait[i] <= 0.0) { e.stage[i] = 0 }
+        } else {
+            e.level[i] -= e.level[i] * fall
+            if e.level[i] < 0.0008 { e.level[i] = 0.0; if mode == 2 && gate[i] { e.stage[i] = 1 } }
+        }
+    }
+}
+
+/// The light cell of a gate. Light from the lamp makes it conduct within a few milliseconds, but it lets
+/// go slowly, and the darker it is the more slowly. A second, slower trap of charge keeps a little of it open.
+@derive(Copy) struct Cell { fast: [f32; 8] = [0.0; 8], slow: [f32; 8] = [0.0; 8] }
+fn Cell.follow(mut c: Cell, goal: [f32; 8], dt: f32) -> [f32; 8] {
+    let up = kit.pace(0.005, dt)
+    let trap_up = kit.pace(0.06, dt)
+    let trap_down = kit.pace(0.35, dt)
+    let out: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 {
+        let t = std.f32.clamp(goal[i], 0.0, 1.0)
+        let f = c.fast[i]
+        let dark = 1.0 - f
+        let down = kit.pace(0.022 + 0.22 * dark * dark, dt)
+        f += (t - f) * (if t > f { up } else { down })
+        if f < 0.0003 && t < 0.0003 { f = 0.0 }
+        c.fast[i] = f
+        let s = c.slow[i]
+        s += (f - s) * (if f > s { trap_up } else { trap_down })
+        if s < 0.0003 && f == 0.0 { s = 0.0 }
+        c.slow[i] = s
+        out[i] = std.f32.min(f + 0.12 * s, 1.0)
+    }
+    out
+}
+/// What the light does to a gate: where its corner is, and how loud it lets the tone through. A gate that only
+/// filters still closes at the bottom, or the last of the tone would sound without a key.
+fn gate_from_light(mode: u64, l: f32) -> (f32, f32) {
+    let corner = 16.0 * kit.pow2(l * 10.3)
+    match mode {
+        0 => { let shut = 1.0 - std.f32.min(l * 9.0, 1.0); (corner, 1.0 - shut * shut) }
+        1 => (corner, l)
+        _ => (20000.0, l * std.f32.sqrt(l))
+    }
+}
+
+@derive(Copy) struct Bank {
+    priv cphase: simd<f32, 8>, priv mphase: simd<f32, 8>
+    priv c_step: kit.Ramp, priv m_step: kit.Ramp
+    priv w_sine: kit.Ramp, priv w_spike: kit.Ramp, priv w_square: kit.Ramp, priv w_tri: kit.Ramp
+    priv m_saw: kit.Ramp, priv m_square: kit.Ramp, priv m_tri: kit.Ramp
+    priv timbre: kit.Ramp, priv timbre_m: kit.Ramp, priv tilt: kit.Ramp
+    priv depth: kit.Ramp, priv depth_m: kit.Ramp, priv pitch_m: kit.Ramp, priv ring: kit.Ramp, priv fm: kit.Ramp
+    priv cut_1: kit.Ramp, priv cut_2: kit.Ramp, priv amp_1: kit.Ramp, priv amp_2: kit.Ramp
+    priv from_mod: kit.Ramp, priv from_noise: kit.Ramp, priv from_gate: kit.Ramp
+    priv mix_a: kit.Ramp, priv mix_b: kit.Ramp, priv gain: kit.Ramp
+    priv low_1: simd<f32, 8>, priv low_2: simd<f32, 8>
+    /// The modulation oscillator added up over the last tick, and its mean.
+    priv acc: simd<f32, 8>, priv mean: [f32; 8] = [0.0; 8]
+    env: Contour = Contour {}, cell_1: Cell = Cell {}, cell_2: Cell = Cell {}, loud: [f32; 8] = [0.0; 8]
+}
+fn Bank.new() -> Bank {
+    let z = kit.all8(0.0)
+    let r = kit.Ramp.new(0.0)
+    let s = kit.Ramp.new(0.001)
+    Bank {
+        cphase: std.simd.f32x8.from_array([0.03, 0.41, 0.77, 0.19, 0.58, 0.93, 0.31, 0.66]), mphase: std.simd.f32x8.from_array([0.52, 0.12, 0.35, 0.88, 0.07, 0.64, 0.81, 0.26])
+        c_step: s, m_step: s, w_sine: r, w_spike: r, w_square: r, w_tri: r, m_saw: r, m_square: r, m_tri: r
+        timbre: r, timbre_m: r, tilt: kit.Ramp.new(1.0), depth: r, depth_m: r, pitch_m: r, ring: r, fm: r
+        cut_1: kit.Ramp.new(0.05), cut_2: kit.Ramp.new(0.05), amp_1: r, amp_2: r, from_mod: r, from_noise: r, from_gate: r, mix_a: r, mix_b: r, gain: r
+        low_1: z, low_2: z, acc: z
+    }
+}
+fn Bank.strike(mut y: Bank, lane: u64) { y.env.strike(lane) }
+fn Bank.alive(y: Bank, lane: u64) -> bool { y.loud[lane] > 0.0002 }
+fn lit(v: f32) -> bool { v > 0.5 }
+
+/// The value of a source for lane `i`: from 0 to 1, or from -1 to 1 for the modulation oscillator.
+fn Bank.source(y: Bank, kind: u64, i: u64, a: Aim) -> f32 {
+    match kind {
+        FROM_ENV => y.env.level[i]
+        FROM_PULSER => a.ramp
+        FROM_SEQUENCE => a.step
+        FROM_RANDOM => a.random
+        FROM_MOD => y.mean[i]
+        FROM_PRESSURE => a.touch[i]
+        FROM_VELOCITY => a.velocity[i]
+        _ => 0.0
+    }
+}
+/// What the cable to `to` brings to lane `i` at the speed of the ticks. The modulation oscillator, when it
+/// goes to something that it must bend within a wave, is left to the sample loop: `audio`.
+fn Bank.pull(y: Bank, v: [f32], to: u64, i: u64, a: Aim, audio: bool) -> f32 {
+    let kind = v[SOURCE_1 + to].to_u64()
+    if audio && kind == FROM_MOD { return 0.0 }
+    v[DEPTH_1 + to] * y.source(kind, i, a)
+}
+/// What goes to a gate, plus the finger: only the envelope goes on when the key is up, or a pulser would
+/// play without anyone.
+fn Bank.opening(y: Bank, v: [f32], to: u64, i: u64, a: Aim, level: f32) -> f32 {
+    let held = if a.gate[i] { 1.0 } else { 0.0 }
+    let through = if v[SOURCE_1 + to].to_u64() == FROM_ENV { 1.0 } else { held }
+    level * held + a.bright[i] * held + y.pull(v, to, i, a, false) * through
+}
+/// What the cable to the period of the pulser brings, with the sources of the first key that is down.
+fn Bank.period_cable(y: Bank, v: [f32], a: Aim) -> f32 {
+    let lane: u64 = 0
+    for i in 0..8u64 { if a.gate[i] { lane = i; break } }
+    y.pull(v, TO_PERIOD, lane, a, false)
+}
+
+/// Moves the envelopes and aims every ramp. `v` holds all controls in their units.
+fn Bank.aim(mut y: Bank, v: [f32], a: Aim, rate: f32) {
+    let fine = rate * 2.0
+    let dt = kit.TICK.to_f32() / rate
+    y.env.step(v, a.gate, dt)
+    y.mean = std.simd.f32x8.to_array(y.acc * kit.all8(0.03125))
+    y.acc = kit.all8(0.0)
+
+    let quantize = lit(v[QUANTIZE])
+    let pitch_from = v[SOURCE_1 + TO_PITCH].to_u64()
+    let steps = quantize && (pitch_from == FROM_SEQUENCE || pitch_from == FROM_RANDOM)
+    let mod_to_depth = v[SOURCE_1 + TO_MODULATION].to_u64() == FROM_MOD
+    let mod_to_pitch = pitch_from == FROM_MOD
+    let timbre_mod = v[SOURCE_1 + TO_TIMBRE].to_u64() == FROM_MOD
+    let freq_base = if lit(v[M_RANGE]) { 33.0f32 } else { 0.4 }
+    let freq_reach = if lit(v[M_RANGE]) { 6.506353f32 } else { 6.366322 }
+    let c_step: [f32; 8] = [0.001; 8]
+    let m_step: [f32; 8] = [0.001; 8]
+    let tilt: [f32; 8] = [1.0; 8]
+    let timbre: [f32; 8] = [0.0; 8]
+    let depth: [f32; 8] = [0.0; 8]
+    let cut_1: [f32; 8] = [0.05; 8]
+    let cut_2: [f32; 8] = [0.05; 8]
+    let amp_1: [f32; 8] = [0.0; 8]
+    let amp_2: [f32; 8] = [0.0; 8]
+    let goal_1: [f32; 8] = [0.0; 8]
+    let goal_2: [f32; 8] = [0.0; 8]
+    let mix_a = v[A_MIX] * v[A_MIX] * 1.25
+    let mix_b = v[B_MIX] * v[B_MIX] * 1.25
+    let chain = v[SOURCE_2].to_u64() == 2
+    for i in 0..8u64 {
+        let reach = y.pull(v, TO_PITCH, i, a, true) * 24.0
+        let shift = if steps { std.f32.round(reach) } else { reach }
+        let note = (if lit(v[C_KEYS]) { a.pitch[i] } else { 60.0 }) + a.bend[i] + v[C_PITCH] + v[C_FINE] / 100.0 + shift
+        c_step[i] = std.f32.clamp(440.0 * kit.pow2((note - 69.0) / 12.0) / fine, 1.0e-6, 0.2)
+        // The fold makes tones up to about the 30th of the note. Higher notes fold less, or they would alias.
+        tilt[i] = std.f32.min(1.0, 0.45 / (c_step[i] * 30.0))
+        timbre[i] = std.f32.clamp(v[TIMBRE] + y.pull(v, TO_TIMBRE, i, a, true), 0.0, 1.0)
+        depth[i] = std.f32.clamp(v[M_DEPTH] + a.wheel + y.pull(v, TO_MODULATION, i, a, true), 0.0, 1.0)
+        let follow = if lit(v[M_KEYS]) { (a.pitch[i] - 60.0) / 12.0 } else { 0.0 }
+        let hz = freq_base * kit.pow2(v[M_FREQ] * freq_reach + v[M_FINE] / 1200.0 + follow + 5.0 * y.pull(v, TO_FREQ, i, a, false))
+        m_step[i] = std.f32.clamp(hz / fine, 1.0e-6, 0.3)
+        goal_1[i] = y.opening(v, TO_LEVEL_1, i, a, v[LEVEL_1] + a.touch[i] * v[TOUCH] * 0.6)
+        goal_2[i] = y.opening(v, TO_LEVEL_2, i, a, v[LEVEL_2] + a.touch[i] * v[TOUCH] * 0.6)
+    }
+    let light_1 = y.cell_1.follow(goal_1, dt)
+    let light_2 = y.cell_2.follow(goal_2, dt)
+    for i in 0..8u64 {
+        let (hz_1, g_1) = gate_from_light(v[GATE_1].to_u64(), light_1[i])
+        let (hz_2, g_2) = gate_from_light(v[GATE_2].to_u64(), light_2[i])
+        cut_1[i] = kit.warp(hz_1, fine)
+        cut_2[i] = kit.warp(hz_2, fine)
+        amp_1[i] = g_1
+        amp_2[i] = g_2
+        y.loud[i] = std.f32.max(g_1 * mix_a, g_2 * mix_b * (if chain { g_1 } else { 1.0 }))
+    }
+    y.c_step.aim(std.simd.f32x8.from_array(c_step))
+    y.m_step.aim(std.simd.f32x8.from_array(m_step))
+    y.tilt.aim(std.simd.f32x8.from_array(tilt))
+    y.timbre.aim(std.simd.f32x8.from_array(timbre))
+    y.depth.aim(std.simd.f32x8.from_array(depth))
+    y.cut_1.aim(std.simd.f32x8.from_array(cut_1))
+    y.cut_2.aim(std.simd.f32x8.from_array(cut_2))
+    y.amp_1.aim(std.simd.f32x8.from_array(amp_1))
+    y.amp_2.aim(std.simd.f32x8.from_array(amp_2))
+    y.timbre_m.aim(kit.all8(if timbre_mod { v[DEPTH_1 + TO_TIMBRE] } else { 0.0 }))
+    y.depth_m.aim(kit.all8(if mod_to_depth { v[DEPTH_1 + TO_MODULATION] } else { 0.0 }))
+    // The pitch cable moves all the way by two octaves.
+    y.pitch_m.aim(kit.all8(if mod_to_pitch { v[DEPTH_1 + TO_PITCH] * 2.0 } else { 0.0 }))
+    let kind = v[M_KIND].to_u64()
+    y.ring.aim(kit.all8(match kind { 0 => 1.0, 1 => 0.5, _ => 0.0 }))
+    y.fm.aim(kit.all8(if kind == 2 { 0.9 } else { 0.0 }))
+    let shape = v[SHAPE].to_u64()
+    let wave = v[WAVESHAPE]
+    y.w_sine.aim(kit.all8(1.0 - wave))
+    y.w_spike.aim(kit.all8(if shape == 0 { wave } else { 0.0 }))
+    y.w_square.aim(kit.all8(if shape == 1 { wave * 0.8 } else { 0.0 }))
+    y.w_tri.aim(kit.all8(if shape == 2 { wave } else { 0.0 }))
+    let wave_m = v[M_WAVE].to_u64()
+    y.m_saw.aim(kit.all8(if wave_m == 0 { 1.0 } else { 0.0 }))
+    y.m_square.aim(kit.all8(if wave_m == 1 { 1.0 } else { 0.0 }))
+    y.m_tri.aim(kit.all8(if wave_m == 2 { 1.0 } else { 0.0 }))
+    let source = v[SOURCE_2].to_u64()
+    y.from_mod.aim(kit.all8(if source == 0 { 0.7 } else { 0.0 }))
+    y.from_noise.aim(kit.all8(if source == 1 { 0.5 } else { 0.0 }))
+    y.from_gate.aim(kit.all8(if source == 2 { 1.0 } else { 0.0 }))
+    y.mix_a.aim(kit.all8(mix_a))
+    y.mix_b.aim(kit.all8(mix_b))
+    y.gain.aim(std.simd.f32x8.from_array(a.gain))
+}
+
+/// The nearest whole number. Adding and taking away a number that is as large as the floats can count leaves
+/// the whole part.
+@inline fn nearest(x: simd<f32, 8>) -> simd<f32, 8> {
+    let big = kit.all8(12582912.0)
+    (x + big) - big
+}
+/// The sine of `t` turns, for any number of them.
+@inline fn turns(t: simd<f32, 8>) -> simd<f32, 8> {
+    let r = t - nearest(t)
+    kit.round_wave(kit.pick(r < kit.all8(0.0), r + kit.all8(1.0), r))
+}
+/// The folder: two stages, each a sine of what comes in. With a little of `k` it is straight, and what goes in
+/// comes out; with more it turns over once, twice, and many times, yet always stays within the same limits.
+@inline fn fold(x: simd<f32, 8>, k: simd<f32, 8>) -> simd<f32, 8> {
+    let tiny = kit.all8(0.0001)
+    let c1 = k * kit.all8(2.5)
+    let n1 = kit.round_wave(std.simd.f32x8.min(c1, kit.all8(0.25)))
+    let y1 = kit.pick(c1 < tiny, x, turns(x * c1) / std.simd.f32x8.max(n1, tiny))
+    let c2 = k * k * kit.all8(0.3)
+    let n2 = kit.round_wave(std.simd.f32x8.min(c2, kit.all8(0.25)))
+    kit.pick(c2 < tiny, y1, turns(y1 * c2) / std.simd.f32x8.max(n2, tiny))
+}
+
+/// Adds one tick to the two channels. `hiss` is white noise with room for every lane.
+fn Bank.play(mut state: Bank, hiss: [f32], from: u64, side: simd<f32, 8>, mut left: [f32; 32], mut right: [f32; 32]) {
+    // Work on a copy: it stays in registers during the loop.
+    let y = state
+    let one = kit.all8(1.0)
+    let two = kit.all8(2.0)
+    let four = kit.all8(4.0)
+    let half = kit.all8(0.5)
+    let quarter = kit.all8(0.25)
+    let less = kit.all8(-1.0)
+    let near = one - side
+    // The spike is a pulse of an eighth of the wave, without its mean.
+    let narrow = kit.all8(0.12)
+    let mean = narrow * two - one
+    let shift = kit.all8(0.81)
+    let trim = kit.all8(0.57)
+    let floor = kit.all8(0.000003)
+    for n in 0..kit.FINE {
+        // The modulation oscillator.
+        let ms = y.m_step.next()
+        y.mphase = kit.wrap(y.mphase + ms)
+        let mper = one / ms
+        let start = kit.edge(y.mphase, ms, mper)
+        let up = y.mphase * four
+        let saw = y.mphase * two - one - start
+        let square = kit.pick(y.mphase < half, one, less) + start - kit.edge(kit.wrap(y.mphase + half), ms, mper)
+        let tri = kit.pick(y.mphase < half, up - one, kit.all8(3.0) - up)
+        let m = saw * y.m_saw.next() + square * y.m_square.next() + tri * y.m_tri.next()
+        y.acc = y.acc + m
+
+        // The complex oscillator, rung, beaten or bent by it.
+        let dm = std.simd.f32x8.clamp(y.depth.next() + m * y.depth_m.next(), 0.0, 1.0)
+        let stretch = kit.lift(m * y.pitch_m.next()) * (one + dm * y.fm.next() * m)
+        let cs = std.simd.f32x8.clamp(y.c_step.next() * stretch, 1.0e-6, 0.4)
+        y.cphase = kit.wrap(y.cphase + cs)
+        let ph = y.cphase
+        let per = one / cs
+        let t = ph * four
+        let tri_c = kit.pick(ph < quarter, t, kit.pick(ph < kit.all8(0.75), two - t, t - four))
+        let begin = kit.edge(ph, cs, per)
+        let square_c = kit.pick(ph < half, one, less) + begin - kit.edge(kit.wrap(ph + half), cs, per)
+        let late = kit.wrap(ph + shift)
+        let spike = (kit.pick(late < narrow, one, less) + kit.edge(late, cs, per) - kit.edge(kit.wrap(late + one - narrow), cs, per) - mean) * trim
+        let x = kit.round_wave(ph) * y.w_sine.next() + spike * y.w_spike.next() + square_c * y.w_square.next() + tri_c * y.w_tri.next()
+        let k = std.simd.f32x8.clamp((y.timbre.next() + m * y.timbre_m.next()) * y.tilt.next(), 0.0, 1.0)
+        let raw = std.simd.f32x8.load_slice(hiss, from + n * 8)
+        // A trace of noise keeps the filters away from the smallest numbers.
+        let in_1 = fold(x, k) * (one + dm * y.ring.next() * (m - one)) + raw * floor
+
+        // The gates: a pole that the light opens, and an amplifier that it opens too.
+        let g_1 = y.cut_1.next()
+        let d_1 = (in_1 - y.low_1) * g_1 / (one + g_1)
+        let lp_1 = d_1 + y.low_1
+        y.low_1 = lp_1 + d_1
+        let out_1 = lp_1 * y.amp_1.next()
+        let in_2 = m * y.from_mod.next() + raw * y.from_noise.next() + out_1 * y.from_gate.next()
+        let g_2 = y.cut_2.next()
+        let d_2 = (in_2 - y.low_2) * g_2 / (one + g_2)
+        let lp_2 = d_2 + y.low_2
+        y.low_2 = lp_2 + d_2
+        let out_2 = lp_2 * y.amp_2.next()
+        let heard = (out_1 * y.mix_a.next() + out_2 * y.mix_b.next()) * y.gain.next()
+        left[n] += std.simd.f32x8.reduce_add(heard * near)
+        right[n] += std.simd.f32x8.reduce_add(heard * side)
+    }
+    state = y
+}

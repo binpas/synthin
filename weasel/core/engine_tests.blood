@@ -1,0 +1,492 @@
+namespace weasel
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// Puts controls where `text` says, without effects or hands.
+fn dry(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "reverb_mix 0;delay_mix 0;drive 0;spread 0;velocity 0;touch 0;volume .6;$text", false)
+    b
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+/// How much of `hz` a sound has while one key is down.
+fn heard(text: str, note: u32, hz: f32) -> f32 {
+    let b = dry(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    tone(hear(mut e, b, 24000)[9600..24000], hz)
+}
+/// A sound that stays: the gate is wide open, and nothing else moves it.
+priv const OPEN: str = "d_level1 0;s_level1 0;level1 1;gate1 1;timbre 0;waveshape 0;channel_a 1;channel_b 0"
+/// The position of the slider of the modulation oscillator that gives `hz` in one of its two ranges.
+fn slider_at(hz: f32, high: bool) -> f32 {
+    if high { std.f32.log2(hz / 33.0) / std.f32.log2(3000.0 / 33.0) } else { std.f32.log2(hz / 0.4) / std.f32.log2(33.0 / 0.4) }
+}
+/// The sound of the modulation oscillator alone, through the second gate.
+fn alone(text: str) -> str { "d_level1 0;s_level1 0;level1 0;level2 1;gate2 2;source2 0;channel_a 0;channel_b 1;$text" }
+/// The pitch with the most sound near `hz`, and how much.
+fn peak_near(xs: [f32], hz: f32) -> (f32, f32) {
+    let best: (f32, f32) = (0.0, 0.0)
+    for i in 0..121u32 { let f = hz * kit.pow2((i.to_f32() - 60.0) / 240.0); let t = tone(xs, f); if t > best.1 { best = (f, t) } }
+    best
+}
+/// The loudness of each block of `width` samples.
+fn blocks(xs: [f32], width: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    while at + width <= xs.len() {
+        let sum: f32 = 0.0
+        for i in at..at + width { sum += xs[i] * xs[i] }
+        out.push((sum / width.to_f32()).sqrt())
+        at += width
+    }
+    out
+}
+/// How often the loudness climbs through half of its highest value.
+fn attacks(xs: [f32], width: u64) -> u64 {
+    let level = blocks(xs, width)
+    let top: f32 = 0.0
+    for x in level { top = std.f32.max(top, x) }
+    let count: u64 = 0
+    for i in 1..level.len() { if level[i - 1] < top * 0.5 && level[i] >= top * 0.5 { count += 1 } }
+    count
+}
+
+test "the complex oscillator plays the note, moved by the slider in semitones and by the fine tuning" {
+    for (text, note, hz) in [("cpitch 0", 69u32, 440.0f32), ("cpitch 12", 69, 880.0), ("cpitch -24", 69, 110.0), ("cpitch 7", 60, 392.0), ("ckeys 0;cpitch 0", 81, 261.626), ("ckeys 0;cpitch 12", 40, 523.25), ("cfine 100", 69, 466.16), ("tune 100", 69, 466.16)] {
+        let there = heard("$OPEN;$text", note, hz)
+        assert there > 0.05
+        assert there > 25.0 * heard("$OPEN;$text", note, hz * 1.0595)
+    }
+}
+
+test "the modulation oscillator has a low range and a high one that meet, and follows the keys when told to" {
+    for (text, hz) in [("mrange 1;mfreq ${slider_at(300.0, true)}", 300.0f32), ("mrange 1;mfreq 0", 33.0), ("mrange 1;mfreq 1", 3000.0), ("mrange 0;mfreq 1", 33.0), ("mrange 1;mfreq ${slider_at(300.0, true)};mkeys 1", 300.0 * 2.0), ("mrange 1;mfreq ${slider_at(300.0, true)};mfine 300", 300.0 * 1.18921)] {
+        let b = dry(alone("mwave 2;$text"))
+        let e = engine(48000.0)
+        e.midi(b, on(72))
+        let _ = hear(mut e, b, 4800)
+        let xs = hear(mut e, b, 96000)
+        let (at, much) = peak_near(xs, hz)
+        assert much > 0.02 && (at / hz - 1.0).abs() < 0.006
+    }
+    // The low range is slow: at 12 Hz it bends the pitch, and the side tones of that lie 12 Hz from the note.
+    let b = dry("$OPEN;mrange 0;mfreq ${slider_at(12.0, false)};mwave 2;d_pitch .05;s_pitch 5")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let _ = hear(mut e, b, 4800)
+    let xs = hear(mut e, b, 96000)
+    assert tone(xs, 232.0) > 0.03 && tone(xs, 208.0) > 0.03
+    assert tone(xs, 229.0) < 0.3 * tone(xs, 232.0) && tone(xs, 235.0) < 0.3 * tone(xs, 232.0)
+}
+
+test "the timbre folds a sine into more and more overtones, at the same loudness" {
+    let level: Vec<f32> = []
+    let rich: Vec<f32> = []
+    for k in [0.0f32, 0.25, 0.5, 1.0] {
+        let b = dry("$OPEN;timbre $k;cpitch 0")
+        let e = engine(48000.0)
+        e.midi(b, on(45))
+        let _ = hear(mut e, b, 4800)
+        let xs = hear(mut e, b, 24000)
+        level.push(loudest(xs))
+        let over: f32 = 0.0
+        for n in 2..30u32 { over += tone(xs, 110.0 * n.to_f32()) }
+        rich.push(over / std.f32.max(tone(xs, 110.0), 1.0e-6))
+    }
+    // A sine has nothing beyond itself. Each step up adds to the overtones.
+    assert rich[0] < 0.02 && rich[1] > 0.3 && rich[2] > rich[0] * 20.0 && rich[3] > 1.0
+    for i in 0..4u64 { assert level[i] > 0.6 * level[0] && level[i] < 1.5 * level[0] }
+}
+
+test "the second wave brings its own overtones: the square odd ones, the spike even ones too" {
+    let plain = heard("$OPEN;waveshape 0", 45, 330.0)
+    let square = heard("$OPEN;waveshape 1;shape 1", 45, 330.0)
+    let spike = heard("$OPEN;waveshape 1;shape 0", 45, 220.0)
+    let triangle = heard("$OPEN;waveshape 1;shape 2", 45, 330.0)
+    assert plain < 0.01 && square > 0.05 && spike > 0.04 && triangle > 0.003 && triangle < square * 0.6
+    assert heard("$OPEN;waveshape 1;shape 1", 45, 220.0) < 0.01
+}
+
+test "ring, amplitude and frequency modulation make their side tones where they belong" {
+    // A carrier of 110 Hz and a modulator of 50 Hz, both of them steady.
+    let base = "$OPEN;mrange 1;mfreq ${slider_at(50.0, true)};mwave 2;mkeys 0"
+    let ring = "$base;mkind 0;modulation 1"
+    assert heard(ring, 45, 60.0) > 0.05 && heard(ring, 45, 160.0) > 0.05
+    assert heard(ring, 45, 110.0) < 0.15 * heard(ring, 45, 160.0)
+    let am = "$base;mkind 1;modulation 1"
+    assert heard(am, 45, 60.0) > 0.02 && heard(am, 45, 160.0) > 0.02
+    // Half of the carrier stays. The triangle's main wave is four fifths of its height, so each side has a fifth.
+    assert heard(am, 45, 110.0) > 2.2 * heard(am, 45, 160.0) && heard(am, 45, 110.0) < 2.8 * heard(am, 45, 160.0)
+    let fm = "$base;mkind 2;modulation .4"
+    assert heard(fm, 45, 60.0) > 0.01 && heard(fm, 45, 160.0) > 0.01 && heard(fm, 45, 10.0) > 0.005 && heard(fm, 45, 210.0) > 0.005
+    assert heard(fm, 45, 110.0) > 0.05
+    // Without depth nothing changes.
+    assert heard("$base;mkind 0;modulation 0", 45, 160.0) < 0.01
+}
+
+/// How much of the overtones of a note of 110 Hz there is, against the note.
+fn bright(xs: [f32]) -> f32 { (tone(xs, 770.0) + tone(xs, 990.0) + tone(xs, 1210.0)) / tone(xs, 110.0) }
+
+test "a gate opens within a few milliseconds and closes slowly, darker as it falls" {
+    // The envelope is over in ten milliseconds: what is left is the light cell.
+  for mode in [0u32, 1] {
+    let b = dry("cpitch 0;waveshape 0;timbre .9;gate1 $mode;level1 0;d_level1 1;s_level1 1;attack .002;sustain .002;decay .01;env_mode 1;channel_a 1")
+    let e = engine(48000.0)
+    e.midi(b, on(45))
+    let xs = hear(mut e, b, 48000)
+    let level = blocks(xs, 240)
+    let top: f32 = 0.0
+    let at: u64 = 0
+    for i in 0..level.len() { if level[i] > top { top = level[i]; at = i } }
+    let up: u64 = 0
+    for i in 0..level.len() { if level[i] >= top * 0.9 { up = i; break } }
+    let down: u64 = at
+    while down < level.len() && level[down] > top * 0.1 { down += 1 }
+    // Five milliseconds a block: up within 25, and down in at least 100.
+    assert up <= 5 && down - at >= 20 && down - at > 5 * (at + 1)
+    // The same notes are far brighter at first than at the end.
+    let early = xs[480..1920]
+    let late = xs[7200..9600]
+    assert bright(early) > 3.0 * bright(late)
+  }
+}
+
+/// The overtones of a held note, against the note, with the gate in mode `g`.
+fn rich(stay: str, g: u32) -> f32 { (heard("$stay;gate1 $g", 45, 770.0) + heard("$stay;gate1 $g", 45, 990.0)) / heard("$stay;gate1 $g", 45, 110.0) }
+
+test "a gate can filter, amplify, or both" {
+    let stay = "cpitch 0;waveshape 0;timbre .9;d_level1 0;s_level1 0;level1 .3;channel_a 1"
+    let low = heard("$stay;gate1 0", 45, 110.0)
+    let both = heard("$stay;gate1 1", 45, 110.0)
+    let amp = heard("$stay;gate1 2", 45, 110.0)
+    // The amplifier lets all overtones pass; the filter keeps the low ones.
+    assert rich(stay, 2) > 1.5 * rich(stay, 0) && rich(stay, 2) > 1.5 * rich(stay, 1)
+    // Filtering alone leaves the low tone alone, the amplifier and both together take it down.
+    assert low > 1.5 * both && low > 1.4 * amp
+}
+
+test "the sequencer plays five different pitches in order, and then again" {
+    let b = dry("seq1 0;seq2 4;seq3 7;seq4 12;seq5 9;stages 2;pulse_trigger 1;pulse_mode 0;period .25;seq_trigger 1;env_trigger 1;env_mode 1;attack .002;decay .2;d_pitch 1;s_pitch 3;quantize 1;timbre 0;waveshape 0;level1 0;d_level1 1;s_level1 1;gate1 1")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let notes: [f32; 5] = [0.0, 4.0, 7.0, 12.0, 9.0]
+    for step in 0..10u64 {
+        let xs = hear(mut e, b, 12000)
+        // The first 30 ms to 200 ms of each quarter second.
+        let part = xs[1440..9600]
+        let want = notes[step % 5]
+        let best: f32 = -1.0
+        let hit: f32 = 0.0
+        for n in 0..5u64 { let t = tone(part, 220.0 * kit.pow2(notes[n] / 12.0)); if t > hit { hit = t; best = notes[n] } }
+        assert best == want
+    }
+}
+
+test "the pulser runs as fast as its period says, and only its own key sets it going" {
+    for (period, runs) in [(0.1f32, 20u64), (0.25, 8)] {
+        let b = dry("pulse_trigger 1;pulse_mode 0;period $period;env_trigger 1;env_mode 1;attack .002;decay .03;level1 0;d_level1 1;s_level1 1;timbre 0;waveshape 0;gate1 1")
+        let e = engine(48000.0)
+        e.midi(b, on(57))
+        let xs = hear(mut e, b, 96000)
+        let n = attacks(xs, 240)
+        assert n + 1 >= runs && n <= runs + 1
+    }
+    // With its mode off, nothing is struck.
+    let b = dry("pulse_trigger 1;pulse_mode 2;env_trigger 1;level1 0;d_level1 1;s_level1 1")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    assert loudest(hear(mut e, b, 24000)) < 0.001
+}
+
+/// How often a sound plucks in two seconds.
+fn plucks(text: str, velocity: u32) -> u64 {
+    let b = dry("pulse_trigger 1;pulse_mode 0;env_trigger 1;env_mode 1;attack .002;decay .02;level1 0;d_level1 1;s_level1 1;timbre 0;waveshape 0;gate1 1;$text")
+    let e = engine(48000.0)
+    e.midi(b, kit.midi(0x90, 57, velocity))
+    attacks(hear(mut e, b, 96000), 240)
+}
+test "a cable to the period makes the pulser faster, as much as its source and depth say" {
+    let slow = plucks("period .8", 100)
+    let fast = plucks("period .8;d_period .5;s_period 7", 120)
+    let half = plucks("period .8;d_period .25;s_period 7", 120)
+    // The velocity of 120 is 0.94 of the range, and six octaves are the whole depth: at half of it the pulser is
+    // seven times faster, at a quarter two and a half times.
+    assert slow >= 2 && slow <= 3
+    assert fast >= 16 && fast <= 20
+    assert half >= 5 && half <= 8
+    assert plucks("period .8;d_period 1;s_period 0", 120) == slow
+}
+
+test "with the keys as its clock the sequencer steps at each key, and a step without its pulse is a rest" {
+    let b = dry("seq1 0;seq2 5;seq3 7;seq4 12;seq5 3;stages 2;seq_trigger 0;env_trigger 2;pulse1 1;pulse2 1;pulse3 0;pulse4 1;pulse5 1;env_mode 1;attack .002;decay .3;d_pitch 1;s_pitch 3;quantize 1;timbre 0;waveshape 0;level1 0;d_level1 1;s_level1 1;gate1 1")
+    let e = engine(48000.0)
+    // The third key has no pulse: no note, and the fourth and fifth go on with their steps.
+    for (step, want) in [(0u64, 0.0f32), (1, 5.0), (2, -1.0), (3, 12.0), (4, 3.0), (5, 0.0)] {
+        e.midi(b, on(57))
+        let xs = hear(mut e, b, 12000)
+        let part = xs[1200..9600]
+        if want < 0.0 { assert loudest(part) < 0.012 } else { assert peak_near(part, 220.0 * kit.pow2(want / 12.0)).1 > 0.05 && (peak_near(part, 220.0 * kit.pow2(want / 12.0)).0 / (220.0 * kit.pow2(want / 12.0)) - 1.0).abs() < 0.008 }
+        e.midi(b, off(57))
+        let _ = hear(mut e, b, 48000)
+    }
+}
+
+test "a self-running envelope loops as long as the key is down, and the others play once" {
+    let text = "attack .01;sustain .02;decay .08;gate1 1;timbre 0;waveshape 0;level1 0;d_level1 1;s_level1 1"
+    for (mode, most) in [(2u32, 6u64), (1, 1)] {
+        let b = dry("$text;env_mode $mode")
+        let e = engine(48000.0)
+        e.midi(b, on(57))
+        let xs = hear(mut e, b, 72000)
+        let n = attacks(xs, 240)
+        assert if mode == 2 { n >= most } else { n == most }
+    }
+    // Sustained, it stays as long as the key does, and falls at its end.
+    let b = dry("attack .01;gate1 1;timbre 0;waveshape 0;level1 0;d_level1 1;s_level1 1;env_mode 0;decay .2")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let _ = hear(mut e, b, 24000)
+    let held = loudest(hear(mut e, b, 4800))
+    assert held > 0.05
+    e.midi(b, off(57))
+    let _ = hear(mut e, b, 48000)
+    assert loudest(hear(mut e, b, 4800)) < 0.02 * held
+}
+
+/// The largest difference between two sounds that only differ in `one` and `two`, and how loud the first is.
+fn differ(text: str, one: str, two: str) -> (f32, f32) {
+    let (b, c) = (dry("$text;$one"), dry("$text;$two"))
+    let (e, f) = (engine(48000.0), engine(48000.0))
+    e.midi(b, on(60))
+    f.midi(c, on(60))
+    let (xs, ys) = (hear(mut e, b, 24000), hear(mut f, c, 24000))
+    let drift: f32 = 0.0
+    for i in 0..xs.len() { drift = std.f32.max(drift, (xs[i] - ys[i]).abs()) }
+    (drift, loudest(xs))
+}
+
+test "a cable without a source, or with no depth, changes nothing" {
+    let text = "$OPEN;mrange 1;mfreq .5;mkind 2;modulation .6;gate1 1;period .1;pulse_trigger 1;pulse_mode 0;random_trigger 1;seq1 5;seq2 9;seq_trigger 1;level1 .7;timbre .3;waveshape .3"
+    let sources = "s_period 0;s_freq 0;s_modulation 0;s_pitch 0;s_timbre 0;s_level1 0;s_level2 0"
+    let (drift, level) = differ(text, "d_period 1;d_freq 1;d_modulation 1;d_pitch 1;d_timbre 1;d_level1 1;d_level2 1;$sources", "d_period 0;d_freq 0;d_modulation 0;d_pitch 0;d_timbre 0;d_level1 0;d_level2 0;$sources")
+    assert drift == 0.0 && level > 0.05
+    let live = "s_period 2;s_freq 5;s_modulation 4;s_pitch 3;s_timbre 1;s_level1 7;s_level2 6"
+    let (drift, level) = differ(text, "d_period 0;d_freq 0;d_modulation 0;d_pitch 0;d_timbre 0;d_level1 0;d_level2 0;$live", "d_period 0;d_freq 0;d_modulation 0;d_pitch 0;d_timbre 0;d_level1 0;d_level2 0;$sources")
+    assert drift == 0.0 && level > 0.05
+    // And a cable that is there does something.
+    let (drift, _) = differ(text, "d_pitch 1;s_pitch 3", "d_pitch 1;s_pitch 0")
+    assert drift > 0.05
+}
+
+test "a pitch cable from the sequence is in tune: whole semitones when it is quantized, free when not" {
+    for (step, quantize, want) in [(7.4f32, 1u32, 7.0f32), (7.4, 0, 7.4), (7.6, 1, 8.0), (19.0, 1, 19.0)] {
+        let hz = 220.0 * kit.pow2(want / 12.0)
+        let b = dry("$OPEN;seq1 $step;stages 0;seq_trigger 2;d_pitch 1;s_pitch 3;quantize $quantize")
+        let e = engine(48000.0)
+        e.midi(b, on(57))
+        let _ = hear(mut e, b, 4800)
+        let (at, much) = peak_near(hear(mut e, b, 24000), hz)
+        assert much > 0.05 && (at / hz - 1.0).abs() < 0.0025
+    }
+    // At half the depth, half of the range.
+    let b = dry("$OPEN;seq1 12;stages 0;seq_trigger 2;d_pitch .5;s_pitch 3;quantize 1")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let _ = hear(mut e, b, 4800)
+    assert peak_near(hear(mut e, b, 24000), 220.0 * 1.4142).1 > 0.05
+}
+
+test "the random voltage changes with each trigger, and stays for the next" {
+    let b = dry("$OPEN;random_trigger 0;d_pitch 1;s_pitch 4;quantize 1;env_mode 0;attack .002;decay .05")
+    let e = engine(48000.0)
+    let seen: Vec<u64> = []
+    for press in 0..10u32 {
+        e.midi(b, on(57))
+        let _ = hear(mut e, b, 2400)
+        let xs = hear(mut e, b, 9600)
+        let best: u64 = 0
+        let hit: f32 = 0.0
+        for n in 0..25u64 { let t = tone(xs, 220.0 * kit.pow2(n.to_f32() / 12.0)); if t > hit { hit = t; best = n } }
+        // It holds between two presses: the same tone a moment later.
+        let (again, _) = peak_near(hear(mut e, b, 9600), 220.0 * kit.pow2(best.to_f32() / 12.0))
+        assert (again / (220.0 * kit.pow2(best.to_f32() / 12.0)) - 1.0).abs() < 0.01
+        let known = false
+        for s in seen { if s == best { known = true } }
+        if !known { seen.push(best) }
+        e.midi(b, off(57))
+        let _ = hear(mut e, b, 24000)
+    }
+    assert seen.len() >= 5
+}
+
+test "one voice in mono, many in poly, and a pulser in poly strikes every key that is down" {
+    let mono = dry("$OPEN")
+    let e = engine(48000.0)
+    for n in [48u32, 55, 60] { e.midi(mono, on(n)) }
+    let _ = hear(mut e, mono, 2400)
+    assert e.sounding() == 1
+    let poly = dry("$OPEN;assign 1")
+    let f = engine(48000.0)
+    for n in [48u32, 55, 60] { f.midi(poly, on(n)) }
+    let _ = hear(mut f, poly, 2400)
+    assert f.sounding() == 3
+    // The pulser runs once for all: each of its pulses plucks all three tones.
+    let b = dry("assign 1;pulse_trigger 1;pulse_mode 0;period .5;env_trigger 1;env_mode 1;attack .002;decay .3;level1 0;d_level1 1;s_level1 1;timbre 0;waveshape 0;gate1 1")
+    let g = engine(48000.0)
+    for n in [45u32, 52, 57] { g.midi(b, on(n)) }
+    let _ = hear(mut g, b, 24000)
+    let xs = hear(mut g, b, 24000)[480..5000]
+    let all = [110.0f32, 164.814, 220.0]
+    let weakest = std.f32.min(tone(xs, all[0]), std.f32.min(tone(xs, all[1]), tone(xs, all[2])))
+    assert weakest > 0.02
+}
+
+test "velocity and pressure do something: the first moves the level, the second opens a gate that a cable gives it" {
+    let b = dry("$OPEN;velocity 1")
+    let e = engine(48000.0)
+    e.midi(b, kit.midi(0x90, 57, 120))
+    let loud = loudest(hear(mut e, b, 12000))
+    let c = dry("$OPEN;velocity 1")
+    let f = engine(48000.0)
+    f.midi(c, kit.midi(0x90, 57, 30))
+    assert loudest(hear(mut f, c, 12000)) < 0.3 * loud
+    let b = dry("cpitch 0;timbre 0;waveshape 0;gate1 1;level1 0;d_level1 1;s_level1 6;channel_a 1")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let shut = loudest(hear(mut e, b, 24000))
+    e.midi(b, kit.midi(0xA0, 57, 127))
+    let _ = hear(mut e, b, 24000)
+    assert loudest(hear(mut e, b, 4800)) > 20.0 * shut + 0.05
+}
+
+test "nothing sounds without a key, and a patch that plays itself stops with its last key" {
+    let b = dry("pulse_trigger 1;pulse_mode 0;period .1;env_trigger 1;env_mode 2;random_trigger 1;d_pitch 1;s_pitch 4;level1 1;d_level1 1;s_level1 2;level2 .8;d_level2 1;s_level2 5;channel_b 1;gate2 0;source2 1")
+    let e = engine(48000.0)
+    assert loudest(hear(mut e, b, 24000)) == 0.0
+    e.midi(b, on(57))
+    assert loudest(hear(mut e, b, 24000)) > 0.02
+    e.midi(b, off(57))
+    let _ = hear(mut e, b, 240000)
+    assert loudest(hear(mut e, b, 24000)) < 0.0001 && e.sounding() == 0
+    // With the hold switch, it goes on until all is off.
+    let c = dry("hold 1;$OPEN;attack .05;env_mode 0")
+    let f = engine(48000.0)
+    f.midi(c, on(57))
+    f.midi(c, off(57))
+    let _ = hear(mut f, c, 240000)
+    assert loudest(hear(mut f, c, 4800)) > 0.02
+    f.midi(c, kit.midi(0xB0, 123, 0))
+    let _ = hear(mut f, c, 480000)
+    assert loudest(hear(mut f, c, 4800)) < 0.0001 && f.sounding() == 0
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT { b.set_param(i, std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)) }
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+test "the audio thread never allocates" {
+    let b = board()
+    kit.load_text(b, "arp_mode 3;arp_rate 20;assign 1;pulse_trigger 1;pulse_mode 0;period .05;env_trigger 1;seq_trigger 1;random_trigger 1;d_pitch 1;s_pitch 4;mkind 2;modulation .5", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(TIMBRE, n.to_f32() / 60.0)
+        if n == 30 { b.set_param(ARP_MODE, 0.0); b.set_param(ASSIGN, 0.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "every factory sound names real controls, sounds, rests, and is about as loud as the others" {
+    let table = model()
+    for i in 0..FACTORY.len() {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } }
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 120000)
+        assert loudest(xs) > 0.1 && loudest(xs) < 0.99
+        // The keys go up: the sound comes to rest, unless it is held.
+        for n in [48u32, 55, 60, 64] { e.midi(b, off(n)) }
+        let _ = hear(mut e, b, 1200000)
+        let held = (FACTORY[i].text.find("hold 1") ?? 99999) != 99999
+        assert (loudest(hear(mut e, b, 24000)) > 0.0005) == held
+    }
+    assert FACTORY[FACTORY.len() - 1].name == "INIT" && FACTORY.len() == 33
+}
+
+test "a sound written to text and read back is the same sound" {
+    for i in 0..FACTORY.len() {
+        let b = board()
+        kit.load_factory(b, i)
+        let c = board()
+        kit.load_text(c, kit.save_text(b, false), false)
+        for id in 0..CONTROL_COUNT { assert b.reading(id) == c.reading(id) }
+    }
+}
+
+test "the init sound plucks at once" {
+    let b = board()
+    kit.load_factory(b, FACTORY.len() - 1)
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let xs = hear(mut e, b, 48000)
+    let level = blocks(xs, 480)
+    assert level[0] + level[1] > 0.02 && level[90] < 0.2 * (level[0] + level[1] + level[2])
+    assert (peak_near(xs[0..9600], 261.626).0 / 261.626 - 1.0).abs() < 0.01
+}
+
+pub fn bench_eight_voices(mut t: std.perf.Bencher) -> u64 {
+    let b = board()
+    kit.load_text(b, "assign 1;hold 1;mkind 2;modulation .5;timbre .8;level1 1;d_timbre .5;s_timbre 5;gate2 1;source2 2;channel_b .5", false)
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

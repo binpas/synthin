@@ -1,0 +1,472 @@
+/// How terrapin looks: a slab of walnut cut from a trunk, with rings and a rim of bark, on dark felt. Domes of brass and steel, a glass
+/// ball with a bubble, and lettering that is burnt into the wood.
+namespace terrapin
+
+priv const BURNT: u32 = 0x1A0C04
+priv const PALE: u32 = 0xF4E6C6
+priv const AMBER: u32 = 0xFFB340
+
+fn label(size: f32) -> kit.Type { kit.Type { size: std.f32.max(size, 8.6), ink: BURNT, align: .Middle, bold: true, track: 0.06, a: 1.0 } }
+/// Burnt lettering: dark, with a faint light edge below.
+fn burn(mut c: kit.Canvas, x: f32, y: f32, text: str, t: kit.Type) {
+    c.print(x + 0.5, y + 0.9, text, kit.Type { ink: 0xFFE9C4, a: 0.38, ..t })
+    c.print(x, y, text, t)
+}
+
+/// The outline of the slab: 1 is where a rounded box would end; the trunk is a little different in every direction.
+fn rim(t: f32) -> f32 {
+    1.0 + 0.030 * (3.0 * t + 0.7).sin() + 0.022 * (5.0 * t + 2.1).sin() + 0.016 * (7.0 * t + 4.0).sin() + 0.010 * (11.0 * t + 1.3).sin() + 0.006 * (17.0 * t + 0.4).sin()
+}
+/// How far a point is from the edge of the slab, in points: below zero inside.
+fn slab_off(u: f32, v: f32) -> (f32, f32) {
+    let dx = (u - SLAB.0) / SLAB.2
+    let dy = (v - SLAB.1) / SLAB.3
+    let rho = std.f32.pow(std.f32.pow(dx.abs(), 3.3) + std.f32.pow(dy.abs(), 3.3), 0.30303)
+    let reach = std.f32.sqrt((u - SLAB.0) * (u - SLAB.0) + (v - SLAB.1) * (v - SLAB.1))
+    let t = std.f32.atan2(dy, dx)
+    (if rho < 0.0001 { -SLAB.3 } else { reach - rim(t) * reach / rho }, t)
+}
+fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+/// The felt, the slab and its shadow, all in one pass over the pixels.
+fn draw_ground(mut c: kit.Canvas) {
+    let s = c.scale
+    for py in 0..c.h {
+        for px in 0..c.w {
+            let u = (px.to_f32() + 0.5) / s
+            let v = (py.to_f32() + 0.5) / s
+            let (d, t) = slab_off(u, v)
+            let i = py * c.w + px
+            // The felt: short fibres, a little lighter away from the wood.
+            let fibre = kit.grain(u * 0.9, v * 0.9, 7) * 0.5 + kit.grain(u * 0.21, v * 0.21, 3) * 0.5
+            let felt = kit.between(0x121613, 0x2A322B, fibre * 0.9 + 0.05 * smooth(0.0, 300.0, d))
+            if d > 0.0 {
+                let shade = 0.62 * std.f32.exp(0.0 - std.f32.max(d - 3.0, 0.0) / 16.0) * (0.75 + 0.5 * smooth(-0.3, 1.0, (v - SLAB.1) / SLAB.3))
+                c.px[i] = kit.between(felt, 0x000000, shade)
+                if d < 0.6 { c.px[i] = kit.between(c.px[i], bark_at(u, v, d, t), std.f32.clamp(0.6 - d, 0.0, 1.0) * 1.6) }
+                continue
+            }
+            let under = if d > -1.0 { kit.between(felt, 0x000000, 0.5) } else { 0x000000 }
+            c.px[i] = kit.between(under, if d > -15.0 + 3.0 * (kit.grain(t * 6.0, 2.5, 4) - 0.5) { bark_at(u, v, d, t) } else { wood_at(u, v, d) }, std.f32.clamp(0.5 - d * s, 0.0, 1.0))
+        }
+    }
+}
+/// The bark: dark, with ridges that run along the trunk and one crack or another.
+fn bark_at(u: f32, v: f32, d: f32, t: f32) -> u32 {
+    let ridge = kit.grain(t * 46.0, d * 0.16, 21) * 0.6 + kit.grain(t * 140.0, d * 0.5, 22) * 0.4
+    let tone = 0.18 + 0.62 * ridge * ridge + 0.14 * smooth(-15.0, 0.0, d)
+    kit.between(0x140A05, 0x7A5030, std.f32.clamp(tone, 0.0, 1.0))
+}
+/// The wood: a heart that is darker and redder than the sapwood, years of different width and tone, fine pores, and a soft light
+/// from the upper left. Nothing in it is regular.
+fn wood_at(u: f32, v: f32, d: f32) -> u32 {
+    let px = u - 1040.0
+    let py = (v - 452.0) * 1.1
+    let reach = std.f32.sqrt(px * px + py * py)
+    let turn = std.f32.atan2(py, px)
+    let warp = 22.0 * (kit.grain(u * 0.0035, v * 0.0035, 11) - 0.5) + 9.0 * (kit.grain(u * 0.011, v * 0.011, 13) - 0.5) + 2.5 * (kit.grain(u * 0.05, v * 0.05, 17) - 0.5)
+    // Years that are not equally wide: the running number of the ring is bent by a slow noise.
+    let at = (reach + warp) / 13.0 + 2.6 * (kit.grain(reach * 0.012, 3.0, 31) - 0.5) + 1.3 * (kit.grain(reach * 0.05, 7.0, 33) - 0.5)
+    let year = std.f32.floor(at)
+    let t = at - year
+    // Some years are dark, most are hardly seen.
+    let strength = std.f32.pow(kit.grain(year * 1.73, 5.0, 41), 2.6)
+    let late = smooth(0.55, 0.96, t) * (1.0 - smooth(0.96, 1.0, t))
+    let ring = (0.025 + 0.13 * strength) * late * -1.0 + 0.02 * strength * smooth(0.0, 0.3, t)
+    // Broad soft bands, in light and dark.
+    let bands = 0.07 * (kit.grain(reach * 0.028 + warp * 0.02, 9.0, 51) - 0.5) + 0.05 * (kit.grain(reach * 0.09, turn * 2.0, 53) - 0.5)
+    let fibre = kit.grain(reach * 0.55 + warp, turn * 40.0, 5) * 0.5 + kit.grain(reach * 1.9, turn * 110.0, 9) * 0.5
+    // Pores: short dark dashes along the year.
+    let pore = std.f32.pow(kit.grain(reach * 1.4, turn * 230.0, 61), 9.0) * 0.12
+    let heart = 1.0 - smooth(60.0, 520.0, reach)
+    let sap = 1.0 - smooth(0.0, 90.0, 0.0 - d)
+    let tone = 0.60 + ring + bands + 0.05 * (fibre - 0.5) - pore + 0.05 * sap
+    let gloss = 0.13 * std.f32.exp(0.0 - ((u - 470.0) * (u - 470.0) / 420000.0 + (v - 110.0) * (v - 110.0) / 52000.0)) + 0.05 * std.f32.exp(0.0 - ((u - 1150.0) * (u - 1150.0) / 260000.0 + (v - 200.0) * (v - 200.0) / 30000.0)) - 0.07 * smooth(420.0, 610.0, v)
+    // A slight bevel inside the bark: light on the side that faces the lamp, shade on the other.
+    let near = 0.0 - d - 15.0
+    let (dx, dy) = (u - SLAB.0, v - SLAB.1)
+    let norm = std.f32.sqrt(dx * dx + dy * dy) + 0.001
+    let facing = (dx * 0.6 + dy * 0.8) / norm
+    let bevel = std.f32.exp(0.0 - near * near / 7.0) * facing * 0.25 * (if near > -2.0 { 1.0 } else { 0.5 })
+    let t2 = std.f32.clamp(tone + gloss + bevel, 0.0, 1.0)
+    // From the red heart to the pale sapwood.
+    let dark = kit.between(0x5C2E12, 0x743C18, heart)
+    let light = kit.between(0xE6BC84, 0xC98E52, heart * 0.9)
+    kit.between(dark, light, t2)
+}
+/// A crack that runs from the edge inward, as in a trunk that dried.
+fn crack(mut c: kit.Canvas, x0: f32, y0: f32, x1: f32, y1: f32, bend: f32) {
+    let last = (x0, y0)
+    for i in 1..25u64 {
+        let t = i.to_f32() / 24.0
+        let x = x0 + (x1 - x0) * t + bend * (t * 6.0).sin() * t
+        let y = y0 + (y1 - y0) * t + bend * 0.6 * (t * 9.0).cos() * t
+        c.line(last.0, last.1, x, y, 2.2 * (1.0 - t) + 0.5, 0x1C0E05, 0.85 * (1.0 - t * 0.6))
+        c.line(last.0 + 1.2, last.1 + 1.6, x + 1.2, y + 1.6, 1.0 * (1.0 - t) + 0.3, 0xFFDFA8, 0.22 * (1.0 - t))
+        last = (x, y)
+    }
+}
+
+/// A half sphere of brass or steel, lit from the upper left, turned on a lathe. `lit` is the glow of what the dome says.
+fn dome(mut c: kit.Canvas, x: f32, y: f32, r: f32, steel: bool, lit: f32, hot: bool) {
+    c.shadow(kit.Plate { x: x - r + 3.0, y: y - r + 6.0, w: r * 2.0, h: r * 2.0, r }, r * 0.42, 0.85)
+    c.disc(x, y, r + 3.2, 0x15100B, 1.0)
+    c.arc(x, y, r + 2.2, 1.0, 0.35, 0.9, if steel { 0x6E767C } else { 0x9A7028 }, 0.7)
+    let box = c.area(x - r - 1.0, y - r - 1.0, r * 2.0 + 2.0, r * 2.0 + 2.0)
+    for py in box.y..box.y + box.h {
+        for px in box.x..box.x + box.w {
+            let dx = ((px.to_f32() + 0.5) / c.scale - x) / r
+            let dy = ((py.to_f32() + 0.5) / c.scale - y) / r
+            let q = dx * dx + dy * dy
+            let cover = std.f32.clamp((1.0 - std.f32.sqrt(q)) * r * c.scale + 0.5, 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let nz = std.f32.sqrt(std.f32.max(1.0 - q, 0.0))
+            let diffuse = std.f32.max(-0.45 * dx - 0.6 * dy + 0.66 * nz, 0.0)
+            let half = std.f32.max(-0.25 * dx - 0.333 * dy + 0.92 * nz, 0.0)
+            let spec = std.f32.pow(half, 24.0)
+            let rings = 0.035 * (std.f32.sqrt(q) * r * 1.3).sin()
+            let tone = std.f32.clamp(0.16 + 0.78 * diffuse + rings + (if hot { 0.08 } else { 0.0 }) + 0.14 * lit * nz, 0.0, 1.0)
+            let base = if steel {
+                if tone < 0.5 { kit.between(0x171B1E, 0x7F888E, tone * 2.0) } else { kit.between(0x7F888E, 0xE6EDF2, (tone - 0.5) * 2.0) }
+            } else {
+                if tone < 0.5 { kit.between(0x2A1806, 0xB07A22, tone * 2.0) } else { kit.between(0xB07A22, 0xFFE7A0, (tone - 0.5) * 2.0) }
+            }
+            let warm = kit.between(base, 0xFFA640, 0.22 * lit * nz * nz)
+            let i = py * c.w + px
+            c.px[i] = kit.between(c.px[i], kit.between(warm, 0xFFF8E0, std.f32.min(spec * 0.85, 0.85)), cover)
+        }
+    }
+}
+/// The ring of light round a dome or a knob, from its start to the value. `two` starts in the middle, for values that go both ways.
+fn ring(mut c: kit.Canvas, x: f32, y: f32, r: f32, at: f32, two: bool, hot: bool) {
+    let from = 0.625
+    let to = 1.375
+    c.arc(x, y, r, 3.4, from, to, 0x160C05, 0.7)
+    let now = from + (to - from) * at
+    let (a, b) = if two { (std.f32.min(1.0, now), std.f32.max(1.0, now)) } else { (from, now) }
+    if b - a > 0.004 {
+        c.arc(x, y, r, 8.0, a, b, 0xFF7A18, 0.20)
+        c.arc(x, y, r, 3.0, a, b, if hot { 0xFFE0A0 } else { AMBER }, 1.0)
+    }
+    if two { c.rect(x - 0.6, y - r - 3.0, 1.2, 6.0, 0xFFE0A0, 0.5) }
+}
+/// A knob of turned steel with a pointer, and a scale burnt into the wood round it.
+fn knob(mut c: kit.Canvas, x: f32, y: f32, r: f32, at: f32, hot: bool) {
+    let (s, o) = kit.aim(at)
+    c.shadow(kit.Plate { x: x - r + 2.0, y: y - r + 5.0, w: r * 2.0, h: r * 2.0, r }, r * 0.5, 0.9)
+    c.disc(x, y, r + 1.2, 0x0C0907, 1.0)
+    c.plate(kit.Plate { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0, r }, 0x5A5F63, 0x1B1E20, 1.0)
+    for i in 0..36u64 { let (a, b) = (i.to_f32() / 36.0 * std.f32.TAU).sin_cos(); c.line(x + a * r * 0.80, y - b * r * 0.80, x + a * r * 0.97, y - b * r * 0.97, 1.0, if i % 2 == 0 { 0xA4ACB2 } else { 0x2C3034 }, 0.75) }
+    c.metal(x, y, r * 0.72, hot)
+    c.line(x + s * r * 0.18, y - o * r * 0.18, x + s * r * 0.70, y - o * r * 0.70, 2.4, 0x1B1E20, 0.95)
+    c.disc(x + s * r * 0.64, y - o * r * 0.64, 1.3, 0xFFD9A0, 1.0)
+    for i in 0..11u64 { let (a, b) = kit.aim(i.to_f32() / 10.0); c.line(x + a * (r + 5.0), y - b * (r + 5.0), x + a * (r + (if i % 5 == 0 { 10.0 } else { 8.0 })), y - b * (r + (if i % 5 == 0 { 10.0 } else { 8.0 })), 1.0, BURNT, 0.8) }
+}
+/// A red jewel in a ring of brass.
+fn jewel(mut c: kit.Canvas, x: f32, y: f32, r: f32, on: bool, hot: bool) {
+    c.shadow(kit.Plate { x: x - r + 1.5, y: y - r + 3.5, w: r * 2.0, h: r * 2.0, r }, r * 0.4, 0.8)
+    c.disc(x, y, r + 3.4, 0x17110A, 1.0)
+    c.plate(kit.Plate { x: x - r - 2.2, y: y - r - 2.2, w: r * 2.0 + 4.4, h: r * 2.0 + 4.4, r: r + 2.2 }, if hot { 0xFFE8A8 } else { 0xE4B860 }, 0x5A3A10, 1.0)
+    c.disc(x, y, r, if on { 0xFF4030 } else { 0x4A0E0A }, 1.0)
+    c.plate(kit.Plate { x: x - r + 1.0, y: y - r + 1.0, w: r * 2.0 - 2.0, h: r * 2.0 - 2.0, r: r - 1.0 }, if on { 0xFF7060 } else { 0x6A1812 }, if on { 0xC81E14 } else { 0x2A0604 }, 1.0)
+    c.disc(x - r * 0.28, y - r * 0.32, r * 0.3, if on { 0xFFE0D0 } else { 0x9A4A40 }, if on { 0.95 } else { 0.55 })
+    if on { c.glow(x, y, x, y, r * 2.6, 0xFF2010, 0.95) }
+}
+fn engraved(mut c: kit.Canvas, x0: f32, y0: f32, x1: f32, y1: f32, width: f32) {
+    c.line(x0, y0 + 1.0, x1, y1 + 1.0, width, 0xFFE4B4, 0.22)
+    c.line(x0, y0, x1, y1, width, BURNT, 0.78)
+}
+/// A dashed line, engraved.
+fn dashes(mut c: kit.Canvas, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let n = ((x1 - x0).abs() + (y1 - y0).abs()) / 9.0
+    for i in 0..n.to_u64() { let t0 = i.to_f32() / n; let t1 = (i.to_f32() + 0.62) / n; engraved(mut c, x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0, x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1, 1.4) }
+}
+
+/// The short word beside a sensor, knob or lamp for what it does in the engine that is chosen: the part of its hint after the equals sign, or the whole
+/// first job, without its small words.
+fn job(b: kit.Board, slot: u64) -> str {
+    let token = HINTS[std.num.min(b.plain(ENGINE).to_u64(), 31)].split("|")[slot].clone()
+    let part = token.split("=")
+    if part.len() > 1 { return part[1].clone() }
+    let out = ""
+    for word in part[0].split(" /")[0].split(" ") {
+        if word == "THE" || word == "TO" || word == "A" { continue }
+        out = if out.is_empty() { word.clone() } else { "$out $word" }
+    }
+    out
+}
+
+fn draw_control(mut c: kit.Canvas, b: kit.Board, k: kit.Control, at: f32, hot: bool) {
+    if in_annex(k.id) { kit.draw_small(mut c, b, k, at, hot, SMALL); return }
+    let x = k.x + k.w * 0.5
+    let y = k.y + (if k.look == .Knob || k.look == .Pin { k.slot } else { k.h * 0.5 })
+    if k.id == ENGINE { draw_engine(mut c, b, x, y, at, hot); return }
+    if k.id >= A && k.id <= D { dome(mut c, x, y, SENSOR_R, false, at, hot); ring(mut c, x, y, SENSOR_R + 8.0, at, false, hot); c.print(x, y + 5.0, ["A", "B", "C", "D"][k.id - A], kit.Type { size: 15.0, ink: 0x2A1606, a: 0.6, align: .Middle, bold: true }); burn(mut c, x, y + SENSOR_R + 19.0, job(b, k.id - A), label(8.6)); return }
+    if k.id >= NOTE && k.id < NOTE + 12 { dome(mut c, x, y, NOTE_R, false, std.f32.abs(at - 0.5) * 2.0, hot); ring(mut c, x, y, NOTE_R + 7.5, at, true, hot); c.print(x, y + 4.0, b.spec(k.id).name, kit.Type { size: 11.0, ink: 0x2A1606, a: 0.6, align: .Middle, bold: true }); return }
+    if k.id >= LAMP && k.id < LAMP + 6 {
+        jewel(mut c, x, y, LAMP_R, at > 0.5, hot)
+        let n = k.id - LAMP
+        let word = "${n + 1} ${job(b, 6 + n)}"
+        let look = label(8.6)
+        match n {
+            0 => burn(mut c, x + 20.0, y + 4.0, word, kit.Type { align: .Left, ..look })
+            1 | 3 => burn(mut c, x - 24.0 - (if n == 3 { 12.0 } else { 0.0 }), y + 4.0, word, kit.Type { align: .Right, ..look })
+            2 | 5 => burn(mut c, x + 24.0 + (if n == 5 { 12.0 } else { 0.0 }), y + 4.0, word, kit.Type { align: .Left, ..look })
+            _ => burn(mut c, x, y + 43.0, word, look)
+        }
+        return
+    }
+    if k.id == LOW || k.id == FX { dome(mut c, x, y, 11.0, true, at, hot); c.disc(x, y - 17.0, 3.2, if at > 0.5 { 0xFF4030 } else { 0x4A0E0A }, 1.0); if at > 0.5 { c.glow(x, y - 17.0, x, y - 17.0, 10.0, 0xFF2010, 0.9) }; return }
+    if k.id == TOUCH_TO {
+        let now = std.f32.round(at * 4.0).to_u64()
+        for i in 0..5u64 {
+            let bx = k.x + i.to_f32() * k.long + k.long * 0.5
+            dome(mut c, bx, k.y + 22.0, 9.0, true, if i == now { 1.0 } else { 0.0 }, hot)
+            c.disc(bx, k.y + 5.0, 2.6, if i == now { 0xFFB340 } else { 0x2E1A0A }, 1.0)
+            if i == now { c.glow(bx, k.y + 5.0, bx, k.y + 5.0, 9.0, 0xFF8A20, 0.85) }
+        }
+        return
+    }
+    if k.id == HOLD || k.id == MPE { dome(mut c, x, y, PIN_R - 3.0, true, at, hot); c.disc(x + 15.0, y - 13.0, 2.8, if at > 0.5 { 0xFF4030 } else { 0x4A0E0A }, 1.0); if at > 0.5 { c.glow(x + 15.0, y - 13.0, x + 15.0, y - 13.0, 9.0, 0xFF2010, 0.9) }; c.print(x, y + 24.0, b.spec(k.id).reading(at), kit.Type { size: 8.6, ink: AMBER, align: .Middle, bold: true }); return }
+    if k.look == .Pin { dome(mut c, x, y, PIN_R - 2.0, true, 0.0, hot); c.print(x, y + 24.0, b.spec(k.id).short_reading(at), kit.Type { size: 8.6, ink: AMBER, align: .Middle, bold: true }); return }
+    if k.look == .Pad { draw_pad_value(mut c, k, b); return }
+    if k.look == .Knob {
+        knob(mut c, x, y, if k.id == SENSITIVITY || k.id == SWAY { 15.0 } else { KNOB_R }, at, hot)
+        if k.id == SEA || k.id == SUN { burn(mut c, x, y + 53.0, job(b, 4 + k.id - SEA), label(8.6)) }
+    }
+}
+/// Whether a control is one of those on the plate.
+fn in_annex(id: u64) -> bool {
+    for g in groups() { for p in g.parts { if p.0 == id { return true } } }
+    false
+}
+
+/// The big knob of the engine: a brass ring with a black knob in it and a tick for each of the 32 places.
+fn draw_engine(mut c: kit.Canvas, b: kit.Board, x: f32, y: f32, at: f32, hot: bool) {
+    let now = std.f32.round(at * 31.0).to_u64()
+    let r = ENGINE_R
+    dome(mut c, x, y, r + 4.0, false, 0.4, hot)
+    c.shadow(kit.Plate { x: x - r + 4.0, y: y - r + 6.0, w: r * 2.0, h: r * 2.0, r }, r * 0.3, 0.6)
+    c.plate(kit.Plate { x: x - r + 5.0, y: y - r + 5.0, w: r * 2.0 - 10.0, h: r * 2.0 - 10.0, r: r - 5.0 }, 0x38383C, 0x0B0B0C, 1.0)
+    for i in 0..30u64 { let (a, q) = (i.to_f32() / 30.0 * std.f32.TAU).sin_cos(); c.line(x + a * (r - 11.0), y - q * (r - 11.0), x + a * (r - 7.0), y - q * (r - 7.0), 1.0, 0x4A4A4F, 0.8) }
+    let (s, o) = kit.aim(at)
+    c.line(x + s * 6.0, y - o * 6.0, x + s * (r - 9.0), y - o * (r - 9.0), 3.0, 0xF4E6C6, 1.0)
+    c.disc(x, y, 5.0, 0x0C0C0D, 1.0)
+    for i in 0..32u64 {
+        let (a, q) = kit.aim(i.to_f32() / 31.0)
+        let big = i % 8 == 0
+        let on = i == now
+        c.line(x + a * (r + 9.0), y - q * (r + 9.0), x + a * (r + (if big { 17.0 } else { 14.0 })), y - q * (r + (if big { 17.0 } else { 14.0 })), if big { 1.6 } else { 1.1 }, if on { 0xFFD080 } else { BURNT }, if on { 1.0 } else { 0.8 })
+        if on { c.glow(x + a * (r + 13.0), y - q * (r + 13.0), x + a * (r + 13.0), y - q * (r + 13.0), 9.0, 0xFF8A20, 0.9) }
+    }
+    // The name, in a little window of its own.
+    let n = NAME_PLATE
+    c.plate(kit.Plate { x: n.x, y: n.y, w: n.w, h: n.h, r: 5.0 }, 0x0E0B08, 0x1A130C, 1.0)
+    c.outline(kit.Plate { x: n.x, y: n.y, w: n.w, h: n.h, r: 5.0 }, 1.6, 0xB98A3A, 0.9)
+    let groups = ["POLYPHONIC", "EXPERIMENTAL", "BASS", "SOLO"]
+    c.print(n.x + n.w * 0.5, n.y + 16.0, "${groups[now / 8]} ${now % 8 + 1}", kit.Type { size: 9.0, ink: 0xC8A060, align: .Middle, bold: true, track: 0.1 })
+    c.print(n.x + n.w * 0.5, n.y + 40.0, b.spec(ENGINE).choice(now), kit.Type { size: 17.0, ink: AMBER, align: .Middle, bold: true, track: 0.06 })
+    for i in 0..4u64 {
+        let g = group_button(i)
+        let mine = now / 8 == i
+        dome(mut c, g.x + 11.0, g.y + 11.0, 8.0, true, if mine { 1.0 } else { 0.0 }, false)
+        c.disc(g.x + 24.0, g.y + 11.0, 2.4, if mine { 0xFFB340 } else { 0x2E1A0A }, 1.0)
+        if mine { c.glow(g.x + 24.0, g.y + 11.0, g.x + 24.0, g.y + 11.0, 8.0, 0xFF8A20, 0.8) }
+    }
+}
+/// What the pad is set to, as a small cross on the glass; the bubble itself moves with the hand that holds the instrument.
+fn draw_pad_value(mut c: kit.Canvas, k: kit.Control, b: kit.Board) {
+    let x = PAD_AT.0 + (b.param(TILT_X) * 2.0 - 1.0) * PAD_AT.2 * 0.62
+    let y = PAD_AT.1 - (b.param(TILT_Y) * 2.0 - 1.0) * PAD_AT.2 * 0.62
+    c.line(x - 5.0, y, x + 5.0, y, 1.0, 0xB8F0D8, 0.55)
+    c.line(x, y - 5.0, x, y + 5.0, 1.0, 0xB8F0D8, 0.55)
+}
+
+/// The bubble, the bender and the wheel, and the lamp that follows the sound: what moves without a hand on the panel.
+fn draw_lamps(mut c: kit.Canvas, b: kit.Board, time: f32) {
+    let word = b.word(.Sub)
+    let gx = ((word & 0xFFFF).to_f32() - 32768.0) / 32767.0
+    let gy = ((word >> 16).to_f32() - 32768.0) / 32767.0
+    let (bx, by) = (PAD_AT.0 + gx * PAD_AT.2 * 0.62, PAD_AT.1 - gy * PAD_AT.2 * 0.62)
+    c.shadow(kit.Plate { x: bx - 10.0, y: by - 5.0, w: 20.0, h: 20.0, r: 10.0 }, 6.0, 0.5)
+    c.disc(bx, by, 10.5, 0x9FE0C8, 0.35)
+    c.disc(bx, by, 9.0, 0xCFF7E6, 0.55)
+    c.disc(bx - 3.0, by - 3.5, 3.0, 0xFFFFFF, 0.8)
+    c.arc(bx, by, 9.5, 1.0, 0.55, 0.95, 0xFFFFFF, 0.5)
+    // The sound, as a lamp.
+    let loud = std.f32.clamp(std.f32.max(b.level(.PeakLeft), b.level(.PeakRight)) * 3.0, 0.0, 1.0)
+    let l = PLACES.lamps[2]
+    jewel(mut c, l.x + 16.0, l.y + 18.0, 8.0, loud > 0.04, false)
+    if loud > 0.04 { c.glow(l.x + 16.0, l.y + 18.0, l.x + 16.0, l.y + 18.0, 5.0 + 14.0 * loud, 0xFF3020, loud) }
+    // The bender leans the way the pitch goes.
+    let r = PLACES.ribbon
+    let x = r.x + r.w * 0.5
+    let to = x + b.level(.Bend) * r.w * 0.34
+    c.shadow(kit.Plate { x: to - 15.0, y: r.y + 10.0, w: 30.0, h: 18.0, r: 4.0 }, 6.0, 0.9)
+    c.plate(kit.Plate { x: to - 15.0, y: r.y + 5.0, w: 30.0, h: 20.0, r: 4.0 }, 0xC8963A, 0x5A3A10, 1.0)
+    c.plate(kit.Plate { x: to - 12.0, y: r.y + 7.0, w: 24.0, h: 6.0, r: 3.0 }, 0xFFE9A8, 0xB98A3A, 1.0)
+    if PLACES.wheel is .Some(w) { draw_cap(mut c, w.x + w.w * 0.5, w.y + w.h - 8.0 - b.level(.Wheel) * (w.h - 16.0), 9.0) }
+}
+/// The cap of the wheel: brass with a line across.
+fn draw_cap(mut c: kit.Canvas, x: f32, y: f32, half: f32) {
+    let p = kit.Plate { x: x - half, y: y - 6.5, w: half * 2.0, h: 13.0, r: 2.6 }
+    c.shadow(kit.Plate { y: p.y + 4.0, ..p }, 5.0, 0.8)
+    c.plate(p, 0xE6BA66, 0x6A4818, 1.0)
+    c.rect(p.x + 0.8, y - 0.8, p.w - 1.6, 1.6, 0x2A1606, 0.8)
+}
+
+/// What the glass shows for a control: which notes of the engine, or what the control does in the engine that is chosen.
+fn draw_plot(mut s: kit.Screen, b: kit.Board, id: u64) -> bool {
+    let engine = b.plain(ENGINE).to_u64()
+    if id == ENGINE {
+        let group = engine / 8
+        s.write(0, 13, ["POLYPHONIC", "EXPERIMENTAL", "BASS", "SOLO"][group], 0.5)
+        for j in 0..5u64 {
+            let at = std.num.min(std.num.max(engine % 8, 2) - 2 + j, 7)
+            let name = b.spec(ENGINE).choice(group * 8 + at)
+            s.write(10, 22 + (j * 7).to_i32(), name, if group * 8 + at == engine { 1.0 } else { 0.4 })
+            if group * 8 + at == engine { s.write(0, 22 + (j * 7).to_i32(), ">", 1.0) }
+        }
+        return true
+    }
+    let slot = if id >= A && id <= D { id - A } else if id == SEA || id == SUN { id - SEA + 4 } else if id >= LAMP && id < LAMP + 6 { id - LAMP + 6 } else { return false }
+    let words = HINTS[engine].split("|")
+    let text = words[slot].split("=")[0].clone()
+    s.write(0, 14, text, 1.0)
+    s.write(0, 26, "${b.model.long_name(id)}", 0.5)
+    if id < LAMP { for i in 0..((b.param(id) * 150.0).to_u64()) { s.dot(i.to_i32() + 2, 42, 0.8); s.dot(i.to_i32() + 2, 43, 0.8) } }
+    true
+}
+
+/// A tortoise from above, engraved: a shell of hexagons, a head, four feet and a tail. `k` is its size.
+fn emblem(mut c: kit.Canvas, x: f32, y: f32, k: f32, ink: u32, a: f32) {
+    let rx = 54.0 * k
+    let ry = 66.0 * k
+    let h = 15.5 * k
+    // The head, the feet and the tail come out from under the shell.
+    c.plate(kit.Plate { x: x - 15.0 * k, y: y - ry - 30.0 * k, w: 30.0 * k, h: 42.0 * k, r: 15.0 * k }, ink, ink, a * 0.8)
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        c.plate(kit.Plate { x: x + sx * rx * 0.95 - 17.0 * k + (if sx > 0.0 { 6.0 * k } else { -6.0 * k }), y: y + sy * ry * 0.62 - 14.0 * k, w: 34.0 * k, h: 28.0 * k, r: 13.0 * k }, ink, ink, a * 0.8)
+    }
+    c.line(x, y + ry, x + 3.0 * k, y + ry + 26.0 * k, 5.0 * k, ink, a * 0.55)
+    c.disc(x - 5.0 * k, y - ry - 20.0 * k, 1.8 * k, 0xF4E6C6, a * 0.9)
+    c.disc(x + 5.0 * k, y - ry - 20.0 * k, 1.8 * k, 0xF4E6C6, a * 0.9)
+    // The shell.
+    c.plate(kit.Plate { x: x - rx, y: y - ry, w: rx * 2.0, h: ry * 2.0, r: rx }, ink, ink, a * 0.92)
+    c.plate(kit.Plate { x: x - rx + 3.0 * k, y: y - ry + 3.0 * k, w: rx * 2.0 - 6.0 * k, h: ry * 2.0 - 6.0 * k, r: rx - 3.0 * k }, 0xE0A860, 0xB47A38, 1.0)
+    let col = h * 1.5
+    let row = h * 1.7321
+    for j in -3..4i32 {
+        for i in -3..4i32 {
+            let cx = x + i.to_f32() * col
+            let cy = y + j.to_f32() * row + (if i % 2 != 0 { row * 0.5 } else { 0.0 })
+            let dx = (cx - x) / (rx - h * 0.4)
+            let dy = (cy - y) / (ry - h * 0.4)
+            if dx * dx + dy * dy > 1.0 { continue }
+            for q in 0..6u64 {
+                let a0 = q.to_f32() / 6.0 * std.f32.TAU
+                let a1 = (q.to_f32() + 1.0) / 6.0 * std.f32.TAU
+                c.line(cx + h * a0.cos() * 0.93, cy + h * a0.sin() * 0.93, cx + h * a1.cos() * 0.93, cy + h * a1.sin() * 0.93, 1.6 * k, ink, a * 0.85)
+            }
+        }
+    }
+}
+
+/// All that never moves.
+fn draw_base(mut c: kit.Canvas, b: kit.Board, controls: [kit.Control]) {
+    draw_ground(mut c)
+    crack(mut c, 56.0, 318.0, 150.0, 338.0, 9.0)
+    crack(mut c, 1546.0, 268.0, 1450.0, 252.0, -8.0)
+    crack(mut c, 1100.0, 590.0, 1080.0, 548.0, 6.0)
+    crack(mut c, 330.0, 582.0, 350.0, 556.0, -5.0)
+    // The line between what is set and what is played: two dashed curves.
+    for off in [0.0f32, 7.0] {
+        let last = (96.0f32, HORIZON + off + 14.0)
+        for i in 1..50u64 {
+            let x = 96.0 + 1408.0 * i.to_f32() / 49.0
+            let t = (x - 800.0) / 704.0
+            let y = HORIZON + off + 14.0 * t * t
+            if i % 2 == 0 { engraved(mut c, last.0, last.1, x, y, 1.4) }
+            last = (x, y)
+        }
+    }
+    // The triangle of lamps.
+    let (t0, t1, t2) = ((800.0f32, 124.0f32), (700.0f32, 274.0f32), (900.0f32, 274.0f32))
+    dashes(mut c, t0.0, t0.1, t1.0, t1.1)
+    dashes(mut c, t0.0, t0.1, t2.0, t2.1)
+    dashes(mut c, t1.0, t1.1, t2.0, t2.1)
+    // The knobs: names, and the signs of the sea and the sun.
+    for i in 0..7u64 { let (x, y) = knob_at(i); burn(mut c, x, y + 40.0, KNOBS[i].1, label(8.6)) }
+    burn(mut c, 572.0, 168.0, "LEVEL", label(7.4))
+    for i in 0..4u64 { let g = group_button(i); burn(mut c, g.x + 17.0, g.y + 34.0, ["POLY", "EXP", "BASS", "SOLO"][i], label(6.6)) }
+    let (sx, sy) = knob_at(2)
+    for w in 0..2u64 { let y0 = sy + 34.0 + w.to_f32() * 5.0; let last = (sx - 40.0, y0); for i in 1..9u64 { let x = sx - 40.0 + i.to_f32() * 2.4; let y = y0 + 1.8 * (i.to_f32() * 1.3).sin(); engraved(mut c, last.0, last.1, x, y, 1.1); last = (x, y) } }
+    let (ux, uy) = knob_at(3)
+    c.disc(ux - 24.0, uy + 40.0, 3.6, BURNT, 0.82)
+    for i in 0..8u64 { let (a, q) = (i.to_f32() / 8.0 * std.f32.TAU).sin_cos(); engraved(mut c, ux - 24.0 + a * 5.8, uy + 40.0 - q * 5.8, ux - 24.0 + a * 9.0, uy + 40.0 - q * 9.0, 1.3) }
+    // The steel domes of the memory and the rest.
+    for (s, word) in [(PLACES.memory, "MEMORY"), (PLACES.store, "WRITE"), (PLACES.push, "PUSH"), (PLACES.off, "ALL OFF")] {
+        dome(mut c, s.x + 16.0, s.y + 13.0, 11.0, true, 0.0, false)
+        burn(mut c, s.x + 16.0, s.y + 42.0, word, label(8.0))
+    }
+    burn(mut c, 578.0, 334.0, "LOW RATE", kit.Type { align: .Right, ..label(8.0) })
+    burn(mut c, 1040.0, 330.0, "ECHO", kit.Type { align: .Left, ..label(8.2) })
+    burn(mut c, 1040.0, 343.0, "REVERB", kit.Type { align: .Left, ..label(8.6) })
+    // The glass.
+    let g = PLACES.glass
+    c.shadow(kit.Plate { x: g.x - 6.0, y: g.y - 3.0, w: g.w + 12.0, h: g.h + 14.0, r: 6.0 }, 8.0, 0.8)
+    c.plate(kit.Plate { x: g.x - 9.0, y: g.y - 9.0, w: g.w + 18.0, h: g.h + 18.0, r: 7.0 }, 0xE8C070, 0x6A4818, 1.0)
+    c.plate(kit.Plate { x: g.x - 5.0, y: g.y - 5.0, w: g.w + 10.0, h: g.h + 10.0, r: 4.0 }, 0x120D08, 0x1C140C, 1.0)
+    c.plate(kit.Plate { x: g.x, y: g.y, w: g.w, h: g.h, r: 2.5 }, 0x0C0A06, 0x0F0C08, 1.0)
+    // The glass ball of the gyroscope: a ring of brass, a dark sphere, and the lines of a level.
+    let (px, py, pr) = PAD_AT
+    c.shadow(kit.Plate { x: px - pr - 6.0, y: py - pr, w: pr * 2.0 + 12.0, h: pr * 2.0 + 12.0, r: pr + 6.0 }, 10.0, 0.85)
+    c.plate(kit.Plate { x: px - pr - 9.0, y: py - pr - 9.0, w: pr * 2.0 + 18.0, h: pr * 2.0 + 18.0, r: pr + 9.0 }, 0xFFE2A0, 0x5E3C10, 1.0)
+    c.plate(kit.Plate { x: px - pr - 3.5, y: py - pr - 3.5, w: pr * 2.0 + 7.0, h: pr * 2.0 + 7.0, r: pr + 3.5 }, 0x120D08, 0x24180C, 1.0)
+    let box = c.area(px - pr, py - pr, pr * 2.0, pr * 2.0)
+    for qy in box.y..box.y + box.h {
+        for qx in box.x..box.x + box.w {
+            let dx = ((qx.to_f32() + 0.5) / c.scale - px) / pr
+            let dy = ((qy.to_f32() + 0.5) / c.scale - py) / pr
+            let q = dx * dx + dy * dy
+            let cover = std.f32.clamp((1.0 - std.f32.sqrt(q)) * pr * c.scale + 0.5, 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let nz = std.f32.sqrt(std.f32.max(1.0 - q, 0.0))
+            let glass = kit.between(0x061A17, 0x2E6E60, std.f32.clamp(0.25 + 0.45 * nz - 0.3 * dy, 0.0, 1.0))
+            let shine = std.f32.pow(std.f32.max(-0.35 * dx - 0.55 * dy + 0.75 * nz, 0.0), 12.0)
+            let i = qy * c.w + qx
+            c.px[i] = kit.between(c.px[i], kit.between(glass, 0xEFFFF8, std.f32.min(shine * 0.6, 0.6)), cover)
+        }
+    }
+    for i in 1..4u64 { c.arc(px, py, pr * i.to_f32() / 4.0, 1.0, 0.0, 1.0, 0xB8F0D8, 0.16) }
+    c.line(px - pr, py, px + pr, py, 1.0, 0xB8F0D8, 0.2)
+    c.line(px, py - pr, px, py + pr, 1.0, 0xB8F0D8, 0.2)
+    burn(mut c, px, py + pr + 26.0, "GYROSCOPE", label(8.6))
+    for t in TURNS { burn(mut c, t.1, t.2 + 35.0, t.3, label(8.2)) }
+    // The engine, and the run of buttons that says where the fingers act.
+    burn(mut c, ENGINE_AT.0, ENGINE_AT.1 + 70.0, "ENGINE", label(9.2))
+    let i = INLAY
+    c.shadow(kit.Plate { x: i.x, y: i.y + 2.0, w: i.w, h: i.h, r: 6.0 }, 8.0, 0.7)
+    c.plate(kit.Plate { x: i.x, y: i.y, w: i.w, h: i.h, r: 6.0 }, 0x0E0B08, 0x1A130C, 1.0)
+    c.outline(kit.Plate { x: i.x, y: i.y, w: i.w, h: i.h, r: 6.0 }, 1.6, 0xB98A3A, 0.9)
+    let pale_label = kit.Type { size: 8.6, ink: 0xD9B878, align: .Middle, bold: true, track: 0.08 }
+    c.print(i.x + i.w * 0.5, TOUCH_ROW.1 - 4.0, "TOUCH TO", kit.Type { size: 9.0, ink: 0xF0D8A0, align: .Middle, bold: true, track: 0.12 })
+    for i in 0..5u64 { c.print(TOUCH_ROW.0 + i.to_f32() * TOUCH_BUTTON + TOUCH_BUTTON * 0.5, TOUCH_ROW.1 + 48.0, ["A", "B", "C", "D", "LEVEL"][i], pale_label) }
+    for p in PINS { c.print(p.1, p.2 - 24.0, p.3, pale_label) }
+    for p in SWITCHES { c.print(p.1, p.2 - 24.0, p.3, pale_label) }
+    emblem(mut c, 490.0, 176.0, 0.78, BURNT, 0.8)
+    c.print(1270.0, 338.0, "TERRAPIN", kit.Type { size: 26.0, ink: BURNT, align: .Middle, bold: true, track: 0.4, a: 0.8 })
+    let _ = kit.draw_annex(mut c, b, controls, groups(), SMALL)
+
+    // The block of the left hand, and the keys.
+    c.plate(kit.Plate { x: 28.0, y: 636.0, w: 170.0, h: 160.0, r: 3.0 }, 0x242822, 0x121512, 1.0)
+    c.print(94.0, 690.0, "BENDER", kit.Type { size: 8.4, ink: PALE, align: .Middle, bold: true, track: 0.1, a: 0.85 })
+    let r = PLACES.ribbon
+    c.plate(kit.Plate { x: r.x, y: r.y, w: r.w, h: r.h, r: 4.0 }, 0x070605, 0x1C1712, 1.0)
+    if PLACES.wheel is .Some(w) {
+        c.plate(kit.Plate { x: w.x + 6.0, y: w.y, w: 10.0, h: w.h, r: 4.0 }, 0x050403, 0x14100C, 1.0)
+        c.print(w.x + 11.0, w.y + w.h + 15.0, "MOD", kit.Type { size: 8.0, ink: PALE, align: .Middle, bold: true, track: 0.1, a: 0.85 })
+    }
+    PLACES.keys.draw(mut c)
+}
+

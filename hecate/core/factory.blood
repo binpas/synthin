@@ -1,0 +1,48 @@
+/// The sounds that come with hecate: thirty-two, and INIT.
+namespace hecate
+
+pub const FACTORY: [kit.Factory; 33] = [
+    // Drones that hold.
+    kit.Factory { name: "THREE ROADS", text: "voices 1;hold 1;tones .35;act_const .5;act_keys 0;key_attack .8;time .42;decay .93;absorb .05;filter .55;blend .6;wear .5;act_agit .3;agit_speed 9;agit_angle .5;filter_agit .5;width 1;reverb_mix .4;reverb_time 9;volume .46" },
+    kit.Factory { name: "TORCH AT MIDNIGHT", text: "tonic -12;tones .62;hold 1;act_const .6;act_keys 0;time .9;decay .96;absorb 0;filter .5;gate_filter 4;bridge .7;agit_speed 12;agit_angle .7;blend .7;tonic_int .12;wear .6;reverb_mix .3;reverb_time 6;volume .72" },
+    kit.Factory { name: "BLACK DOG MOON", text: "tonic -24;tones .85;hold 1;act_const .7;act_keys 0;time 2.2;decay .9;filter .42;blend .55;wear .8;gate_tones 5;bridge .6;width .8;level .9;reverb_mix .3;volume .62" },
+    kit.Factory { name: "CAULDRON", text: "tonic -12;tones .9;hold 1;act_const .35;act_keys 0;act_agit .5;time_mod .45;time .12;decay .8;filter .6;filter_agit .6;blend .8;wear .6;gate_time 1;bridge .3;agit_speed 2.4;agit_angle .2;level .95;reverb_mix .2;volume .62" },
+    kit.Factory { name: "CROSSROADS HUM", text: "voices 1;hold 1;tones .2;act_const .45;act_keys 0;time .6;decay .85;blend .5;filter .7;gate_tonic 5;bridge .12;tonic_int .05;width 1;reverb_mix .35;reverb_time 7;volume .55" },
+    // Haunted plucks.
+    kit.Factory { name: "LOST KEY", text: "tones .45;key_attack .002;key_release .18;time .33;decay .62;absorb .1;filter .62;blend .55;wear .4;gate_filter 4;agit_mode 1;agit_angle .05;agit_speed .6;bridge .5;reverb_mix .25;volume .62" },
+    kit.Factory { name: "GRAVE ROBBER", text: "tones .7;key_attack .001;key_release .12;time .21;decay .7;absorb .2;filter .5;blend .6;wear .7;tonic_int .2;gate_time 5;bridge .35;reverb_mix .2;volume .61" },
+    kit.Factory { name: "OWL WINDOW", text: "tonic 12;tones .12;key_attack .004;key_release .4;time .62;decay .7;absorb .12;filter .7;blend .6;width 1;gate_tones 3;bridge .4;reverb_mix .4;reverb_time 5;volume .54" },
+    // Tape loops.
+    kit.Factory { name: "WORN SPELL", text: "tones .2;act_keys .7;key_attack .3;key_release 1.2;time 1.1;wear 1;filter .45;decay .88;blend .75;gate_time 4;bridge .2;agit_speed 7;reverb_mix .25;volume .78" },
+    kit.Factory { name: "WARPED ORACLE", text: "tones .35;time .55;time_agit .35;agit_speed 5;decay .85;blend .8;wear .7;filter .55;reverb_mix .2;volume .68" },
+    kit.Factory { name: "REEL OF HEKATE", text: "tones .25;key_attack .05;key_release .4;time .8;decay .97;blend 1;absorb .02;filter .62;wear .9;hold 1;reverb_mix .3;volume .61" },
+    // Breathing textures.
+    kit.Factory { name: "SLEEPING WITCH", text: "voices 1;hold 1;act_agit 1;act_keys 0;act_const .15;agit_speed 6;agit_angle .45;tones .3;filter_agit .5;filter .45;time .5;decay .8;blend .6;wear .4;width 1;reverb_mix .4;reverb_time 8;volume .44" },
+    kit.Factory { name: "BREATH OF EREBUS", text: "tonic -12;hold 1;act_const .5;act_keys 0;agit_speed 9;agit_angle .3;tones_agit .5;tones .3;filter .4;filter_agit .6;blend .8;time 1.6;decay .9;absorb .05;level .95;reverb_mix .3;volume .71" },
+    kit.Factory { name: "NIGHT LUNGS", text: "hold 1;act_agit 1;act_keys 0;act_const 0;agit_speed 2.2;agit_angle .4;time_agit .2;decay .75;tones .55;filter .6;blend .6;gate_tonic 4;bridge .08;time .4;volume .61" },
+    // Broken radios.
+    kit.Factory { name: "DEAD STATION", text: "hold 1;act_const .5;act_keys 0;tones 1;time_mod .7;time .09;decay .7;absorb .3;filter .6;blend .9;wear 1;gate_filter 5;bridge .8;drive .2;volume .69" },
+    kit.Factory { name: "WITCH FM", text: "tonic_int .9;act_int .4;act_const .3;act_keys 0;tones .5;time .16;decay .8;blend .9;filter .55;hold 1;wear .6;bridge .5;volume .72" },
+    kit.Factory { name: "NUMBERS STATION", text: "hold 1;act_const 0;act_keys 0;act_agit 1;agit_speed .5;agit_angle .5;tones .95;gate_tonic 4;bridge .6;time .3;decay .6;filter .7;wear .9;blend .6;volume .67" },
+    // Dark basses.
+    kit.Factory { name: "UNDERWORLD LIFT", text: "tonic -24;tones .8;key_release .2;filter .5;blend .25;time .05;decay .5;absorb .1;drive .3;gate_filter 1;bridge .4;reverb_mix .08;volume .56" },
+    kit.Factory { name: "CERBERUS", text: "tonic -24;tones .92;key_release .3;time .06;time_mod .1;decay .75;filter .55;blend .45;width 1;gate_tones 4;agit_speed .35;drive .35;bridge .5;reverb_mix .08;volume .57" },
+    kit.Factory { name: "IRON HOUND", text: "tones .6;porta_on 1;portamento .12;filter .45;filter_agit .7;agit_mode 1;agit_angle .05;agit_speed .8;key_release .12;blend .3;time .03;decay .3;absorb 0;tonic -12;drive .25;volume .44" },
+    // Feedback choirs.
+    kit.Factory { name: "THREE FACES CHOIR", text: "voices 1;tones .25;time .38;decay 1;absorb 0;filter .5;blend .85;tonic_int .12;width 1;key_attack .25;key_release 3;reverb_mix .5;reverb_time 8;volume .74" },
+    kit.Factory { name: "SIREN OF THE DEEP", text: "tonic_int .35;key_attack .6;time .7;decay .97;filter .52;blend .9;gate_time 4;agit_speed 6;bridge .35;reverb_mix .4;volume .73" },
+    kit.Factory { name: "HOLLOW MASS", text: "voices 1;tones .7;time .2;decay .98;filter .4;blend .8;act_keys .8;key_attack .5;key_release 4;width 1;reverb_mix .5;reverb_time 10;volume .72" },
+    // Rhythm machines from the agitation.
+    kit.Factory { name: "CLOCKWORK WITCH", text: "hold 1;act_const .2;act_keys 0;act_agit 1;agit_speed .25;agit_angle .03;gate_tonic 4;bridge .8;tones .5;time .19;decay .5;filter_agit .6;volume .55" },
+    kit.Factory { name: "HEARTBEAT OF THE PIT", text: "tonic -24;tones .85;hold 1;act_const 0;act_keys 0;act_agit 1;agit_speed 1;agit_angle .06;gate_tonic 4;bridge .8;time .16;decay .45;blend .4;volume .69" },
+    kit.Factory { name: "TORCHLIGHT STEP", text: "arp_mode 1;arp_rate 6;act_agit .8;act_keys .3;agit_speed .2;agit_angle .1;tones .5;gate_filter 4;bridge .6;time .2;decay .6;volume .65" },
+    // Playable echoes.
+    kit.Factory { name: "KEYMASTER", text: "tones .3;act_keys .9;key_attack .005;key_release .25;blend .5;time .375;decay .55;absorb .2;filter .6;width .8;wear .3;volume .53" },
+    kit.Factory { name: "DARK ROOM ECHO", text: "tones .2;act_keys 1;key_release .3;time 1.5;decay .6;filter .4;blend .45;volume .58" },
+    kit.Factory { name: "MOONLIT FIFTHS", text: "voices 1;tones .15;time .5;decay .55;blend .5;width 1;reverb_mix .3;volume .41" },
+    // Tender ones.
+    kit.Factory { name: "SILVER LULLABY", text: "tonic 12;tones 0;key_attack .08;key_release 1.2;time .55;decay .6;absorb .2;filter .82;blend .4;reverb_mix .35;wear .15;velocity .6;volume .66" },
+    kit.Factory { name: "CANDLE FOR THE DEAD", text: "tones .08;key_attack .3;key_release 2.5;time 1.2;decay .72;blend .55;filter .6;wear .4;tonic_int .04;tones_agit .1;agit_speed 8;reverb_mix .5;reverb_time 9;volume .59" },
+    kit.Factory { name: "SOFT MOTH", text: "tones .15;key_attack .02;key_release .6;time .25;decay .4;blend .3;filter .9;wear .1;portamento .08;porta_on 1;volume .47" },
+    kit.Factory { name: "INIT", text: "" },
+]

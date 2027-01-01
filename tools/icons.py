@@ -12,7 +12,7 @@ import tempfile
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SYNTHS = ["synth-80", "juniper", "dexter", "minnow", "sibyl", "junebug"]
+SYNTHS = ["synth-80", "juniper", "dexter", "minnow", "sibyl", "junebug", "weasel", "syrinx", "hecate", "terrapin"]
 LINUX = [16, 24, 32, 48, 64, 128, 256, 512]
 WINDOWS = [16, 20, 24, 32, 40, 48, 64, 256]
 # The kinds of pictures in an icns file, and their size in pixels.
@@ -94,9 +94,11 @@ def res(pictures):
 def side(wide, high):
     """The picture beside the first page of the installer for Windows: all icons on dark grey, as a BMP file."""
     ground = [bytearray(bytes((52 - 26 * y // high, 50 - 26 * y // high, 50 - 26 * y // high)) * wide) for y in range(high)]
-    size, gap = 60, (wide - 120) // 3
+    rows = (len(SYNTHS) + 1) // 2
+    size = min(60, high // (rows + 1))
+    gap, space = (wide - size * 2) // 3, (high - rows * size) // (rows + 1)
     for n, synth in enumerate(SYNTHS):
-        left, top = gap + n % 2 * (size + gap), 42 + n // 2 * (size + 25)
+        left, top = gap + n % 2 * (size + gap), space + n // 2 * (size + space)
         for y, row in enumerate(draw(synth, size)):
             for x in range(size):
                 red, green, blue, cover = row[x * 4:x * 4 + 4]

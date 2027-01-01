@@ -1,0 +1,34 @@
+/// The engines that use the FOLD core.
+namespace terrapin
+
+fn fold_plan(alg: u64, l: Lane, g: Glob) -> FoldP {
+    match alg {
+        6 => bramble(l, g)
+        _ => sprout(l, g)
+    }
+}
+
+/// BRAMBLE: FM into a folder with a high-pass in the feedback. A joins the notes into two voices, B is the depth of the modulator, C the fold
+/// and the feedback, D the corner of the high-pass; the sun is the gain into the folder. Lamp 2 opens the low-pass with the envelope, and
+/// then the sea says how far; otherwise the sea is its resonance. Lamp 3 adds the modulator to the wave instead of moving its phase, lamps 4 and 5
+/// choose its pitch, lamp 6 gives it harmonics.
+fn bramble(l: Lane, g: Glob) -> FoldP {
+    let ratios: [f32; 4] = [1.0, 2.0, 0.5, 3.5]
+    let p = FoldP { pitch: l.pitch, r: ratios[(if g.lamp[3] { 1u64 } else { 0 }) + (if g.lamp[4] { 2u64 } else { 0 })], rich_m: lamp(g, 6) * 0.8 }
+    if g.lamp[2] { p.add = l.b * 0.8 } else { p.index = l.b * 2.0 * (1.0 + 0.4 * l.bright) }
+    p.drive = (1.0 + l.c * 3.0) * (1.0 + g.sun * 2.0)
+    p.feed = l.c * 0.9
+    p.high = sweep(l.d, 20.0, 5000.0)
+    if g.lamp[1] { p.cut = std.f32.min(250.0 * kit.pow2(l.env * (3.0 + g.sea * 5.0) + l.bright) * g.slow, 18000.0); p.res = 0.35 }
+    else { p.cut = 7000.0 * g.slow; p.res = g.sea }
+    p.gain = l.env * l.level * 0.4
+    p
+}
+
+/// SPROUT: a folded wave that plays an arpeggio. A lets noise move the phase, B adds the octave below, C folds, D leans the wave from a soft
+/// one into a saw. The LFO shapes every note.
+fn sprout(l: Lane, g: Glob) -> FoldP {
+    let p = FoldP { pitch: l.pitch, noise: l.a * 0.9, sub: l.b * 0.9, rich: l.d, drive: (1.0 + l.c * 9.0) * (1.0 + 0.4 * l.lfo) }
+    p.gain = l.env * l.level * 0.6 * l.lfo
+    p
+}

@@ -1,0 +1,57 @@
+/// A terrapin seen from above, on the green water of a pond: a shell of brown hexagons, four feet, a head and a tail.
+namespace terrapin
+
+fn hexagon(mut c: kit.Canvas, x: f32, y: f32, h: f32, top: u32, foot: u32, line: u32, width: f32) {
+    let points: Vec<(f32, f32)> = Vec.with_capacity(6)
+    for q in 0..6u64 { let a = q.to_f32() / 6.0 * std.f32.TAU; points.push((x + h * a.cos(), y + h * a.sin())) }
+    c.shape(points, top, foot, 1.0)
+    for q in 0..6u64 { let (p0, p1) = (points[q], points[(q + 1) % 6]); c.line(p0.0, p0.1, p1.0, p1.1, width, line, 0.95) }
+}
+
+fn draw_icon(mut c: kit.Canvas, fine: bool) {
+    c.plate(kit.Plate { x: 0.0, y: 0.0, w: 256.0, h: 256.0, r: 0.0 }, 0x3A8A74, 0x0E2E27, 1.0)
+    // Rings on the water.
+    for i in 0..4u64 { c.arc(210.0, 40.0, 26.0 + 22.0 * i.to_f32(), if fine { 1.6 } else { 3.0 }, 0.3, 0.95, 0xBFEBD8, 0.22 - 0.04 * i.to_f32()) }
+    let k: f32 = if fine { 1.0 } else { 1.3 }
+    let y: f32 = if fine { 112.0 } else { 136.0 }
+    let green = 0x7FA04A
+    let dark = 0x2E4720
+    let (rx, ry) = (56.0 * k, 64.0 * k)
+    c.shadow(kit.Plate { x: 128.0 - rx - 14.0 * k, y: y - ry + 10.0 * k, w: (rx + 14.0 * k) * 2.0, h: ry * 2.0, r: rx }, 14.0, 0.7)
+    // Feet, tail and head come out from under the shell.
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (x0, y0) = (128.0 + sx * 38.0 * k, y + sy * 36.0 * k)
+        let (x1, y1) = (128.0 + sx * (if sy < 0.0 { 78.0 } else { 70.0 }) * k, y + sy * (if sy < 0.0 { 58.0 } else { 62.0 }) * k)
+        c.line(x0, y0, x1, y1, 24.0 * k, dark, 1.0)
+        c.line(x0, y0, x1, y1, 20.0 * k, green, 1.0)
+        c.line(x1 - sx * 4.0 * k, y1, x1 - sx * 4.0 * k, y1 + sy * 1.0, 10.0 * k, 0xB4CF80, 0.7)
+    }
+    c.line(128.0, y + ry - 6.0 * k, 131.0 * 1.0, y + ry + 26.0 * k, 9.0 * k, dark, 1.0)
+    c.line(128.0, y + ry - 6.0 * k, 131.0 * 1.0, y + ry + 26.0 * k, 6.0 * k, green, 1.0)
+    c.line(128.0, y - ry + 10.0 * k, 128.0, y - ry - 22.0 * k, 28.0 * k, dark, 1.0)
+    c.line(128.0, y - ry + 10.0 * k, 128.0, y - ry - 22.0 * k, 24.0 * k, green, 1.0)
+    c.disc(128.0, y - ry - 24.0 * k, 17.0 * k, green, 1.0)
+    c.disc(119.0 * 1.0 + (1.0 - k) * 0.0, y - ry - 29.0 * k, 3.6 * k, 0x101810, 1.0)
+    c.disc(137.0, y - ry - 29.0 * k, 3.6 * k, 0x101810, 1.0)
+    if fine { c.disc(120.0, y - ry - 30.0 * k, 1.2, 0xFFFFFF, 0.9); c.disc(138.0, y - ry - 30.0 * k, 1.2, 0xFFFFFF, 0.9) }
+    // The shell: a rim, a carapace, and the plates on it.
+    c.plate(kit.Plate { x: 128.0 - rx - 4.0 * k, y: y - ry - 4.0 * k, w: (rx + 4.0 * k) * 2.0, h: (ry + 4.0 * k) * 2.0, r: rx + 4.0 * k }, 0x5A3514, 0x2A1508, 1.0)
+    c.plate(kit.Plate { x: 128.0 - rx, y: y - ry, w: rx * 2.0, h: ry * 2.0, r: rx }, 0xF0BE6A, 0x9A5C22, 1.0)
+    let h = 17.0 * k
+    let col = h * 1.5
+    let row = h * 1.7321
+    for j in -2..3i32 {
+        for i in -2..3i32 {
+            let cx = 128.0 + i.to_f32() * col
+            let cy = y + j.to_f32() * row + (if i % 2 != 0 { row * 0.5 } else { 0.0 })
+            let dx = (cx - 128.0) / (rx - h * 0.3)
+            let dy = (cy - y) / (ry - h * 0.3)
+            if dx * dx + dy * dy > 1.0 { continue }
+            let mixed = ((i * 7 + j * 13) & 1) == 0
+            hexagon(mut c, cx, cy, h * 0.9, if mixed { 0xE4A650 } else { 0xF6CD80 }, if mixed { 0x8A5020 } else { 0xB87430 }, 0x3A1E0A, if fine { 2.6 } else { 4.0 })
+        }
+    }
+    if fine {
+        c.icon_keys(0xD6D6DA, 0xFAFAFA)
+    }
+}

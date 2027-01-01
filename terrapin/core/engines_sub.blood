@@ -1,0 +1,101 @@
+/// The engines that use the SUB core: saws, triangles and pulses.
+namespace terrapin
+
+fn sub_plan(alg: u64, l: Lane, g: Glob) -> SubP {
+    match alg {
+        3 => prism(l, g)
+        12 => clock(l, g)
+        15 => sundial(l, g)
+        19 => wasp(l, g)
+        21 => gnarl(l, g)
+        22 => swarm(l, g)
+        _ => dewdrop(l, g)
+    }
+}
+
+/// What a sensor that mutes like a sidechain does to a loudness: the voice starts quiet, and comes back the slower the more it is pressed.
+fn duck(l: Lane, amount: f32) -> f32 { 1.0 - amount * fade(l.age, 0.06 + 0.5 * amount) }
+
+/// PRISM: detuned waves through a folder and two resonators. A ducks the sound, B and C tune the resonators over the note, D leans
+/// the triangle into a saw, the sea detunes the twin and the sun makes the light. Lamps 2 and 3 excite the resonators, 4 and 5 tune the
+/// folder, 6 is the super shine.
+fn prism(l: Lane, g: Glob) -> SubP {
+    let drive: [f32; 4] = [0.3, 0.8, 1.5, 3.0]
+    let p = SubP { pitch: l.pitch, skew: 0.5 + 0.48 * l.d, twin: g.sea * g.sea * 35.0, twin_mix: 0.7 }
+    p.tune1 = sweep(l.b, 0.5, 12.0)
+    p.tune2 = sweep(l.c, 1.0, 20.0)
+    let excite: [f32; 4] = [0.0, 0.5, 0.8, 1.0]
+    p.excite = excite[g.level()]
+    p.fold = drive[(if g.lamp[3] { 1u64 } else { 0 }) + (if g.lamp[4] { 2u64 } else { 0 })]
+    p.fold_mix = 0.45
+    p.shine = g.sun * (if g.lamp[5] { 2.5 } else { 1.0 })
+    p.gain = l.env * l.level * 0.45 * duck(l, l.a)
+    p
+}
+
+/// CRICKET CLOCK: three synths with one rhythm each. A closes a low-pass, B drives a shaper, C leans the triangle into a saw, D is the
+/// depth of the rhythmic LFO, which chops the notes and the filter; the sea is the tempo and the sun the resonance.
+fn clock(l: Lane, g: Glob) -> SubP {
+    let p = SubP { pitch: l.pitch, skew: 0.5 + 0.48 * l.c, pulse: 0.3, width: 0.4, sub: 0.25, twin: 7.0, twin_mix: 0.4 }
+    p.drive = 1.0 + l.b * 8.0
+    p.cut = corner(1.0 - l.a, 90.0, 15000.0, l, g) * kit.pow2(0.0 - 2.5 * l.d * (1.0 - l.lfo))
+    p.res = g.sun
+    p.gain = l.env * l.level * 0.5 * chop(l, l.d) / (1.0 + l.b * 1.5)
+    p
+}
+
+/// SUNDIAL: a triangle and a square, each with its own pulse-width LFO, many octaves. A pulls all notes to the lowest or, with lamp 2,
+/// the highest; B brings in the square, C lifts the pitch by octaves, D is the depth of the LFOs. The sea and the sun set their speeds.
+/// Lamp 3 distorts, 4 and 5 tune a folder, 6 gives the attack timbre.
+fn sundial(l: Lane, g: Glob) -> SubP {
+    let goal = (if g.lamp[1] { g.highest } else { g.lowest }) + (l.pitch - l.note)
+    let folds: [f32; 4] = [0.0, 0.5, 1.0, 1.8]
+    let mode = (if g.lamp[3] { 1u64 } else { 0 }) + (if g.lamp[4] { 2u64 } else { 0 })
+    let p = SubP { pitch: l.pitch + (goal - l.pitch) * l.a + l.c * 36.0, skew: 0.5 + 0.45 * l.d * g.lfo, pulse: l.b * 0.9, width: 0.5 + 0.4 * l.d * g.lfo2 }
+    p.fold = folds[mode] + (if g.lamp[5] { 2.0 * l.bite } else { 0.0 })
+    p.fold_mix = if mode > 0 || g.lamp[5] { 0.5 } else { 0.0 }
+    if g.lamp[2] { p.drive = 4.0; p.cut = 18000.0 }
+    p.gain = l.env * l.level * 0.3 / (1.0 + lamp(g, 3) * 1.5)
+    p
+}
+
+/// WASP: a square wave bass with a rhythm. A makes the pitch fall at each note, B sets the width, C lets the envelope open a low-pass,
+/// D is the depth of the LFO; the sea is the tempo and the sun the corner of the filter.
+fn wasp(l: Lane, g: Glob) -> SubP {
+    let p = SubP { pitch: l.pitch + l.fall * l.a * 24.0, tri: 0.0, pulse: 1.0, width: 0.5 - 0.45 * l.b, sub: 0.3 }
+    p.cut = corner(g.sun, 60.0, 9000.0, l, g) * kit.pow2(l.c * 5.0 * l.env - 2.0 * l.d * (1.0 - l.lfo))
+    p.res = 0.3
+    p.gain = l.env * l.level * 0.7 * chop(l, l.d)
+    p
+}
+
+/// GNARL: a saw bass with a resonant low-pass and distortion. A lets noise move the corner, B distorts, C opens the filter, D is the depth of
+/// the LFO; the sea is the tempo and the sun the resonance.
+fn gnarl(l: Lane, g: Glob) -> SubP {
+    let p = SubP { pitch: l.pitch, skew: 0.98, sub: 0.3, shake: l.a }
+    p.drive = 1.0 + l.b * 10.0
+    p.cut = corner(l.c, 260.0, 12000.0, l, g) * kit.pow2(0.0 - 3.0 * l.d * (1.0 - l.lfo))
+    p.res = g.sun
+    p.gain = l.env * l.level * 0.7 * chop(l, l.d) / (1.0 + l.b * 1.5)
+    p
+}
+
+/// SWARM: two saws that go to the two sides. A detunes them, B leans the triangle into a saw, C opens a low-pass, D is the depth of the LFO;
+/// the sea is the tempo and the sun the resonance.
+fn swarm(l: Lane, g: Glob) -> SubP {
+    let p = SubP { pitch: l.pitch, skew: 0.5 + 0.48 * l.b, twin: l.a * 40.0 + 1.5, twin_mix: 1.0, wide: true }
+    p.cut = corner(l.c, 300.0, 14000.0, l, g) * kit.pow2(0.0 - 3.0 * l.d * (1.0 - l.lfo))
+    p.res = g.sun
+    p.gain = l.env * l.level * 0.6 * chop(l, l.d)
+    p
+}
+
+/// DEWDROP: an arpeggio that rings through a resonant filter. A is the reverb, B adds an octave down, C opens the filter, D leans the
+/// triangle into a saw. The LFO shapes every note.
+fn dewdrop(l: Lane, g: Glob) -> SubP {
+    let p = SubP { pitch: l.pitch, skew: 0.5 + 0.48 * l.d, sub: l.b * 0.9 }
+    p.cut = corner(l.c, 120.0, 12000.0, l, g) * kit.pow2(1.5 * l.lfo)
+    p.res = 0.82
+    p.gain = l.env * l.level * 0.9 * l.lfo
+    p
+}

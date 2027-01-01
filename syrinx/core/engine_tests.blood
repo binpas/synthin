@@ -1,0 +1,574 @@
+namespace syrinx
+
+fn board() -> kit.Board { kit.Board.new(model()) }
+/// Plays for a while and gives back the left channel.
+fn hear(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> Vec<f32> {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    l
+}
+fn hear_both(mut e: kit.Engine<Voices>, b: kit.Board, frames: u64) -> (Vec<f32>, Vec<f32>) {
+    let l = kit.zeros(frames)
+    let r = kit.zeros(frames)
+    e.render(b, mut l, mut r)
+    (l, r)
+}
+fn loudest(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { m = std.f32.max(m, x.abs()) }
+    m
+}
+/// How much of the frequency `hz` is in the sound.
+fn tone(xs: [f32], hz: f32) -> f32 {
+    let a: f64 = 0.0
+    let c: f64 = 0.0
+    let w = std.f64.TAU * hz.to_f64() / 48000.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let t = w * i.to_f64()
+        let window = 0.5 - 0.5 * (std.f64.TAU * i.to_f64() / xs.len().to_f64()).cos()
+        a += x.to_f64() * window * t.cos()
+        c += x.to_f64() * window * t.sin()
+    }
+    ((a * a + c * c).sqrt() * 4.0 / xs.len().to_f64()).to_f32()
+}
+/// The controls of a patch: everything off that would colour the sound. Pins come as `row.column` pairs from 1.
+fn patch(text: str) -> kit.Board {
+    let b = board()
+    kit.load_text(b, "reverb_mix 0;spread 0;out1_level 1;out2_level 1;volume .55;$text", false)
+    b
+}
+fn pins(list: [(u32, u32, u32)]) -> str {
+    let out = ""
+    for p in list { out.push("pin.${p.0}.${p.1} ${p.2};") }
+    out
+}
+fn on(note: u32) -> u32 { kit.midi(0x90, note, 100) }
+fn off(note: u32) -> u32 { kit.midi(0x80, note, 0) }
+/// How much of `hz` a patch has while one key is down, in the left channel.
+fn heard(text: str, note: u32, hz: f32) -> f32 {
+    let b = patch(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    tone(hear(mut e, b, 24000)[9600..24000], hz)
+}
+/// The pitch with the most sound near `hz`, and how much.
+fn peak_near(xs: [f32], hz: f32) -> (f32, f32) {
+    let best: (f32, f32) = (0.0, 0.0)
+    for i in 0..121u32 { let f = hz * kit.pow2((i.to_f32() - 60.0) / 240.0); let t = tone(xs, f); if t > best.1 { best = (f, t) } }
+    best
+}
+
+/// The mean of the sound at a few pitches near `hz`, which tells noise of one colour from another.
+fn band(xs: [f32], hz: f32) -> f32 {
+    let t: f32 = 0.0
+    for k in [1.0f32, 1.07, 1.13, 1.19, 1.27, 1.41] { t += tone(xs, hz * k) }
+    t / 6.0
+}
+/// Times at which the loudness of the sound rises over a third of its height, with windows of 5 ms.
+fn rises(xs: [f32]) -> Vec<f32> {
+    let step: u64 = 240
+    let levels: Vec<f32> = []
+    let at: u64 = 0
+    while at + step <= xs.len() { levels.push(loudest(xs[at..at + step])); at += step }
+    let top: f32 = 0.0
+    for l in levels { top = std.f32.max(top, l) }
+    let out: Vec<f32> = []
+    let above = false
+    for i in 0..levels.len() {
+        let now = levels[i] > top * 0.33
+        if now && !above { out.push(i.to_f32() * 0.005) }
+        above = now
+    }
+    out
+}
+/// A list of how often a sound jumps by more than `by` from one sample to the next, counting a jump once.
+fn jumps(xs: [f32], by: f32) -> u64 {
+    let n: u64 = 0
+    let calm: u64 = 99
+    for i in 1..xs.len() {
+        if (xs[i] - xs[i - 1]).abs() > by { if calm > 3 { n += 1 }; calm = 0 } else { calm += 1 }
+    }
+    n
+}
+
+test "without pins there is no sound at all" {
+    let b = board()
+    let e = engine(48000.0)
+    for n in [48u32, 55, 60] { e.midi(b, on(n)) }
+    assert loudest(hear(mut e, b, 24000)) == 0.0
+}
+
+test "a pin from the sine of the first oscillator to the first output plays its pitch and nothing else" {
+    let text = pins([(2, 1, 3)])
+    let there = heard(text, 69, 440.0)
+    assert there > 0.05
+    assert heard(text, 69, 880.0) < 0.01 * there && heard(text, 69, 1320.0) < 0.01 * there
+    // The other waves of that oscillator are not in it.
+    assert heard("$text;o1_square 1", 69, 1320.0) < 0.01 * there
+}
+
+test "every oscillator and the noise have their own sound on their own row" {
+    let square = heard(pins([(1, 1, 3)]), 69, 440.0)
+    assert square > 0.05 && heard(pins([(1, 1, 3)]), 69, 1320.0) > 0.25 * square && heard(pins([(1, 1, 3)]), 69, 880.0) < 0.02 * square
+    let saw = heard("${pins([(3, 1, 3)])}o2_square 0", 69, 440.0)
+    assert saw > 0.05 && heard("${pins([(3, 1, 3)])}o2_square 0", 69, 880.0) > 0.3 * saw
+    let tri = heard("${pins([(4, 1, 3)])}o3_keys 1;o3_tune 261.6256", 69, 440.0)
+    assert tri > 0.05 && heard("${pins([(4, 1, 3)])}o3_keys 1;o3_tune 261.6256", 69, 880.0) < 0.02 * tri
+    let pulse = heard("${pins([(5, 1, 3)])}o3_keys 1;o3_tune 261.6256", 69, 440.0)
+    assert pulse > 0.05 && heard("${pins([(5, 1, 3)])}o3_keys 1;o3_tune 261.6256", 69, 1320.0) > 0.25 * pulse
+    let b = patch("${pins([(6, 1, 3)])}noise 1")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let xs = hear(mut e, b, 48000)[9600..48000]
+    assert band(xs, 1000.0) > 0.0003 && band(xs, 6000.0) > 0.0003 && band(xs, 1000.0) < 3.0 * band(xs, 6000.0)
+}
+
+test "the three strengths of a pin are weak, medium and strong" {
+    let a = [heard(pins([(2, 1, s)]), 69, 440.0) for s in 1..4u32]
+    assert a[0] > 0.01 && a[1] / a[0] > 1.8 && a[1] / a[0] < 2.2 && a[2] / a[1] > 1.8 && a[2] / a[1] < 2.2
+}
+
+test "each pin goes to its own column: the outputs, the pan, and the levels" {
+    // The first output is at the left, the second at the right.
+    for (column, left) in [(1u32, true), (3, false)] {
+        let b = patch("${pins([(2, column, 3)])}out1_pan -1;out2_pan 1")
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let (l, r) = hear_both(mut e, b, 24000)
+        let (a, c) = (tone(l[9600..24000], 440.0), tone(r[9600..24000], 440.0))
+        assert (if left { a } else { c }) > 0.1 && (if left { c } else { a }) < 0.005
+    }
+    // Pan: the joystick moves the first output to the right.
+    let b = patch("${pins([(2, 1, 3), (15, 2, 3)])}joy_y 1;joy_y_level 1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let (l, r) = hear_both(mut e, b, 24000)
+    assert tone(r[9600..24000], 440.0) > 20.0 * tone(l[9600..24000], 440.0)
+    // Level: with the knob at zero, only the matrix opens the output.
+    let quiet = patch("${pins([(2, 1, 3)])}out1_level 0")
+    let e2 = engine(48000.0)
+    e2.midi(quiet, on(69))
+    assert loudest(hear(mut e2, quiet, 24000)) < 1.0e-6
+    for (row, send) in [(7u32, 0u32), (8, 1), (9, 2)] {
+        let amount = [0.0f32; 2]
+        for k in 0..2u32 {
+            let b = patch("${pins([(2, 1, 3), (row, 15, 3)])}out1_level 0")
+            let e = engine(48000.0)
+            match send {
+                0 => e.midi(b, kit.midi(0x90, 69, if k == 0 { 127 } else { 40 }))
+                1 => { e.midi(b, on(69)); e.midi(b, kit.midi(0xD0, if k == 0 { 127 } else { 0 }, 0)) }
+                _ => { e.midi(b, on(69)); e.midi(b, kit.midi(0xB0, 1, if k == 0 { 127 } else { 0 })) }
+            }
+            amount[k] = tone(hear(mut e, b, 24000)[9600..24000], 440.0)
+        }
+        assert amount[0] > 0.05 && amount[1] < 0.5 * amount[0]
+    }
+}
+
+test "a pin to an input that nothing listens to leaves the output silent, and the trapezoid and the second axis of the joystick reach their columns" {
+    // A source in the filter input, but no pin from the filter to an output.
+    let b = patch(pins([(2, 7, 3)]))
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    assert loudest(hear(mut e, b, 24000)) < 1.0e-6
+    // The trapezoid opens the level of the first output, and its sound is gone when the timed envelope is over.
+    let text = "${pins([(2, 1, 3), (11, 15, 3)])}out1_level 0;tz_gate 0;tz_attack .006;tz_on .01;tz_decay .1;tz_level 1"
+    let quick = heard(text, 69, 440.0)
+    let b2 = patch(text)
+    let e2 = engine(48000.0)
+    e2.midi(b2, on(69))
+    let (early, late) = (loudest(hear(mut e2, b2, 2400)), loudest(hear(mut e2, b2, 24000)[12000..24000]))
+    assert early > 0.05 && late < 1.0e-5 && quick < 1.0e-3
+    // The second axis moves the pitch of the first oscillator.
+    assert heard("${pins([(2, 1, 3), (16, 8, 3)])}joy_x 1;joy_x_level 1", 69, 1760.0) > 0.05
+}
+
+test "the frequency inputs lift each oscillator by two octaves at the strongest pin" {
+    // The joystick all the way up, its level wide open.
+    let joy = "joy_y 1;joy_y_level 1"
+    assert heard("${pins([(2, 1, 3), (15, 8, 3)])}$joy", 69, 1760.0) > 0.05 && heard("${pins([(2, 1, 3), (15, 8, 3)])}$joy", 69, 440.0) < 0.01
+    assert heard("${pins([(2, 1, 3), (15, 8, 1)])}$joy", 69, 440.0 * 1.4142) > 0.05
+    let saw = "${pins([(3, 1, 3), (15, 9, 3)])}o2_square 0;$joy"
+    assert peak_near(hear_of(saw, 69), 1760.0).1 > 0.05 && tone(hear_of(saw, 69), 440.0) < 0.01
+    let slow = "${pins([(4, 1, 3), (15, 10, 3)])}o3_keys 1;o3_tune 261.6256;$joy"
+    assert heard(slow, 60, 1046.5) > 0.05 && heard(slow, 60, 261.6) < 0.01
+}
+fn hear_of(text: str, note: u32) -> Vec<f32> {
+    let b = patch(text)
+    let e = engine(48000.0)
+    e.midi(b, on(note))
+    hear(mut e, b, 24000)[9600..24000].to_vec()
+}
+
+test "the shape input widens the pulse, and the switch picks which wave it bends" {
+    let base = "${pins([(1, 1, 3)])}o1_sine 0;o1_bends 0"
+    let plain = heard(base, 45, 220.0) / heard(base, 45, 110.0)
+    assert plain < 0.02
+    let moved = "${pins([(1, 1, 3), (15, 11, 3)])}o1_sine 0;joy_y 1;joy_y_level 1"
+    assert heard("$moved;o1_bends 0", 45, 220.0) / heard("$moved;o1_bends 0", 45, 110.0) > 0.3
+    // The switch at the sine leaves the pulse alone.
+    assert heard("$moved;o1_bends 2", 45, 220.0) / heard("$moved;o1_bends 2", 45, 110.0) < 0.02
+    // The knob alone bends the pulse of the second oscillator too.
+    let two = "${pins([(3, 1, 3)])}o2_saw 0;o2_bends 0"
+    assert heard("$two;o2_shape 0", 45, 220.0) < 0.02 * heard("$two;o2_shape 0", 45, 110.0) && heard("$two;o2_shape 1", 45, 220.0) > 0.2 * heard("$two;o2_shape 1", 45, 110.0)
+}
+
+test "the sine bends into a sharkfin, and the saw doubles" {
+    let sine = "${pins([(2, 1, 3)])}o1_bends 1"
+    assert heard("$sine;o1_shape 0", 45, 220.0) < 0.01 * heard("$sine;o1_shape 0", 45, 110.0)
+    for shape in [1.0f32, -1.0] { assert heard("$sine;o1_shape $shape", 45, 220.0) > 0.08 * heard("$sine;o1_shape $shape", 45, 110.0) }
+    let b = patch("${pins([(3, 1, 3)])}o2_square 0;o2_shape 1;o2_bends 1")
+    let e = engine(48000.0)
+    e.midi(b, on(57))
+    let xs = hear(mut e, b, 96000)[9600..96000]
+    // Two saws a little apart beat: the loudness of each period changes.
+    let (lo, hi) = (1.0e9f32, 0.0f32)
+    for k in 0..8u64 { let t = loudest(xs[k * 10000..k * 10000 + 3000]); lo = std.f32.min(lo, t); hi = std.f32.max(hi, t) }
+    assert hi > 0.03 && lo > 0.0
+}
+
+test "the ring modulator gives the sum and the difference, and neither of the two" {
+    // 440 Hz in, against 550 Hz of the square of the second oscillator.
+    let text = "${pins([(2, 5, 3), (13, 1, 3)])}o2_tune 386.3137;o2_saw 0;ring_b 0;ring_level 1;o1_sine .8"
+    let b = patch("$text;${pins([(3, 1, 0)])}")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let xs = hear(mut e, b, 96000)[9600..96000]
+    let sum = tone(xs, 990.0)
+    let diff = tone(xs, 110.0)
+    assert sum > 0.03 && diff > 0.03
+    assert tone(xs, 440.0) < 0.1 * sum && tone(xs, 550.0) < 0.1 * sum
+}
+
+test "the source of the ring modulator follows its switch" {
+    // The noise at B: the sound is noise and not a line.
+    let b = patch("${pins([(2, 5, 3), (13, 1, 3)])}ring_b 2;ring_level 1;noise 1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let xs = hear(mut e, b, 48000)[9600..48000]
+    assert tone(xs, 440.0) < 0.003 && band(xs, 1000.0) > 0.0002
+}
+
+fn db(flat: f32, text: str, note: u32, hz: f32) -> f32 { 20.0 * std.f32.log10(heard(text, note, hz) / flat) }
+test "the filter falls by 24 decibels for each octave, and its two corners are where the knobs say" {
+    let probe = "${pins([(2, 7, 3), (10, 1, 3)])}o1_sine .35;res 0;filter_level 1"
+    let flat = heard("$probe;lpf 20000", 69, 440.0)
+    assert flat > 0.003
+    // Four equal poles are 12 decibels down at the corner, and 28 an octave higher.
+    assert (db(flat, "$probe;lpf 440", 69, 440.0) + 12.04).abs() < 1.2
+    assert (db(flat, "$probe;lpf 440", 81, 880.0) - db(flat, "$probe;lpf 20000", 81, 880.0) + 27.96).abs() < 1.5
+    // The high-pass is of two poles: 3 decibels at the corner, 12 an octave below.
+    assert (db(flat, "$probe;hpf 440", 69, 440.0) + 3.01).abs() < 0.8
+    assert (db(flat, "$probe;hpf 880", 69, 440.0) + 12.3).abs() < 1.2
+}
+
+test "at full resonance the filter whistles, and plays in tune with the keys" {
+    for (keys, note, hz) in [(0.0f32, 60u32, 440.0f32), (1.0, 72, 880.0), (1.0, 48, 220.0)] {
+        let b = patch("${pins([(10, 1, 3)])}res 1;lpf 440;filter_keys $keys;filter_level 1")
+        let e = engine(48000.0)
+        e.midi(b, on(note))
+        let _ = hear(mut e, b, 72000)
+        let (at, much) = peak_near(hear(mut e, b, 48000), hz)
+        assert much > 0.02 && at > hz * 0.9 && at < hz * 1.03
+    }
+}
+
+test "the switch of the filter tells which corner the input moves" {
+    let sweep = "${pins([(2, 7, 3), (10, 1, 3), (15, 14, 3)])}o1_sine .35;res 0;filter_level 1;lpf 880;joy_y 1;joy_y_level 1"
+    let by = [heard("$sweep;filter_cv $i", 93, 1760.0) for i in 0..3u32]
+    assert by[0] < 0.2 * by[1] && by[0] < 0.2 * by[2] && by[1] > 0.01
+}
+
+test "the trapezoid loops with the sum of its four times, and waits when its off time is longest" {
+    let env = "${pins([(2, 4, 3), (12, 1, 3)])}o1_sine 1;tz_gate 0;tz_attack .1;tz_on .1;tz_decay .2;tz_signal 1"
+    let b = patch("$env;tz_off .1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let t = rises(hear(mut e, b, 192000))
+    assert t.len() >= 6
+    for i in 1..t.len() { assert (t[i] - t[i - 1] - 0.5).abs() < 0.02 }
+    let b2 = patch("$env;tz_off 1.3")
+    let e2 = engine(48000.0)
+    e2.midi(b2, on(69))
+    assert rises(hear(mut e2, b2, 192000)).len() == 1
+    // A key that is up lets it finish its round and stop.
+    e.midi(b, off(69))
+    let _ = hear(mut e, b, 72000)
+    assert loudest(hear(mut e, b, 9600)) < 1.0e-6
+}
+
+test "with the gate, the trapezoid stays on while the key is down" {
+    let b = patch("${pins([(2, 4, 3), (12, 1, 3)])}o1_sine 1;tz_gate 1;tz_attack .02;tz_on .01;tz_decay .2;tz_signal 1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let _ = hear(mut e, b, 48000)
+    let held = loudest(hear(mut e, b, 4800))
+    e.midi(b, off(69))
+    let _ = hear(mut e, b, 24000)
+    assert held > 0.1 && loudest(hear(mut e, b, 4800)) < 0.01 * held
+}
+
+test "the decay input of the matrix makes the trapezoid fall slower" {
+    let text = "${pins([(2, 4, 3), (12, 1, 3)])}o1_sine 1;tz_gate 0;tz_attack .01;tz_on .01;tz_decay .1;tz_signal 1;tz_off 1.3"
+    let late = [0.0f32; 2]
+    for k in 0..2u32 {
+        let b = patch(if k == 0 { text } else { "$text;${pins([(15, 12, 3)])}joy_y 1;joy_y_level 1" })
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        late[k] = loudest(hear(mut e, b, 48000)[12000..16000])
+    }
+    assert late[0] < 0.01 && late[1] > 0.015
+}
+
+test "the first oscillator starts the second over when it is synchronized" {
+    let text = "${pins([(3, 1, 3)])}o2_square 0;o2_tune 701.955"
+    assert heard("$text;sync 0", 69, 660.0) > 5.0 * heard("$text;sync 0", 69, 440.0)
+    assert heard("$text;sync 1", 69, 440.0) > 5.0 * heard("$text;sync 1", 69, 660.0)
+}
+
+test "sample and hold holds a value until the next beat, and the gate switch waits for a key" {
+    let text = "${pins([(6, 13, 3), (5, 1, 3)])}noise 1;sh_level 1;sh_out 1;sh_rate 50"
+    let b = patch("$text;sh_gate 0")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let _ = hear(mut e, b, 4800)
+    let free = jumps(hear(mut e, b, 48000), 0.02)
+    assert free > 35 && free < 65
+    let b2 = patch("$text;sh_gate 1")
+    let e2 = engine(48000.0)
+    e2.midi(b2, on(60))
+    let _ = hear(mut e2, b2, 4800)
+    assert jumps(hear(mut e2, b2, 48000), 0.02) < 3
+}
+
+/// The pitch of each of the first steps: the one of four that has the most of its tone.
+fn which(text: str, key: u32, steps: u64) -> Vec<u64> {
+    let notes = [261.6256f32, 329.6276, 391.9954, 523.2511]
+    let b = patch(text)
+    let e = engine(48000.0)
+    e.midi(b, on(key))
+    let xs = hear(mut e, b, 12000 * (steps + 1))
+    let out: Vec<u64> = []
+    for s in 0..steps {
+        let w = xs[12000 * s + 3000..12000 * s + 11000]
+        let best: u64 = 9
+        let top: f32 = 0.0
+        for k in 0..4u64 { let t = tone(w, notes[k] * kit.pow2((key.to_f32() - 60.0) / 12.0)); if t > top { top = t; best = k } }
+        out.push(best)
+    }
+    out
+}
+test "the sequencer plays its steps in the order of its direction, on top of the held note" {
+    let base = "${pins([(2, 1, 3)])}seq_on 1;seq_rate 4;seq_length 4;step1 1;step2 5;step3 8;step4 13"
+    // The pitch of each step: the step that has the most of its tone.
+    let forward = which("$base;seq_direction 0", 60, 5)
+    assert forward == [0u64, 1, 2, 3, 0]
+    assert which("$base;seq_direction 1", 60, 5) == [3u64, 2, 1, 0, 3]
+    assert which("$base;seq_direction 2", 60, 8) == [0u64, 1, 2, 3, 2, 1, 0, 1]
+    assert which("$base;seq_direction 0", 62, 4) == [0u64, 1, 2, 3]
+    let random = which("$base;seq_direction 3", 60, 12)
+    let seen = [false; 4]
+    for n in random { assert n < 4; seen[n] = true }
+    assert seen[0] && seen[1] && seen[2] && seen[3]
+    // A shorter run and a rest.
+    assert which("$base;seq_length 2;step2 0", 60, 4)[0] == 0
+}
+
+test "the sequencer strikes the trapezoid at every step and not at rests" {
+    let b = patch("${pins([(2, 4, 3), (12, 1, 3)])}o1_sine 1;seq_on 1;seq_rate 4;seq_length 4;step1 1;step2 0;step3 1;step4 0;tz_gate 1;tz_attack .01;tz_decay .03;tz_signal 1")
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let t = rises(hear(mut e, b, 96000))
+    assert t.len() == 4 && (t[1] - t[0] - 0.5).abs() < 0.03
+}
+
+test "the delay answers after its time, and keeps repeating by its feedback" {
+    let text = "${pins([(2, 6, 3), (14, 1, 3)])}o1_sine 1;fx_time .2;fx_level 1;fx_feed .5;fx_kind 0"
+    let b = patch(text)
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    let xs = hear(mut e, b, 48000)
+    assert loudest(xs[0..6000]) < 0.01
+    let first = loudest(xs[12000..20000])
+    assert first > 0.05
+    // The second repeat is the first one times the feedback, a little darker.
+    let second = loudest(xs[22000..30000])
+    assert second > 0.0 && second < 1.6 * first
+    for kind in 0..2u32 {
+        let b2 = patch("$text;fx_kind $kind")
+        let e2 = engine(48000.0)
+        e2.midi(b2, on(69))
+        assert loudest(hear(mut e2, b2, 48000)[12000..20000]) > 0.05
+    }
+}
+
+test "the delay in a loop through the matrix stays finite, and ends after the keys" {
+    let text = "${pins([(2, 6, 3), (14, 6, 3), (14, 1, 3), (13, 6, 3), (5, 6, 2)])}o1_sine 1;fx_time .07;fx_level 1;fx_feed 1;fx_kind 1"
+    let b = patch(text)
+    let e = engine(48000.0)
+    e.midi(b, on(69))
+    for x in hear(mut e, b, 96000) { assert x.abs() <= 1.0 }
+    e.midi(b, off(69))
+    for x in hear(mut e, b, 48000 * 16) { assert x.abs() <= 1.0 }
+    assert e.sounding() == 0
+}
+
+test "the tilt of an output darkens to the left and thins to the right" {
+    let text = "${pins([(2, 1, 3)])}"
+    let high = heard(text, 112, 5274.0)
+    let low = heard(text, 45, 110.0)
+    assert heard("$text;out1_tone -1", 112, 5274.0) < 0.05 * high && heard("$text;out1_tone -1", 45, 110.0) > 0.8 * low
+    assert heard("$text;out1_tone 1", 45, 110.0) < 0.05 * low && heard("$text;out1_tone 1", 112, 5274.0) > 0.6 * high
+}
+
+/// How much low and high sound a noise of this colour has.
+fn spectrum(tone_at: f32) -> (f32, f32) {
+    let b = patch("${pins([(6, 1, 3)])}noise 1;noise_tone $tone_at")
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let xs = hear(mut e, b, 96000)[9600..96000]
+    (band(xs, 200.0), band(xs, 8000.0))
+}
+test "the noise has a colour: dark to the left, bright to the right" {
+    let (dark_low, dark_high) = spectrum(-1.0)
+    let (mid_low, mid_high) = spectrum(0.0)
+    let (light_low, light_high) = spectrum(1.0)
+    assert dark_low / dark_high > 3.0 * (mid_low / mid_high) && light_low / light_high < 0.4 * (mid_low / mid_high)
+}
+
+test "mono plays one lane, poly plays them all" {
+    for (voices, count) in [(0u32, 1u64), (1, 3)] {
+        let b = patch("${pins([(2, 1, 3)])}assign $voices")
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60] { e.midi(b, on(n)) }
+        let _ = hear(mut e, b, 4800)
+        assert e.sounding() == count
+    }
+}
+
+test "a held key drones with the hold switch, and ends without it" {
+    for (hold, drones) in [(0u32, false), (1, true)] {
+        let b = patch("${pins([(2, 1, 3)])}hold $hold")
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let _ = hear(mut e, b, 9600)
+        e.midi(b, off(69))
+        let _ = hear(mut e, b, 48000)
+        assert (loudest(hear(mut e, b, 4800)) > 0.01) == drones
+    }
+}
+
+test "a patch without the trapezoid ends with its key, and one with it rings out the decay" {
+    let plain = patch("${pins([(2, 1, 3)])}tz_decay 2")
+    let e = engine(48000.0)
+    e.midi(plain, on(69))
+    let _ = hear(mut e, plain, 9600)
+    e.midi(plain, off(69))
+    let _ = hear(mut e, plain, 24000)
+    assert loudest(hear(mut e, plain, 4800)) < 1.0e-6
+    let shaped = patch("${pins([(2, 4, 3), (12, 1, 3)])}tz_decay 1;tz_signal 1;o1_sine 1")
+    let e2 = engine(48000.0)
+    e2.midi(shaped, on(69))
+    let _ = hear(mut e2, shaped, 9600)
+    e2.midi(shaped, off(69))
+    let _ = hear(mut e2, shaped, 24000)
+    assert loudest(hear(mut e2, shaped, 4800)) > 0.02
+}
+
+test "pitch and tune follow the keys in octaves and cents" {
+    for (text, hz) in [("o1_octave 0", 440.0f32), ("o1_octave -2", 110.0), ("o1_octave 1", 880.0), ("o1_tune 1200", 880.0), ("tune 100", 466.16)] {
+        let b = patch("${pins([(2, 1, 3)])}$text")
+        let e = engine(48000.0)
+        e.midi(b, on(69))
+        let _ = hear(mut e, b, 9600)
+        let (at, much) = peak_near(hear(mut e, b, 48000), hz)
+        assert much > 0.05 && (at - hz).abs() < 0.6
+    }
+}
+
+test "any position of the controls gives a finite sound inside the limits" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = board()
+    let e = engine(if seed % 2 == 0 { 48000.0 } else { 96000.0 })
+    for round in 0..12u32 {
+        for i in 0..CONTROL_COUNT {
+            let at = std.f32.clamp(rng.range_f32(-0.4, 1.4), 0.0, 1.0)
+            // Pins are rare, or all sound would be a loop.
+            b.set_param(i, if i >= PINS { (if rng.range_f32(0.0, 1.0) < 0.12 { at } else { 0.0 }) } else { at })
+        }
+        for k in 0..5u32 { e.midi(b, kit.midi(0x90, (round * 17 + k * 23) % 128, 1 + k * 31)) }
+        e.midi(b, kit.midi(0xD0, 127, 0))
+        e.midi(b, kit.midi(0xB0, 1, 127))
+        for x in hear(mut e, b, 6007) { assert x.abs() <= 1.0 }
+        for k in 0..5u32 { e.midi(b, off((round * 17 + k * 23) % 128)) }
+    }
+}
+test "all pins at the strongest setting still give a finite sound inside the limits" {
+    let b = board()
+    for i in PINS..CONTROL_COUNT { b.set_param(i, 1.0) }
+    for (i, at) in [(FX_FEED, 1.0f32), (RES, 1.0), (FX_LEVEL, 1.0), (O1_SQUARE, 1.0), (NOISE, 1.0), (LPF, 1.0), (RING_LEVEL, 1.0), (FILTER_LEVEL, 1.0), (TZ_LEVEL, 1.0), (JOY_Y_LEVEL, 1.0), (JOY_X_LEVEL, 1.0), (OUT1_LEVEL, 1.0), (OUT2_LEVEL, 1.0)] { b.set_param(i, at) }
+    let e = engine(48000.0)
+    for n in [48u32, 60, 67] { e.midi(b, on(n)) }
+    e.midi(b, kit.midi(0xB0, 1, 127))
+    for x in hear(mut e, b, 96000) { assert x.abs() <= 1.0 }
+}
+
+test "every factory sound names real controls, plays, and ends when its keys are up unless it drones" {
+    let table = model()
+    assert FACTORY.len() == 33 && FACTORY[32].name == "INIT" && table.first == 32
+    for i in 0..FACTORY.len() {
+        for item in FACTORY[i].text.split(";") { if !item.is_empty() { assert table.find(item.split(" ")[0]) is .Some(_) } }
+        let b = board()
+        kit.load_factory(b, i)
+        let e = engine(48000.0)
+        for n in [48u32, 55, 60, 64] { e.midi(b, on(n)) }
+        let xs = hear(mut e, b, 96000)
+        assert loudest(xs) > 0.03 && loudest(xs) < 0.99
+        // Then the keys go up: what drones has the hold switch.
+        for n in [48u32, 55, 60, 64] { e.midi(b, off(n)) }
+        let _ = hear(mut e, b, 48000 * 14)
+        let _ = hear(mut e, b, 4800)
+        assert (e.sounding() > 0) == (b.plain(HOLD) > 0.5)
+    }
+}
+
+test "sounds are saved and loaded again with all their controls, pins included" {
+    for i in 0..FACTORY.len() {
+        let a = board()
+        kit.load_factory(a, i)
+        let b = board()
+        kit.load_text(b, kit.save_text(a, false), false)
+        for id in 0..CONTROL_COUNT { assert (a.param(id) - b.param(id)).abs() < 0.00002 }
+    }
+}
+
+test "the audio thread never allocates" {
+    let b = patch("${pins([(1, 7, 3), (10, 4, 3), (12, 1, 3), (14, 6, 2), (14, 1, 2), (6, 13, 1), (5, 14, 1)])}arp_mode 3;arp_rate 20;seq_on 1;fx_feed .8;tz_gate 0;tz_off .1;assign 1")
+    let e = engine(48000.0)
+    let l = kit.zeros(512)
+    let r = kit.zeros(512)
+    e.midi(b, on(60))
+    e.render(b, mut l, mut r)
+    let before = std.perf.heap_allocs()
+    for n in 0..60u32 {
+        e.midi(b, on(40 + n))
+        e.render(b, mut l, mut r)
+        e.midi(b, off(38 + n))
+        b.set_param(LPF, n.to_f32() / 60.0)
+        if n == 30 { b.set_param(ARP_MODE, 0.0); b.set_param(ASSIGN, 0.0) }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+pub fn bench_eight_voices(mut t: std.perf.Bencher) -> u64 {
+    let b = patch("${pins([(1, 7, 3), (2, 7, 2), (3, 7, 2), (10, 4, 3), (12, 1, 3), (12, 3, 2), (14, 6, 2), (6, 13, 1), (5, 14, 1), (13, 5, 1), (4, 8, 1)])}assign 1;tz_gate 0;tz_off .1")
+    let e = engine(48000.0)
+    let l = kit.zeros(480)
+    let r = kit.zeros(480)
+    for n in 0..8u32 { e.midi(b, on(40 + n * 5)) }
+    // Ten milliseconds of sound for each step.
+    while t.step() { e.render(b, mut l, mut r) }
+    l[7].to_bits().to_u64()
+}

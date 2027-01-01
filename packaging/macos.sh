@@ -43,15 +43,15 @@ cat > "$work/distribution.xml" <<XML
 <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
 <volume-check><allowed-os-versions><os-version min="15.0"/></allowed-os-versions></volume-check>
 <choices-outline><line choice="apps">$apps</line><line choice="units">$units</line><line choice="plugins">$plugins</line></choices-outline>
-<choice id="apps" title="Programs" description="Six synthesizers for the folder Applications."/>
-<choice id="units" title="Audio Units" description="The same six for GarageBand, Logic Pro and other music software, in Library/Audio/Plug-Ins/Components."/>
-<choice id="plugins" title="VST3 plugins" description="The same six for Cubase, Reaper, Bitwig and other music software, in Library/Audio/Plug-Ins/VST3."/>
+<choice id="apps" title="Programs" description="Ten synthesizers for the folder Applications."/>
+<choice id="units" title="Audio Units" description="The same ten for GarageBand, Logic Pro and other music software, in Library/Audio/Plug-Ins/Components."/>
+<choice id="plugins" title="VST3 plugins" description="The same ten for Cubase, Reaper, Bitwig and other music software, in Library/Audio/Plug-Ins/VST3."/>
 $choices</installer-gui-script>
 XML
 productbuild --quiet --distribution "$work/distribution.xml" --package-path "$work/parts" "$work/image/Install synthin.pkg"
 cp packaging/THIRD-PARTY.txt "$work/image/Third-party licenses.txt"
 cat > "$work/image/Read me first.txt" <<TEXT
-synthin $version: synth-80, Juniper, Dexter, Minnow, Sibyl and Junebug
+synthin $version: synth-80, Juniper, Dexter, Minnow, Sibyl, Junebug, Weasel, Syrinx, Hecate and Terrapin
 
 For a Mac with Apple silicon and macOS 15 or newer.
 

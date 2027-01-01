@@ -23,7 +23,7 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "Six synthesizers"
+!define MUI_WELCOMEPAGE_TITLE "Ten synthesizers"
 !define MUI_WELCOMEPAGE_TEXT "This installs synth-80, Juniper, Dexter, Minnow, Sibyl and Junebug, each as a program and as a VST3 plugin.$\r$\n$\r$\nClose your music software first, if it is open."
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_WELCOMEFINISHPAGE_BITMAP "side.bmp"
@@ -46,6 +46,10 @@ VIAddVersionKey LegalCopyright ""
     !insertmacro ${WHAT} "minnow"
     !insertmacro ${WHAT} "sibyl"
     !insertmacro ${WHAT} "junebug"
+    !insertmacro ${WHAT} "weasel"
+    !insertmacro ${WHAT} "syrinx"
+    !insertmacro ${WHAT} "hecate"
+    !insertmacro ${WHAT} "terrapin"
 !macroend
 !macro PROGRAM NAME
     Section "${NAME}"

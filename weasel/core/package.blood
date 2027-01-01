@@ -1,0 +1,6 @@
+/// weasel: its controls, voices, sounds and panel.
+Package {
+    name: "weasel"
+    version: "0.3.0"
+    deps: [Dep { name: "kit" }]
+}

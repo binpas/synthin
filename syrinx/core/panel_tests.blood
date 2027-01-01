@@ -1,0 +1,219 @@
+namespace syrinx
+
+fn panel(b: kit.Board) -> kit.Panel<Face> { kit.panel(Face.new(b), b) }
+fn apart(a: kit.Spot, x: f32, y: f32, w: f32, h: f32) -> bool { a.x + a.w <= x || x + w <= a.x || a.y + a.h <= y || y + h <= a.y }
+
+test "every control has a place of its own, inside the panel, and the pad holds two" {
+    let b = board()
+    let p = panel(b)
+    // The joystick is one field for two controls.
+    assert p.controls.len() == CONTROL_COUNT - 1
+    for id in 0..CONTROL_COUNT { let times: u64 = 0; for k in p.controls { if k.id == id { times += 1 } }; assert times == (if id == JOY_X { 0 } else { 1 }) }
+    for i in 0..p.controls.len() {
+        let a = p.controls[i]
+        assert a.x >= 20.0 && a.x + a.w <= SIZE.0 - 20.0 && a.y >= 0.0 && a.y + a.h <= SIZE.1
+        for j in 0..i { let o = p.controls[j]; assert a.x + a.w <= o.x + 0.01 || o.x + o.w <= a.x + 0.01 || a.y + a.h <= o.y + 0.01 || o.y + o.h <= a.y + 0.01 }
+        for s in [PLACES.store, PLACES.memory, PLACES.push, PLACES.off, PLACES.glass, PLACES.ribbon, PLACES.wheel ?? PLACES.ribbon] { assert apart(s, a.x, a.y, a.w, a.h) }
+        // The keys have the foot of the panel.
+        assert a.y + a.h <= PLACES.keys.y
+    }
+    // The lamps of the meter and of the steps are not in the way of anything that a hand moves.
+    for i in 0..p.controls.len() { for n in 0..2u64 { assert apart(PLACES.lamps[n], p.controls[i].x, p.controls[i].y, p.controls[i].w, p.controls[i].h) } }
+}
+
+test "the pins are 256 in a block that is last, with a name on the glass that says where they go" {
+    let b = board()
+    assert CONTROL_COUNT == PINS + 256
+    let names: Vec<str> = []
+    for r in 0..16u64 { for c in 0..16u64 {
+        let id = pin_id(r, c)
+        assert b.spec(id).key == "pin.${r + 1}.${c + 1}" && b.spec(id).steps == 3 && b.spec(id).choice(3) == "STRONG"
+        names.push(b.model.long_name(id))
+    } }
+    for i in 0..256u64 { for j in 0..i { assert names[i] != names[j] } }
+    assert names[12 * 16 + 5] == "RING > FX IN" && names[0] == "OSC1 SQR > OUT 1"
+    // Each name fits on the tube beside its value.
+    for n in names { assert kit.dots_wide(n) + 40 <= 160 }
+}
+
+test "a press on a pin goes to the next strength, and Shift goes back" {
+    let b = board()
+    let p = panel(b)
+    let (x, y) = pin_at(3, 9)
+    for want in [1.0f32, 2.0, 3.0, 0.0, 1.0] { p.press(b, x, y, .Left, false); p.release(b); assert b.plain(pin_id(3, 9)) == want }
+    p.press(b, x, y, .Left, true)
+    p.release(b)
+    assert b.plain(pin_id(3, 9)) == 0.0
+    // No other pin moved.
+    let set: u64 = 0
+    for i in PINS..CONTROL_COUNT { if b.plain(i) > 0.0 { set += 1 } }
+    assert set == 0
+}
+
+test "a knob follows the hand, a rocker goes to the place under the mouse, and a step slider to its height" {
+    let b = board()
+    let p = panel(b)
+    for pr in PARTS {
+        if pr.make == .Knob {
+            b.set_param(pr.id, 0.2)
+            p.press(b, pr.x, pr.y, .Left, false)
+            p.drag(b, pr.x, pr.y - 40.0, false)
+            p.release(b)
+            assert b.param(pr.id) > 0.2 + 0.2
+        } else {
+            let n = b.spec(pr.id).steps.to_u64() + 1
+            let slot: f32 = if n == 2 { 22.0 } else { 17.0 }
+            for i in 0..n {
+                let before = b.plain(pr.id)
+                p.press(b, pr.x, pr.y - slot * n.to_f32() * 0.5 + (i.to_f32() + 0.5) * slot, .Left, false)
+                p.release(b)
+                // A switch of two places turns over with each press; one of three goes to the place that is pressed.
+                assert b.plain(pr.id) == (if n == 2 { 1.0 - before } else { i.to_f32() })
+            }
+        }
+    }
+    for i in 0..16u64 {
+        let x = STEP_X + i.to_f32() * STEP_DX
+        b.set_param(STEP + i, 0.0)
+        p.press(b, x, STEP_Y + STEP_SLOT + STEP_THROW, .Left, false)
+        p.drag(b, x, STEP_Y + STEP_SLOT, false)
+        p.release(b)
+        assert b.plain(STEP + i) == 37.0
+    }
+}
+
+test "one drag of the joystick moves both of its controls, and a double click puts it back" {
+    let b = board()
+    let p = panel(b)
+    p.press(b, JOY.x + JOY.w * 0.5, JOY.y + JOY.h * 0.5, .Left, false)
+    assert b.plain(JOY_Y).abs() < 0.02 && b.plain(JOY_X).abs() < 0.02
+    p.drag(b, JOY.x + JOY.w, JOY.y, false)
+    assert b.plain(JOY_Y) == 1.0 && b.plain(JOY_X) == 1.0
+    p.drag(b, JOY.x, JOY.y + JOY.h, false)
+    assert b.plain(JOY_Y) == -1.0 && b.plain(JOY_X) == -1.0
+    p.drag(b, JOY.x + JOY.w * 0.25, JOY.y + JOY.h * 0.2, false)
+    assert (b.plain(JOY_X) + 0.5).abs() < 0.01 && (b.plain(JOY_Y) - 0.6).abs() < 0.01
+    // The hand leaves: the host is told about both.
+    p.release(b)
+    let begun: u64 = 0
+    for ed in p.edits { if ed.stroke == .Begin { begun += 1 } }
+    assert begun == 2
+    let q = panel(b)
+    q.press(b, JOY.x + 10.0, JOY.y + 10.0, .Left, false)
+    q.release(b)
+    assert b.plain(JOY_Y) > 0.8 && b.plain(JOY_X) < -0.8
+    q.press(b, JOY.x + 10.0, JOY.y + 10.0, .Left, false)
+    q.release(b)
+    assert b.plain(JOY_Y) == 0.0 && b.plain(JOY_X) == 0.0
+}
+
+test "the bender springs back, and the wheel stays where it is left" {
+    let b = board()
+    let p = panel(b)
+    let e = engine(48000.0)
+    for (s, word, rests) in [(PLACES.ribbon, kit.Word.Bend, true), (PLACES.wheel ?? PLACES.ribbon, kit.Word.Wheel, false)] {
+        p.press(b, s.x + s.w * 0.5, s.y + s.h * 0.5, .Left, false)
+        p.drag(b, s.x + s.w * 0.5, s.y + 1.0, false)
+        e.listen(b)
+        assert b.level(word) > 0.9
+        p.release(b)
+        e.listen(b)
+        assert (b.level(word) == 0.0) == rests
+    }
+}
+
+test "the step lamp follows the sequencer" {
+    let b = board()
+    kit.load_text(b, "seq_on 1;seq_length 4;seq_rate 4;step1 1;step2 5;step3 8;step4 13;${pins([(2, 1, 3)])}", false)
+    let e = engine(48000.0)
+    e.midi(b, on(60))
+    let seen = [false; 4]
+    for _ in 0..40u32 { let _ = hear(mut e, b, 1200); let s = b.word(.Sub).to_u64(); assert s >= 1 && s <= 4; seen[s - 1] = true }
+    assert seen[0] && seen[1] && seen[2] && seen[3]
+    e.midi(b, off(60))
+    let _ = hear(mut e, b, 4800)
+    assert b.word(.Sub) == 0
+}
+
+test "the panel draws at any size without leaving its picture" {
+    let b = board()
+    kit.load_factory(b, 3)
+    let p = panel(b)
+    for w in [1u64, 90, 701, 1600] {
+        let s = w.to_f32() / SIZE.0
+        let c = kit.Canvas.new(w, std.num.max((SIZE.1 * s).to_u64(), 1), s)
+        for i in 0..8u64 { b.set_voice(i, kit.Sounding { note: (i * 18).to_u32(), level: 1.0, touch: 1.0, down: true }) }
+        for id in [O1_TUNE, TZ_DECAY, STEP + 3, HPF, FX_TIME, pin_id(4, 4), JOY_Y] { for k in p.controls { if k.id == id { p.drag(b, k.x + 4.0, k.y + 4.0, false) } }; p.draw(b, mut c, 0.016) }
+        assert c.px.len() == c.w * c.h
+    }
+}
+
+test "the tube shows a picture for the controls that have one, inside its screen" {
+    let b = board()
+    for id in 0..CONTROL_COUNT {
+        let s = kit.Screen.new()
+        let drawn = draw_plot(mut s, b, id)
+        assert drawn == (id >= PINS || (id >= O1_TUNE && id <= FX_LEVEL && id != OUT1_LEVEL && id != OUT1_PAN && id != OUT1_TONE && id != OUT2_LEVEL && id != OUT2_PAN && id != OUT2_TONE && id != RING_B && id != RING_LEVEL) || id == JOY_Y || id == JOY_X || (id >= SEQ_ON && id <= SEQ_DIRECTION) || (id >= STEP && id < STEP + 16))
+    }
+}
+
+test "on the Push, every page belongs to the whole synth" {
+    let b = board()
+    let m = kit.Brain.new()
+    let c = kit.Canvas.new(kit.PUSH_W, kit.PUSH_H, 1.0)
+    for page in 0..8u32 {
+        m.event(b, kit.midi(0xB0, 102 + page, 127))
+        for n in [20u32, 21, 22] { m.event(b, kit.midi(0xB0, n, 127)) }
+        for i in 0..8u32 {
+            let id = b.model.desk.pages[page.to_u64()][i.to_u64()]
+            b.set_param(id, 0.0)
+            m.event(b, kit.midi(0xB0, 71 + i, 40))
+            assert b.param(id) > 0.0
+        }
+        m.draw(b, mut c, 0.02)
+        for n in 20..23u64 { assert m.lights(b).buttons[n] == 0 }
+    }
+}
+
+test "every value that a host shows can be typed back" {
+    let b = board()
+    for i in 0..CONTROL_COUNT {
+        for k in 0..9u32 {
+            let at = k.to_f32() / 8.0
+            let again = b.spec(i).understand(b.spec(i).reading(at)) ?? -1.0
+            assert b.spec(i).reading(again) == b.spec(i).reading(at)
+        }
+    }
+}
+
+test "drawing only what moved gives the same picture as drawing all of it" {
+    let b = board()
+    kit.load_factory(b, 1)
+    let p = panel(b)
+    let q = panel(b)
+    let c = kit.Canvas.new(700, 375, 0.4375)
+    for step in 0..40u32 {
+        match step {
+            5 | 25 => { b.set_voice(2, kit.Sounding { note: 60 + step, level: 1.0, down: true }); b.set_word(.Bend, (0.5f32).to_bits()) }
+            12 | 32 => { b.set_voice(2, kit.Sounding { note: 60 + step - 7 }); b.set_word(.Bend, (0.0f32).to_bits()) }
+            16 => b.set_param(VOLUME, 0.3)
+            18 => b.set_word(.Learn, 4)
+            21 => b.set_word(.Learn, 0)
+            28 => kit.load_factory(b, 3)
+            29 => b.set_word(.Wheel, (0.7f32).to_bits())
+            30 => b.set_word(.PushState, kit.PUSH_ONLINE)
+            33 => b.set_word(.Sub, 5)
+            35 => b.set_param(JOY_Y, 0.9)
+            _ => {}
+        }
+        for i in 0..64u32 { b.trace(((step * 7 + i) % 40).to_f32() / 40.0 - 0.5) }
+        b.set_word(.PeakLeft, ((step % 10).to_f32() / 10.0).to_bits())
+        p.draw(b, mut c, 0.02)
+        q.whole = true
+        let d = kit.Canvas.new(700, 375, 0.4375)
+        q.draw(b, mut d, 0.02)
+        let same = true
+        for i in 0..c.px.len() { if c.px[i] != d.px[i] { same = false } }
+        assert same
+    }
+}
